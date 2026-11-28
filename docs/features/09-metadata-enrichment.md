@@ -31,3 +31,12 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [ ] 4 h · Candidate list and confirm screen, reached from the admin's series form [FE]
 - [ ] 1 h · "Fetch metadata" on the admin's library form, starting the library's bulk pass [FE]
 - [ ] 0.5 h · "Search adult entries" switch on the admin's library form, editing only [FE]
+- [ ] 2 h · The series screen shows, above its books, the series' description and release years and its books' authors and tags, each once — the library's series list and the book list already send them [FE]
+- [ ] 1 h · Migration: a series' score from its provider, 0–100 or none [DB]
+- [ ] 1 h · AniList asks for `averageScore`; `Candidate` carries it as `score` [BE]
+- [ ] 1 h · The merge writes the score as it writes the release years [BE]
+- [ ] 0.5 h · The library's series list sends each series' score [BE]
+- [ ] 0.5 h · The series screen shows the score [FE]
+
+## Open decisions
+- [ ] Where a score lives: a column on `series`, or on the series' `series_metadata_sources` row, tied to the provider whose users gave it — blocks: the score migration
