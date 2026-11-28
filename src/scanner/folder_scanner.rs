@@ -22,7 +22,7 @@ use walkdir::WalkDir;
 use crate::book_pages;
 use crate::data_models::models::{
     BookDatabaseColumns, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, DatabaseTypes,
-    Directory, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId,
+    Directory, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId, UNKNOWN_AUTHOR,
 };
 use crate::data_models::scan_model::{
     ScanFailure, ScanProblem, ScanProgress, ScanReport, ScanScope,
@@ -587,7 +587,7 @@ fn add(
 
     let mut book = BookMetadata {
         title: parsed.title,
-        author: "Unknown Author".to_string(),
+        author: UNKNOWN_AUTHOR.to_string(),
         format: found.format.clone(),
         tags: vec![],
         description: None,

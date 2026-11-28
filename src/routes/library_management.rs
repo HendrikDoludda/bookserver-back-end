@@ -24,7 +24,7 @@ use crate::{
 const MAX_NAME_CHARS: usize = 200;
 
 /// Four-digit years: no release lies outside them, and a typo such as 20255 is caught.
-const RELEASE_YEARS: RangeInclusive<i64> = 1..=9999;
+pub(crate) const RELEASE_YEARS: RangeInclusive<i64> = 1..=9999;
 
 /// A library's or series' name as it is stored: trimmed, and 1 to 200 characters long.
 pub fn checked_name(name: &str) -> Result<String, LibraryError> {

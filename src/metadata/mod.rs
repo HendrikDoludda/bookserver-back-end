@@ -3,6 +3,7 @@
 
 mod anilist;
 mod http;
+pub mod merge;
 mod plain_text;
 mod rate_limit;
 

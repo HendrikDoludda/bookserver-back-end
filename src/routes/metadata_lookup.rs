@@ -1,12 +1,17 @@
-//! What an admin looks up online about a series: the candidates its provider finds.
+//! What an admin looks up online about a series: the candidates its provider finds, and the one
+//! they confirm.
 
 use std::{sync::Arc, time::SystemTime};
 
 use crate::{
     data_models::metadata_model::{CandidateMatch, MetadataCandidates},
-    db::Database,
+    db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, MetadataError},
-    metadata::{clear, Caller, MetadataProviders},
+    metadata::{
+        clear,
+        merge::{merge, MatchedBy},
+        Caller, MetadataProviders,
+    },
 };
 
 /// As long as a series' name may be (`checked_name`), so a name is always a search.
@@ -40,6 +45,26 @@ pub async fn candidates(
             .collect(),
         query,
     })
+}
+
+/// Matches the series to its provider's entry `external_id`, as an admin confirms a candidate:
+/// every field the entry has replaces the series' and its books'.
+pub async fn confirm(
+    db: Arc<Database>,
+    providers: &MetadataProviders,
+    series_id: i64,
+    external_id: String,
+    now: SystemTime,
+) -> Result<(), AppErrors> {
+    let series = Arc::clone(&db)
+        .read(move |conn| clear(conn, series_id))
+        .await?;
+    let entry = providers
+        .fetch(&db, &series, &external_id, Caller::Admin, now)
+        .await?;
+    let now = convert_system_time_to_unix_time(now);
+    db.transact(move |conn| merge(conn, &series, &entry, MatchedBy::Admin, now))
+        .await
 }
 
 /// A search as it is sent: trimmed, and 1 to 200 characters long.

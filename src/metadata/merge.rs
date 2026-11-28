@@ -1,0 +1,480 @@
+//! A provider's entry merged into a series and its books.
+
+use rusqlite::{Connection, ToSql};
+
+use super::{clear, Candidate, ClearedSeries};
+use crate::{
+    database_related_scripts::db_metadata,
+    db::Database,
+    error_types::AppErrors,
+    models::{
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, SeriesDatabaseColumns,
+        UNKNOWN_AUTHOR,
+    },
+    routes::library_management::RELEASE_YEARS,
+};
+
+/// Who matched a series to an entry, which says how the entry is merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchedBy {
+    /// An admin confirmed it: every field the entry has replaces the series' and its books'.
+    Admin,
+    /// The bulk pass matched it: it fills only the fields that are empty.
+    Auto,
+}
+
+impl MatchedBy {
+    /// The name it is stored under.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MatchedBy::Admin => "admin",
+            MatchedBy::Auto => "auto",
+        }
+    }
+}
+
+/// Merges `candidate`, an entry of the series' provider, into the series — description and
+/// release years — and its books — author and tags — and records the match. Meant for one
+/// transaction; a series' name and its books' languages never change.
+pub fn merge(
+    conn: &Connection,
+    cleared: &ClearedSeries,
+    candidate: &Candidate,
+    matched_by: MatchedBy,
+    now: i64,
+) -> Result<(), AppErrors> {
+    // Cleared again in the transaction: while the provider was asked, the series may have been
+    // deleted, or marked sensitive.
+    let series = clear(conn, cleared.series_id())?;
+    let series_id = series.series_id();
+    let replace = matched_by == MatchedBy::Admin;
+
+    let stored = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+    let description = candidate
+        .description
+        .as_ref()
+        .filter(|_| replace || is_blank(stored.description.as_deref()));
+    let (start, end) = release_years(&stored, candidate, replace);
+    let mut columns = Vec::new();
+    let mut values: Vec<&dyn ToSql> = Vec::new();
+    if let Some(description) = &description {
+        columns.push(SeriesDatabaseColumns::Description);
+        values.push(description);
+    }
+    if let Some(start) = &start {
+        columns.push(SeriesDatabaseColumns::StartReleaseYear);
+        values.push(start);
+    }
+    if let Some(end) = &end {
+        columns.push(SeriesDatabaseColumns::EndReleaseYear);
+        values.push(end);
+    }
+    if !columns.is_empty() {
+        Database::update_multiple_values_with_connection::<BookSeriesMetadata>(
+            conn, &columns, &values, series_id,
+        )?;
+    }
+
+    let author = (!candidate.authors.is_empty()).then(|| candidate.authors.join(", "));
+    let tags = stored_tags(&candidate.tags);
+    let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+    for book in Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)? {
+        let mut columns = Vec::new();
+        let mut values: Vec<&dyn ToSql> = Vec::new();
+        let unnamed = is_blank(Some(&book.data.author)) || book.data.author == UNKNOWN_AUTHOR;
+        if let Some(author) = author.as_ref().filter(|_| replace || unnamed) {
+            columns.push(BookDatabaseColumns::Author);
+            values.push(author);
+        }
+        if let Some(tags) = tags
+            .as_ref()
+            .filter(|_| replace || book.data.tags.is_empty())
+        {
+            columns.push(BookDatabaseColumns::Tags);
+            values.push(tags);
+        }
+        if !columns.is_empty() {
+            Database::update_multiple_values_with_connection::<BookMetadata>(
+                conn, &columns, &values, book.id,
+            )?;
+        }
+    }
+
+    db_metadata::set_source(
+        conn,
+        series_id,
+        series.provider(),
+        &candidate.external_id,
+        matched_by,
+        now,
+    )?;
+    Ok(())
+}
+
+/// The release years to write, `None` for the stored one to stay. A year outside 1–9999 is left
+/// out, and both are when the series would end before it starts.
+fn release_years(
+    stored: &BookSeriesMetadata,
+    candidate: &Candidate,
+    replace: bool,
+) -> (Option<i64>, Option<i64>) {
+    let take = |had: Option<i64>, offered: Option<i64>| {
+        offered
+            .filter(|year| RELEASE_YEARS.contains(year))
+            .filter(|_| replace || had.is_none())
+    };
+    let start = take(stored.start_release_year, candidate.start_year);
+    let end = take(stored.end_release_year, candidate.end_year);
+    match (
+        start.or(stored.start_release_year),
+        end.or(stored.end_release_year),
+    ) {
+        (Some(first), Some(last)) if first > last => (None, None),
+        _ => (start, end),
+    }
+}
+
+/// `tags` as `books.tags` stores them: joined by commas — so a comma inside a tag becomes a
+/// space — each trimmed, and each once whatever its case; `None` for none.
+fn stored_tags(tags: &[String]) -> Option<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.replace(',', " ");
+        let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
+        let known = kept
+            .iter()
+            .any(|seen| seen.to_lowercase() == tag.to_lowercase());
+        if !tag.is_empty() && !known {
+            kept.push(tag);
+        }
+    }
+    (!kept.is_empty()).then(|| kept.join(","))
+}
+
+fn is_blank(text: Option<&str>) -> bool {
+    text.is_none_or(|text| text.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        error_types::{DatabaseError, MetadataError},
+        test_support::memory_connection,
+    };
+    use rusqlite::params;
+
+    const NOW: i64 = 1_800_000_000;
+
+    /// A series in a manga library, with these details.
+    fn manga_series(
+        conn: &Connection,
+        description: Option<&str>,
+        years: (Option<i64>, Option<i64>),
+    ) -> i64 {
+        conn.execute(
+            "INSERT INTO library (library_name, library_type) VALUES ('Manga', 'manga')",
+            [],
+        )
+        .unwrap();
+        let library = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO series (name, match_key, description, start_release_year, end_release_year) \
+             VALUES ('My Berserk', 'my berserk', ?1, ?2, ?3)",
+            params![description, years.0, years.1],
+        )
+        .unwrap();
+        let series = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+            [library, series],
+        )
+        .unwrap();
+        series
+    }
+
+    fn book(conn: &Connection, series: i64, title: &str, author: &str, tags: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO books (title, author, format, language, tags, file_path, series) \
+             VALUES (?1, ?2, 'cbz', 'ja', ?3, ?4, ?5)",
+            params![title, author, tags, format!("/manga/{title}.cbz"), series],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn berserk() -> Candidate {
+        Candidate {
+            external_id: "30002".to_string(),
+            title: "Berserk".to_string(),
+            alternative_titles: vec![],
+            start_year: Some(1989),
+            end_year: None,
+            description: Some("His name is Guts.".to_string()),
+            cover_url: None,
+            authors: vec!["Kentarou Miura".to_string(), "Studio Gaga".to_string()],
+            tags: vec!["Action".to_string(), "Dark Fantasy".to_string()],
+        }
+    }
+
+    fn nothing_but_an_id() -> Candidate {
+        Candidate {
+            start_year: None,
+            description: None,
+            authors: vec![],
+            tags: vec![],
+            ..berserk()
+        }
+    }
+
+    fn merged(conn: &Connection, series: i64, candidate: &Candidate, by: MatchedBy) {
+        let cleared = clear(conn, series).unwrap();
+        merge(conn, &cleared, candidate, by, NOW).unwrap();
+    }
+
+    /// The series' name, description and release years.
+    fn series_row(
+        conn: &Connection,
+        id: i64,
+    ) -> (String, Option<String>, Option<i64>, Option<i64>) {
+        conn.query_row(
+            "SELECT name, description, start_release_year, end_release_year FROM series WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+    }
+
+    /// The book's author, tags as stored, and language.
+    fn book_row(conn: &Connection, id: i64) -> (String, String, String) {
+        conn.query_row(
+            "SELECT author, tags, language FROM books WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    fn source(conn: &Connection, series: i64) -> Option<(String, String, String, i64)> {
+        conn.query_row(
+            "SELECT provider, external_id, matched_by, matched_at FROM series_metadata_sources \
+             WHERE series_id = ?1",
+            [series],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .ok()
+    }
+
+    fn texts(row: (&str, &str, &str)) -> (String, String, String) {
+        (row.0.to_string(), row.1.to_string(), row.2.to_string())
+    }
+
+    #[test]
+    fn a_confirmed_entry_replaces_every_field_it_has_on_the_series_and_each_book() {
+        let conn = memory_connection();
+        let series = manga_series(&conn, Some("Mine"), (Some(1970), Some(2001)));
+        let placeholder = book(&conn, series, "Vol 1", UNKNOWN_AUTHOR, "");
+        let named = book(&conn, series, "Vol 2", "Someone", "own,tags");
+
+        merged(&conn, series, &berserk(), MatchedBy::Admin);
+
+        assert_eq!(
+            series_row(&conn, series),
+            (
+                "My Berserk".to_string(),
+                Some("His name is Guts.".to_string()),
+                Some(1989),
+                Some(2001)
+            ),
+            "the name stays, and the end year the entry doesn't have"
+        );
+        for book in [placeholder, named] {
+            assert_eq!(
+                book_row(&conn, book),
+                texts(("Kentarou Miura, Studio Gaga", "Action,Dark Fantasy", "ja"))
+            );
+        }
+        assert_eq!(
+            source(&conn, series),
+            Some((
+                "anilist".to_string(),
+                "30002".to_string(),
+                "admin".to_string(),
+                NOW
+            ))
+        );
+    }
+
+    #[test]
+    fn an_automatic_match_fills_only_the_fields_that_are_empty() {
+        let conn = memory_connection();
+        let described = manga_series(&conn, Some("Mine"), (None, Some(2001)));
+        let placeholder = book(&conn, described, "Vol 1", UNKNOWN_AUTHOR, "");
+        let blank = book(&conn, described, "Vol 2", "  ", "");
+        let named = book(&conn, described, "Vol 3", "Someone", "own");
+        let empty = manga_series(&conn, Some(" "), (None, None));
+
+        merged(&conn, described, &berserk(), MatchedBy::Auto);
+        merged(&conn, empty, &berserk(), MatchedBy::Auto);
+
+        assert_eq!(
+            series_row(&conn, described).1.as_deref(),
+            Some("Mine"),
+            "a description is kept"
+        );
+        assert_eq!(
+            series_row(&conn, described).2,
+            Some(1989),
+            "a missing year is filled"
+        );
+        assert_eq!(series_row(&conn, described).3, Some(2001));
+        assert_eq!(
+            series_row(&conn, empty).1.as_deref(),
+            Some("His name is Guts."),
+            "a blank one counts as empty"
+        );
+        for book in [placeholder, blank] {
+            assert_eq!(
+                book_row(&conn, book),
+                texts(("Kentarou Miura, Studio Gaga", "Action,Dark Fantasy", "ja"))
+            );
+        }
+        assert_eq!(book_row(&conn, named), texts(("Someone", "own", "ja")));
+        assert_eq!(source(&conn, described).unwrap().2, "auto");
+    }
+
+    #[test]
+    fn an_entry_without_a_field_leaves_that_field_as_it_is() {
+        let conn = memory_connection();
+        let series = manga_series(&conn, Some("Mine"), (Some(1970), None));
+        let named = book(&conn, series, "Vol 1", "Someone", "own");
+
+        merged(&conn, series, &nothing_but_an_id(), MatchedBy::Admin);
+
+        assert_eq!(
+            series_row(&conn, series),
+            (
+                "My Berserk".to_string(),
+                Some("Mine".to_string()),
+                Some(1970),
+                None
+            )
+        );
+        assert_eq!(book_row(&conn, named), texts(("Someone", "own", "ja")));
+        assert_eq!(
+            source(&conn, series).unwrap().1,
+            "30002",
+            "the match is recorded"
+        );
+    }
+
+    #[test]
+    fn release_years_outside_1_to_9999_or_that_end_before_they_start_are_left_out() {
+        let conn = memory_connection();
+        let ends_early = manga_series(&conn, None, (None, Some(1980)));
+        let open = manga_series(&conn, None, (None, None));
+
+        merged(&conn, ends_early, &berserk(), MatchedBy::Admin);
+        let odd = Candidate {
+            start_year: Some(0),
+            end_year: Some(10_000),
+            ..berserk()
+        };
+        merged(&conn, open, &odd, MatchedBy::Admin);
+
+        let years = |series| {
+            let row = series_row(&conn, series);
+            (row.2, row.3)
+        };
+        assert_eq!(
+            years(ends_early),
+            (None, Some(1980)),
+            "1989 would start after 1980"
+        );
+        assert_eq!(years(open), (None, None));
+        assert_eq!(
+            series_row(&conn, open).1.as_deref(),
+            Some("His name is Guts."),
+            "the other fields are still merged"
+        );
+    }
+
+    #[test]
+    fn tags_are_stored_joined_by_commas_each_once_with_a_comma_inside_turned_into_a_space() {
+        let tags = |list: &[&str]| {
+            stored_tags(&list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>())
+        };
+
+        assert_eq!(
+            tags(&[
+                "Action",
+                "Sword, Sorcery",
+                " action ",
+                "ACTION",
+                "  ",
+                "Drama"
+            ])
+            .as_deref(),
+            Some("Action,Sword Sorcery,Drama")
+        );
+        assert_eq!(tags(&[]), None);
+        assert_eq!(tags(&[" ", ","]), None);
+    }
+
+    #[test]
+    fn a_series_deleted_or_marked_sensitive_since_it_was_cleared_gets_nothing() {
+        let conn = memory_connection();
+        let deleted = manga_series(&conn, None, (None, None));
+        let flagged = manga_series(&conn, None, (None, None));
+        let cleared_deleted = clear(&conn, deleted).unwrap();
+        let cleared_flagged = clear(&conn, flagged).unwrap();
+
+        conn.execute("DELETE FROM series WHERE id = ?1", [deleted])
+            .unwrap();
+        conn.execute(
+            "UPDATE series SET is_sensitive = 1 WHERE id = ?1",
+            [flagged],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            merge(&conn, &cleared_deleted, &berserk(), MatchedBy::Admin, NOW),
+            Err(AppErrors::Database(DatabaseError::EntryNotFound))
+        ));
+        assert!(matches!(
+            merge(&conn, &cleared_flagged, &berserk(), MatchedBy::Admin, NOW),
+            Err(AppErrors::Metadata(MetadataError::SensitiveItem))
+        ));
+        assert_eq!(series_row(&conn, flagged).1, None);
+        let sources: i64 = conn
+            .query_row("SELECT COUNT(*) FROM series_metadata_sources", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(sources, 0);
+    }
+
+    #[test]
+    fn a_later_match_replaces_the_one_recorded() {
+        let conn = memory_connection();
+        let series = manga_series(&conn, None, (None, None));
+        merged(&conn, series, &berserk(), MatchedBy::Auto);
+        let prototype = Candidate {
+            external_id: "36408".to_string(),
+            ..berserk()
+        };
+
+        let cleared = clear(&conn, series).unwrap();
+        merge(&conn, &cleared, &prototype, MatchedBy::Admin, NOW + 60).unwrap();
+
+        assert_eq!(
+            source(&conn, series),
+            Some((
+                "anilist".to_string(),
+                "36408".to_string(),
+                "admin".to_string(),
+                NOW + 60
+            ))
+        );
+    }
+}

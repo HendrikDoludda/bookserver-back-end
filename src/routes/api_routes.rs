@@ -29,7 +29,7 @@ use crate::{
             update_series,
         },
         locales::{get_translations, list_locales},
-        metadata::get_metadata_candidates,
+        metadata::{choose_metadata_source, get_metadata_candidates},
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
         totp::{
@@ -87,6 +87,7 @@ pub fn set_up_routes() -> Router<AppState> {
             "/series/{id}/metadata/candidates",
             get(get_metadata_candidates),
         )
+        .route("/series/{id}/metadata_source", put(choose_metadata_source))
         .route("/books/started", get(started_books))
         .route("/books/{id}", get(retrieve_metadata))
         .route("/books/{id}/file", get(request_file))
@@ -3130,6 +3131,7 @@ mod tests {
         ("DELETE", "/api/v1/series/1/cover"),
         ("PUT", "/api/v1/series/1/reading_mode"),
         ("GET", "/api/v1/series/1/metadata/candidates"),
+        ("PUT", "/api/v1/series/1/metadata_source"),
         ("GET", "/api/v1/books/started"),
         ("GET", "/api/v1/books/1"),
         ("GET", "/api/v1/books/1/file"),
@@ -4496,5 +4498,189 @@ mod tests {
             json(&body),
             serde_json::json!({ "error": "provider_unavailable" })
         );
+    }
+
+    /// Shaped like AniList's answer for the entry 30002, trimmed.
+    const ANILIST_ENTRY: &str = r#"{"data":{"Media":
+      {"id":30002,"title":{"romaji":"Berserk","english":"Berserk"},
+       "startDate":{"year":1989},"endDate":{"year":null},
+       "description":"His name is Guts.<br>\n(Source: Dark Horse)",
+       "genres":["Action","Drama"],
+       "tags":[{"name":"Seinen","rank":95,"isMediaSpoiler":false,"isGeneralSpoiler":false,"isAdult":false}],
+       "staff":{"edges":[{"role":"Story & Art","node":{"name":{"full":"Kentarou Miura"}}}]}}}}"#;
+
+    fn add_book(temp: &TempDatabase, series: i64, title: &str) -> i64 {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, series) \
+                     VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, ?3)",
+                    rusqlite::params![title, format!("/manga/{title}.cbz"), series],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
+    /// Every recorded match: series, provider, external id, and who matched it.
+    fn metadata_sources(temp: &TempDatabase) -> Vec<(i64, String, String, String)> {
+        temp.db
+            .read_now(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT series_id, provider, external_id, matched_by \
+                         FROM series_metadata_sources ORDER BY series_id",
+                    )
+                    .unwrap()
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admin_confirms_an_entry_and_the_series_and_its_books_take_its_details() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = series_in_library(&temp, "My Berserk", "manga", false);
+        let volume = add_book(&temp, berserk, "Vol 1");
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_ENTRY).await;
+        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let uri = format!("/api/v1/series/{berserk}/metadata_source");
+        let body = serde_json::json!({ "external_id": "30002" });
+
+        let (status, _, answer) = call(&app, authorized("PUT", &uri, &admin, Some(body))).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(answer.is_empty());
+        assert_eq!(
+            stub.requests()[0]["variables"],
+            serde_json::json!({ "id": 30002, "isAdult": false })
+        );
+        let (_, _, listed) = call(&app, authorized("GET", "/api/v1/series", &admin, None)).await;
+        let listed = &json(&listed)[0];
+        assert_eq!(listed["name"], "My Berserk", "the admin's name stays");
+        assert_eq!(
+            listed["description"],
+            "His name is Guts.\n(Source: Dark Horse)"
+        );
+        assert_eq!(listed["start_release_year"], 1989);
+        assert_eq!(listed["end_release_year"], serde_json::Value::Null);
+        let (author, tags): (String, String) = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT author, tags FROM books WHERE id = ?1",
+                        [volume],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(author, "Kentarou Miura");
+        assert_eq!(tags, "Action,Drama,Seinen");
+        assert_eq!(
+            metadata_sources(&temp),
+            [(
+                berserk,
+                "anilist".to_string(),
+                "30002".to_string(),
+                "admin".to_string()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_confirm_that_cannot_be_made_changes_nothing() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let private = series_in_library(&temp, "Tax forms", "manga", true);
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_ENTRY).await;
+        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let source = |series: i64| format!("/api/v1/series/{series}/metadata_source");
+        let entry = serde_json::json!({ "external_id": "30002" });
+
+        for (token, uri, body, expected_status, expected_key) in [
+            (
+                &member,
+                source(berserk),
+                entry.clone(),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            (
+                &admin,
+                source(private + 1),
+                entry.clone(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                &admin,
+                source(private),
+                entry.clone(),
+                StatusCode::CONFLICT,
+                "sensitive_item",
+            ),
+            (
+                &admin,
+                source(berserk),
+                serde_json::json!({}),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                &admin,
+                source(berserk),
+                serde_json::json!({ "external_id": "abc" }),
+                StatusCode::BAD_REQUEST,
+                "invalid_external_id",
+            ),
+        ] {
+            let (status, _, answer) =
+                call(&app, authorized("PUT", &uri, token, Some(body.clone()))).await;
+            assert_eq!(status, expected_status, "{uri} {body}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": expected_key }),
+                "{uri} {body}"
+            );
+        }
+        assert!(
+            stub.requests().is_empty(),
+            "none of them reached the provider"
+        );
+
+        let missing = ProviderStub::answering(
+            StatusCode::NOT_FOUND,
+            &[],
+            r#"{"errors":[{"message":"Not Found.","status":404}],"data":{"Media":null}}"#,
+        )
+        .await;
+        let app = set_up_routes().with_state(asking(&temp, &missing));
+        let (status, _, answer) = call(
+            &app,
+            authorized("PUT", &source(berserk), &admin, Some(entry)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "candidate_not_found" })
+        );
+
+        assert!(metadata_sources(&temp).is_empty());
+        let (_, _, listed) = call(&app, authorized("GET", "/api/v1/series", &admin, None)).await;
+        for series in json(&listed).as_array().unwrap() {
+            assert_eq!(series["description"], serde_json::Value::Null, "{series}");
+        }
     }
 }

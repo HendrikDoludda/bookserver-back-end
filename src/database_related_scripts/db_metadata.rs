@@ -10,7 +10,7 @@ use crate::{
         db_from_row::FromRow,
     },
     error_types::DatabaseError,
-    metadata::MetadataProvider,
+    metadata::{merge::MatchedBy, MetadataProvider},
     models::{CachedAnswer, CachedAnswerColumns, Comparison, QuerySeparator},
 };
 
@@ -61,6 +61,38 @@ pub fn keep(
     .map_err(logged(
         "inserting into",
         "metadata_cache",
+        DatabaseError::InsertionFailure,
+    ))
+}
+
+/// Records that the series is `provider`'s entry `external_id`, matched at `now`, in place of any
+/// match before.
+pub fn set_source(
+    conn: &Connection,
+    series_id: i64,
+    provider: MetadataProvider,
+    external_id: &str,
+    matched_by: MatchedBy,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    conn.execute(
+        "INSERT INTO series_metadata_sources \
+         (series_id, provider, external_id, matched_by, matched_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT (series_id) DO UPDATE SET provider = excluded.provider, \
+         external_id = excluded.external_id, matched_by = excluded.matched_by, \
+         matched_at = excluded.matched_at",
+        params![
+            series_id,
+            provider.as_str(),
+            external_id,
+            matched_by.as_str(),
+            now
+        ],
+    )
+    .map(|_| ())
+    .map_err(logged(
+        "inserting into",
+        "series_metadata_sources",
         DatabaseError::InsertionFailure,
     ))
 }

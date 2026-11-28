@@ -293,9 +293,13 @@ pub struct Place {
 }
 
 // === Book metadata model =====================================================
+/// The author of a book the scanner found no author for.
+pub const UNKNOWN_AUTHOR: &str = "Unknown Author";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookMetadata {
     pub title: String,
+    /// `UNKNOWN_AUTHOR` until something names one.
     pub author: String,
     pub cover_image: Option<String>,
     pub format: BookFormat,

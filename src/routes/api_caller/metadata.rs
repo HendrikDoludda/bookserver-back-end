@@ -2,17 +2,17 @@
 
 use std::{sync::Arc, time::SystemTime};
 
-use axum::{extract::State, Json};
+use axum::{extract::State, http::StatusCode, Json};
 
 use crate::{
-    data_models::metadata_model::{CandidatesQuery, MetadataCandidates},
+    data_models::metadata_model::{CandidatesQuery, MetadataCandidates, MetadataSourceChoice},
     db::Database,
     error_types::AppErrors,
     metadata::MetadataProviders,
     routes::metadata_lookup,
 };
 
-use super::extractors::{AdminSession, PathParams, QueryParams};
+use super::extractors::{AdminSession, JsonBody, PathParams, QueryParams};
 
 /// `GET /api/v1/series/{id}/metadata/candidates?query=`: the candidates the series' provider finds
 /// for `query` — by default the series' name — each marked `exact_match` when one of its titles is
@@ -29,4 +29,27 @@ pub async fn get_metadata_candidates(
         metadata_lookup::candidates(db, &providers, series_id, query.query, SystemTime::now())
             .await?,
     ))
+}
+
+/// `PUT /api/v1/series/{id}/metadata_source` with `{"external_id"}`: the series is that entry of
+/// its provider, which is fetched and merged — every field it has replaces the series' and its
+/// books'. 204; 409 `sensitive_item` or `no_metadata_provider`, 400 `invalid_external_id`, 404
+/// `candidate_not_found`, 503 `provider_rate_limited` with `Retry-After`, 502
+/// `provider_unavailable`.
+pub async fn choose_metadata_source(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(providers): State<MetadataProviders>,
+    PathParams(series_id): PathParams<i64>,
+    JsonBody(choice): JsonBody<MetadataSourceChoice>,
+) -> Result<StatusCode, AppErrors> {
+    metadata_lookup::confirm(
+        db,
+        &providers,
+        series_id,
+        choice.external_id,
+        SystemTime::now(),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

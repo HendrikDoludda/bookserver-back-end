@@ -11,6 +11,12 @@ pub struct CandidatesQuery {
     pub query: Option<String>,
 }
 
+/// `PUT /api/v1/series/{id}/metadata_source`: the entry of the series' provider it is.
+#[derive(Debug, Deserialize)]
+pub struct MetadataSourceChoice {
+    pub external_id: String,
+}
+
 /// `GET /api/v1/series/{id}/metadata/candidates`: the provider asked, what it was asked for, and
 /// what it found, best first.
 #[derive(Debug, Serialize)]
