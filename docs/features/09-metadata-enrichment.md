@@ -1,6 +1,6 @@
 # Metadata enrichment
 
-State: in progress
+State: completed
 
 Fill in what filenames can't tell — descriptions, covers, tags, release years, authors — from
 online databases. Each library type has one provider; a title search returns candidates, and only

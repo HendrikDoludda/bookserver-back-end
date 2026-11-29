@@ -1,6 +1,6 @@
 # Authors from files
 
-State: in progress
+State: completed
 
 A scan reads a book's author from the file itself where its format names one, instead of storing
 `Unknown Author` for every book. The series screen, search ([11](11-search.md)), filtering by author
