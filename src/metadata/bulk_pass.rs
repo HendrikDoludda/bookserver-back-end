@@ -10,7 +10,7 @@ use super::{
     clear,
     merge::{merge, MatchedBy},
     metadata_jobs::{MetadataJobs, ProgressReporter},
-    provider_for, Caller, Candidate, ClearedSeries, MetadataProviders,
+    provider_for, Caller, Candidate, ClearedSeries, MetadataProviders, TitleMatch,
 };
 use crate::{
     data_models::metadata_model::{
@@ -180,7 +180,7 @@ async fn look_up_and_merge(
     .await?;
     let mut exact: Vec<Candidate> = found
         .into_iter()
-        .filter(|candidate| candidate.is_exact_match(series.name()))
+        .filter(|candidate| candidate.title_match(series.name()) == TitleMatch::Exact)
         .collect();
     if exact.len() > 1 {
         let names = Arc::clone(db)

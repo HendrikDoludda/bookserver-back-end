@@ -4396,6 +4396,22 @@ mod tests {
             stub.requests()[1]["variables"]["search"],
             "berserk THE prototype"
         );
+
+        let loose = format!("{uri}?query=Berserk%20-%20The%20Prototype");
+        let (status, _, body) = call(&app, authorized("GET", &loose, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let exact: Vec<bool> = json(&body)["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|candidate| candidate["exact_match"].as_bool().unwrap())
+            .collect();
+        assert_eq!(exact, [false, true], "but for its punctuation");
+        assert_eq!(
+            stub.requests()[2]["variables"]["search"],
+            "Berserk - The Prototype",
+            "sent as typed"
+        );
     }
 
     /// Router state on `temp` whose metadata providers are `stub`, with AniList's own image host:

@@ -154,15 +154,44 @@ pub struct Candidate {
     pub score: Option<i64>,
 }
 
+/// How closely a candidate's title matches a name, least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TitleMatch {
+    None,
+    /// Equal once only their letters and digits are kept: "Wood working" and "Wood-Working".
+    Loose,
+    /// Equal as a series' match key normalises both.
+    Exact,
+}
+
 impl Candidate {
-    /// Whether its title or one of its other titles is `name`, as a series' match key normalises
-    /// both.
-    pub fn is_exact_match(&self, name: &str) -> bool {
+    /// How closely its title, or the closest of its other titles, matches `name`.
+    pub fn title_match(&self, name: &str) -> TitleMatch {
         let key = match_key(name.trim());
+        let loose = loose_key(&key);
         std::iter::once(&self.title)
             .chain(&self.alternative_titles)
-            .any(|title| match_key(title.trim()) == key)
+            .map(|title| {
+                let title = match_key(title.trim());
+                if title == key {
+                    TitleMatch::Exact
+                // A name of punctuation alone would otherwise match every other such title.
+                } else if !loose.is_empty() && loose_key(&title) == loose {
+                    TitleMatch::Loose
+                } else {
+                    TitleMatch::None
+                }
+            })
+            .max()
+            .unwrap_or(TitleMatch::None)
     }
+}
+
+/// A match key with only its letters and digits, of any script.
+fn loose_key(key: &str) -> String {
+    key.chars()
+        .filter(|character| character.is_alphanumeric())
+        .collect()
 }
 
 /// Who waits for a provider's turn, which says how long.
@@ -580,12 +609,11 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_candidate_matches_a_name_exactly_by_any_of_its_titles_ignoring_case_and_composition() {
-        let candidate = Candidate {
-            external_id: "53390".to_string(),
-            title: "Attack on Titan".to_string(),
-            alternative_titles: vec!["Shingeki no Kyojin".to_string(), "Ärger".to_string()],
+    fn titled(title: &str, alternative_titles: &[&str]) -> Candidate {
+        Candidate {
+            external_id: "1".to_string(),
+            title: title.to_string(),
+            alternative_titles: alternative_titles.iter().map(|t| t.to_string()).collect(),
             start_year: None,
             end_year: None,
             description: None,
@@ -593,7 +621,12 @@ mod tests {
             authors: vec![],
             tags: vec![],
             score: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_candidate_matches_a_name_exactly_by_any_of_its_titles_ignoring_case_and_composition() {
+        let candidate = titled("Attack on Titan", &["Shingeki no Kyojin", "Ärger"]);
 
         for name in [
             "Attack on Titan",
@@ -602,10 +635,57 @@ mod tests {
             // "Ä" written as "A" and a combining diaeresis, as older macOS disks store it.
             "A\u{308}rger",
         ] {
-            assert!(candidate.is_exact_match(name), "{name:?}");
+            assert_eq!(candidate.title_match(name), TitleMatch::Exact, "{name:?}");
         }
-        for name in ["Attack on Titan 2", "Shingeki", "Attack  on Titan", ""] {
-            assert!(!candidate.is_exact_match(name), "{name:?}");
+        for name in ["Attack on Titan 2", "Shingeki", "Attack on", ""] {
+            assert_eq!(candidate.title_match(name), TitleMatch::None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_candidate_matches_a_name_loosely_when_only_spaces_punctuation_or_symbols_differ() {
+        let kaguya = titled(
+            "Kaguya-sama: Love Is War",
+            &["かぐや様は告らせたい～天才たちの恋愛頭脳戦～"],
+        );
+
+        for name in [
+            "Kaguya sama Love Is War",
+            "kaguyasamaloveiswar",
+            "KAGUYA-SAMA - LOVE IS WAR!",
+            "Kaguya  sama:  Love Is War",
+            // Japanese keeps its letters; only the wave dashes, symbols, are left out.
+            "かぐや様は告らせたい 天才たちの恋愛頭脳戦",
+        ] {
+            assert_eq!(kaguya.title_match(name), TitleMatch::Loose, "{name:?}");
+        }
+        for name in [
+            "Kaguya sama",
+            "Kaguya sama Love Is War 2",
+            // Accents are letters of their own, not punctuation.
+            "Kaguya säma Love Is War",
+            "かぐや様",
+        ] {
+            assert_eq!(kaguya.title_match(name), TitleMatch::None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn an_exact_title_outranks_a_loose_one_of_the_same_candidate() {
+        let candidate = titled("One-Punch Man", &["One Punch Man"]);
+
+        assert_eq!(candidate.title_match("one punch man"), TitleMatch::Exact);
+        assert_eq!(candidate.title_match("onepunchman"), TitleMatch::Loose);
+        assert!(TitleMatch::Exact > TitleMatch::Loose && TitleMatch::Loose > TitleMatch::None);
+    }
+
+    #[test]
+    fn a_name_without_letters_or_digits_matches_only_exactly() {
+        let shouting = titled("!!!", &[]);
+
+        assert_eq!(shouting.title_match(" !!! "), TitleMatch::Exact);
+        for name in ["?!", "! ! !", "", "   "] {
+            assert_eq!(shouting.title_match(name), TitleMatch::None, "{name:?}");
         }
     }
 

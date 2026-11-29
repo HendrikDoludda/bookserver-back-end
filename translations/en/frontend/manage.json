@@ -22,7 +22,7 @@
   "end_year": "Last released",
   "@end_year": "A series' last year of release, such as 2021.",
   "exact_match": "Exact title",
-  "@exact_match": "On a found entry whose title, or one of its other titles, is exactly what was searched for.",
+  "@exact_match": "On a found entry whose title, or one of its other titles, is what was searched for, apart from case, spaces and punctuation.",
   "fetch_metadata": "Fetch details online",
   "@fetch_metadata": "On a library's form: starts looking up its series in the background.",
   "fetch_metadata_help": "Looks up each of its series never matched before. A series takes an entry's details only when exactly one entry has its name, and keeps what it has.",

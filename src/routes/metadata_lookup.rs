@@ -10,7 +10,7 @@ use crate::{
     metadata::{
         clear,
         merge::{merge, MatchedBy},
-        Caller, MetadataProviders,
+        Caller, MetadataProviders, TitleMatch,
     },
     scanner::cover_image_retriever::Covers,
 };
@@ -19,8 +19,8 @@ use crate::{
 const MAX_QUERY_CHARS: usize = 200;
 
 /// What the series' provider finds for `query` — by default the series' name — each candidate
-/// marked when one of its titles is exactly the query, and with its cover address only when that
-/// lies on the provider's image host. Changes no series; the answer is kept for the next lookup.
+/// marked when one of its titles is the query, exactly or but for spaces and punctuation, and with
+/// its cover address only when that lies on the provider's image host. Changes no series; the answer is kept for the next lookup.
 pub async fn candidates(
     db: Arc<Database>,
     providers: &MetadataProviders,
@@ -46,7 +46,7 @@ pub async fn candidates(
                     .cover_url
                     .filter(|url| providers.is_on_image_host(&series, url));
                 CandidateMatch {
-                    exact_match: candidate.is_exact_match(&query),
+                    exact_match: candidate.title_match(&query) != TitleMatch::None,
                     candidate,
                 }
             })

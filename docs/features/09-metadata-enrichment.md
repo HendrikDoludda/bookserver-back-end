@@ -1,6 +1,6 @@
 # Metadata enrichment
 
-State: completed
+State: in progress
 
 Fill in what filenames can't tell — descriptions, covers, tags, release years, authors — from
 online databases. Each library type has one provider; a title search returns candidates, and only
@@ -19,14 +19,14 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [x] 1 h · HTTP client: `reqwest` with `rustls`, as [52](52-packaging-and-deployment.md) will serve TLS; one client, no redirects, timeouts, capped bodies [BE]
 - [x] 2 h · Each provider's documented rate limit (not one global number); a 429's `Retry-After` is honoured; an admin's request that would wait over 10 s answers 503 `provider_rate_limited` with `Retry-After` [BE]
 - [x] 3 h · Cache provider answers in `metadata_cache` for 30 days, keyed by provider, kind of lookup, whether it includes adult entries, and the normalised query or the external id; a failure isn't kept [DB] [BE]
-- [x] 2 h · `GET /series/{id}/metadata/candidates?query=`, admin only: the provider's candidates for the query (default: the series' name; trimmed, 1–200 characters, else 400 `invalid_query`), each marked `exact_match` when its title or one of its other titles equals the query as `match_key` normalises both; changes no series [BE]
+- [x] 2 h · `GET /series/{id}/metadata/candidates?query=`, admin only: the provider's candidates for the query (default: the series' name; trimmed, 1–200 characters, else 400 `invalid_query`), each marked `exact_match` when its title or one of its other titles matches the query (`Candidate::title_match`); changes no series [BE]
 - [x] 3 h · Merge a candidate into a series in one transaction: description and release years on the series, author and tags on its books, and the source row. Replace mode writes every field the candidate has; fill mode only empty ones [BE]
 - [x] 1 h · In fill mode `"Unknown Author"` (or a blank author) and no tags count as empty; the language is never merged [BE]
 - [x] 1 h · An entry's tags are stored through one helper: joined by commas as `books.tags` holds them, each once whatever its case, a comma inside a tag turned into a space [BE]
 - [x] 1 h · `PUT /series/{id}/metadata_source` `{"external_id"}`, admin only: fetches the entry itself and merges it in replace mode [BE]
 - [x] 2 h · A candidate's cover is fetched over https from its provider's image host only, capped at 10 MB, checked to be a JPEG, PNG or WebP, and written to the cover folder under its hash, under a guard a scan's cover cleanup waits for until the series names it; replace mode sets the series' cover, fill mode only when the series shows none [BE]
 - [x] 4 h · Bulk pass in the background, one at a time, admin only: `POST /metadata/scan` (every library) and `POST /libraries/{id}/metadata/scan` (409 for a sensitive library or one no provider covers); only series never matched; expired cache rows deleted at its start (`db_metadata::delete_expired`); a 429 is waited out and asked once more; five failed lookups in a row end it; 409 `metadata_scan_in_progress` [BE]
-- [x] 1 h · The bulk pass auto-matches only a single candidate that `Candidate::is_exact_match` the series' name — its title or one of its other titles — merged from the search's answer in fill mode, never over a match an admin made meanwhile; its cover is fetched only for a series that shows none; every auto-match is logged [BE]
+- [x] 1 h · The bulk pass auto-matches only a single candidate whose title or one of its other titles is the series' name (`Candidate::title_match`), merged from the search's answer in fill mode, never over a match an admin made meanwhile; its cover is fetched only for a series that shows none; every auto-match is logged [BE]
 - [x] 1 h · `GET /metadata/scan/status`, admin only: the running pass's counts and how the last one ended [BE]
 - [x] 0.5 h · A candidate is sent with its cover address only when it lies on its provider's image host, else null — the app loads it itself [BE]
 - [x] 4 h · Candidate list and confirm screen, reached from the admin's series form [FE]
@@ -39,3 +39,5 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [x] 1 h · The merge stores the candidate's score with the match, in both modes [BE]
 - [x] 0.5 h · The library's series list sends each series' score [BE]
 - [x] 0.5 h · The series screen shows the score [FE]
+- [x] 1 h · `Candidate::title_match`: `Exact` when a title equals the name as `match_key` normalises both, `Loose` when they are equal with only letters and digits kept — no spaces, punctuation or symbols; accents stay — and an empty loose key never matches; the candidates answer's `exact_match` is true for both [BE]
+- [ ] 1 h · The bulk pass counts loose matches only when no candidate is an exact one; the author tie-break and the single-match rule then apply as before [BE]
