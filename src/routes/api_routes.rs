@@ -4464,7 +4464,7 @@ mod tests {
         let member = logged_in(&temp, "bob", "member");
         let berserk = series_in_library(&temp, "Berserk", "manga", false);
         let private = series_in_library(&temp, "Tax forms", "manga", true);
-        let novel = series_in_library(&temp, "Dune", "books", false);
+        let novel = series_in_library(&temp, "Dune", "documents", false);
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
         let app = set_up_routes().with_state(asking(&temp, &stub));
         let candidates = |series: i64, query: &str| {
@@ -4971,7 +4971,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let books = library_holding(&temp, series_in_library(&temp, "Novel", "books", false));
+        let documents =
+            library_holding(&temp, series_in_library(&temp, "Novel", "documents", false));
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
@@ -4994,7 +4995,7 @@ mod tests {
         for (library, expected, key) in [
             (999, StatusCode::NOT_FOUND, "not_found"),
             (private, StatusCode::CONFLICT, "sensitive_item"),
-            (books, StatusCode::CONFLICT, "no_metadata_provider"),
+            (documents, StatusCode::CONFLICT, "no_metadata_provider"),
         ] {
             let uri = library_pass(library);
             let (status, _, body) = call(&app, authorized("POST", &uri, &admin, None)).await;
@@ -5013,5 +5014,125 @@ mod tests {
             "no pass started"
         );
         assert!(stub.requests().is_empty());
+    }
+
+    /// Trimmed from Open Library's answers about The Great Gatsby on 2026-11-29: a search, which a
+    /// search by key answers alike, and the work's page.
+    const OPEN_LIBRARY_SEARCH: &str = r#"{"docs":[{"key":"/works/OL468431W",
+      "title":"The Great Gatsby","author_name":["F. Scott Fitzgerald"],
+      "first_publish_year":1925,"cover_i":10590366,"subject":["Fiction"]}]}"#;
+    const OPEN_LIBRARY_WORK: &str = r#"{"key":"/works/OL468431W","title":"The Great Gatsby",
+      "description":{"type":"/type/text","value":"A novel of the Jazz Age.\r\n\r\n----------\r\nAlso contained in:\r\n- [The Fitzgerald Reader](https://openlibrary.org/works/OL468551W)"},
+      "subjects":["Fiction","Jazz Age","Long Island (N.Y.)"]}"#;
+
+    #[tokio::test]
+    async fn a_books_series_is_looked_up_on_open_library_and_takes_its_details_but_no_cover() {
+        use axum::response::IntoResponse;
+
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let gatsby = series_in_library(&temp, "The Great Gatsby", "books", false);
+        let volume = add_book(&temp, gatsby, "The Great Gatsby");
+        let stub = ProviderStub::routing(|uri| {
+            let body = if uri.starts_with("/works/") {
+                OPEN_LIBRARY_WORK
+            } else {
+                OPEN_LIBRARY_SEARCH
+            };
+            (StatusCode::OK, body).into_response()
+        })
+        .await;
+        // Open Library's own image host: candidates keep their addresses, and nothing fetches one.
+        let app = set_up_routes().with_state(AppState {
+            metadata: MetadataProviders::at_with_covers(
+                &stub.url,
+                "https://covers.openlibrary.org",
+                Duration::from_secs(5),
+            ),
+            ..temp.state(Mailer::Disabled)
+        });
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "GET",
+                &format!("/api/v1/series/{gatsby}/metadata/candidates"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let found = json(&body);
+        assert_eq!(found["provider"], "openlibrary");
+        assert_eq!(
+            found["candidates"][0],
+            serde_json::json!({
+                "external_id": "OL468431W",
+                "title": "The Great Gatsby",
+                "alternative_titles": [],
+                "start_year": 1925,
+                "end_year": null,
+                "description": null,
+                "cover_url": "https://covers.openlibrary.org/b/id/10590366-L.jpg",
+                "authors": ["F. Scott Fitzgerald"],
+                "tags": ["Fiction"],
+                "exact_match": true,
+            })
+        );
+
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                &format!("/api/v1/series/{gatsby}/metadata_source"),
+                &admin,
+                Some(serde_json::json!({ "external_id": "OL468431W" })),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (description, year, cover, author, tags) = temp
+            .db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT series.description, series.start_release_year, \
+                         series.cover_image, books.author, books.tags \
+                         FROM series JOIN books ON books.series = series.id WHERE books.id = ?1",
+                        [volume],
+                        |row| {
+                            Ok((
+                                row.get::<_, Option<String>>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, Option<String>>(2)?,
+                                row.get::<_, String>(3)?,
+                                row.get::<_, String>(4)?,
+                            ))
+                        },
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(description.as_deref(), Some("A novel of the Jazz Age."));
+        assert_eq!(year, Some(1925));
+        assert_eq!(cover, None, "Open Library's covers are never fetched");
+        assert_eq!(author, "F. Scott Fitzgerald");
+        assert_eq!(tags, "Fiction,Jazz Age");
+        assert_eq!(
+            metadata_sources(&temp),
+            [(
+                gatsby,
+                "openlibrary".to_string(),
+                "OL468431W".to_string(),
+                "admin".to_string()
+            )]
+        );
+        assert_eq!(
+            stub.seen().len(),
+            3,
+            "a search, then a search by key and the work's page"
+        );
     }
 }

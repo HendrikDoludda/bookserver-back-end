@@ -10,7 +10,6 @@ use std::{
 };
 
 use axum::{
-    body::Bytes,
     http::{HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Router,
@@ -255,14 +254,24 @@ impl TempDatabase {
 }
 
 /// A metadata provider's stand-in on a local port: it answers each request as its reply makes of
-/// the request's JSON body, and keeps each body in order.
+/// it, and keeps each one in order.
 pub struct ProviderStub {
     pub url: String,
-    requests: Arc<Mutex<Vec<Value>>>,
+    requests: Arc<Mutex<Vec<StubRequest>>>,
 }
 
-/// The answer to a request's JSON body; `None` never answers.
-type StubReply = Arc<dyn Fn(&Value) -> Option<Response> + Send + Sync>;
+/// One request a stub got.
+#[derive(Debug, Clone)]
+pub struct StubRequest {
+    /// Its path and query, as sent: `/search.json?title=Berserk`.
+    pub uri: String,
+    pub user_agent: Option<String>,
+    /// Its JSON body; `null` for none, or one that isn't JSON.
+    pub body: Value,
+}
+
+/// The answer to a request; `None` never answers.
+type StubReply = Arc<dyn Fn(&StubRequest) -> Option<Response> + Send + Sync>;
 
 impl ProviderStub {
     /// Answers every request `status`, with `headers` (names in lowercase) and `body`.
@@ -292,7 +301,12 @@ impl ProviderStub {
     /// Answers each request with what `reply` makes of its JSON body (`null` for one that isn't
     /// JSON).
     pub async fn replying(reply: impl Fn(&Value) -> Response + Send + Sync + 'static) -> Self {
-        Self::start(Arc::new(move |request| Some(reply(request)))).await
+        Self::start(Arc::new(move |request| Some(reply(&request.body)))).await
+    }
+
+    /// Answers each request with what `reply` makes of its path and query.
+    pub async fn routing(reply: impl Fn(&str) -> Response + Send + Sync + 'static) -> Self {
+        Self::start(Arc::new(move |request| Some(reply(&request.uri)))).await
     }
 
     /// Never answers: a request waits until the client gives up.
@@ -302,17 +316,37 @@ impl ProviderStub {
 
     /// The JSON body of each request so far, in order; `null` for one that wasn't JSON.
     pub fn requests(&self) -> Vec<Value> {
+        self.seen()
+            .into_iter()
+            .map(|request| request.body)
+            .collect()
+    }
+
+    /// Each request so far, in order.
+    pub fn seen(&self) -> Vec<StubRequest> {
         self.requests.lock().unwrap().clone()
     }
 
     async fn start(reply: StubReply) -> Self {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&requests);
-        let app = Router::new().fallback(move |body: Bytes| {
+        let app = Router::new().fallback(move |request: axum::extract::Request| {
             let reply = Arc::clone(&reply);
             let kept = Arc::clone(&kept);
             async move {
-                let request = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let (parts, body) = request.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .unwrap_or_default();
+                let request = StubRequest {
+                    uri: parts.uri.to_string(),
+                    user_agent: parts
+                        .headers
+                        .get(axum::http::header::USER_AGENT)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string),
+                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                };
                 let answer = reply(&request);
                 kept.lock().unwrap().push(request);
                 match answer {

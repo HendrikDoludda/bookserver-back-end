@@ -238,6 +238,38 @@ fn email_config_from(
     }))
 }
 
+/// Far longer than an email address or a phone number gets; the value travels in a header.
+const MAX_CONTACT_CHARS: usize = 200;
+
+/// `OPENLIBRARY_CONTACT`: the email address or phone number Open Library's requests name in their
+/// User-Agent, which lets them go out three times as often; `None` when unset or blank. Over 200
+/// characters, or a character outside printable ASCII, is an error naming the setting.
+pub fn get_openlibrary_contact() -> Result<Option<String>, ApplicationSetUpErrors> {
+    openlibrary_contact_from(|name| env::var(name).ok())
+}
+
+/// Reads through `lookup` for the same reason `email_config_from` does: tests pass their own.
+fn openlibrary_contact_from(
+    lookup: impl Fn(&'static str) -> Option<String>,
+) -> Result<Option<String>, ApplicationSetUpErrors> {
+    let Some(contact) = lookup("OPENLIBRARY_CONTACT")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    // A line break, or any other control character, would end the header and start another.
+    let printable = contact
+        .chars()
+        .all(|character| (' '..='~').contains(&character));
+    if !printable || contact.chars().count() > MAX_CONTACT_CHARS {
+        return Err(ApplicationSetUpErrors::InvalidSetting(
+            "OPENLIBRARY_CONTACT",
+        ));
+    }
+    Ok(Some(contact))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +618,50 @@ mod tests {
 
         assert_eq!(mode_of(&dir.path().join("secrets.toml")), 0o600);
         assert!(!dir.path().join("secrets.toml.tmp").exists());
+    }
+
+    fn contact(value: Option<&str>) -> Result<Option<String>, ApplicationSetUpErrors> {
+        let value = value.map(str::to_string);
+        openlibrary_contact_from(move |name| {
+            assert_eq!(name, "OPENLIBRARY_CONTACT");
+            value.clone()
+        })
+    }
+
+    #[test]
+    fn an_open_library_contact_is_taken_trimmed_and_none_when_unset_or_blank() {
+        assert_eq!(contact(None).unwrap(), None);
+        assert_eq!(contact(Some("  \t")).unwrap(), None);
+        assert_eq!(
+            contact(Some("  admin@example.org ")).unwrap().as_deref(),
+            Some("admin@example.org")
+        );
+        assert_eq!(
+            contact(Some("+49 170 1234567")).unwrap().as_deref(),
+            Some("+49 170 1234567")
+        );
+        let longest = "a".repeat(MAX_CONTACT_CHARS);
+        assert_eq!(contact(Some(&longest)).unwrap(), Some(longest));
+    }
+
+    #[test]
+    fn an_open_library_contact_that_could_break_its_header_or_is_too_long_is_refused_by_name() {
+        for refused in [
+            "admin@example.org\r\nX-Injected: yes".to_string(),
+            "admin\n@example.org".to_string(),
+            "tab\there".to_string(),
+            "jürgen@example.org".to_string(),
+            "a".repeat(MAX_CONTACT_CHARS + 1),
+        ] {
+            assert!(
+                matches!(
+                    contact(Some(&refused)),
+                    Err(ApplicationSetUpErrors::InvalidSetting(
+                        "OPENLIBRARY_CONTACT"
+                    ))
+                ),
+                "{refused:?}"
+            );
+        }
     }
 }

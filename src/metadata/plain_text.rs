@@ -17,6 +17,106 @@ pub fn plain_text(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// Markdown `text` as plain text: everything from its first rule on is left out — Open Library
+/// appends lists of other editions there — a link is its text, a link's definition line goes, and
+/// so does a `\` before punctuation; then as `plain_text`.
+pub fn markdown_text(text: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if is_rule(line) {
+            // Right under a line of text, it underlines that line as a heading.
+            if kept.last().is_none_or(|last| last.trim().is_empty()) {
+                break;
+            }
+            continue;
+        }
+        if !is_link_definition(line) {
+            kept.push(line);
+        }
+    }
+    plain_text(&without_escapes(&without_links(&kept.join("\n"))))
+}
+
+/// Three or more of the same `-`, `*` or `_`, and nothing else.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    let mut marks = line.chars();
+    marks.next().is_some_and(|mark| {
+        matches!(mark, '-' | '*' | '_') && line.len() >= 3 && marks.all(|other| other == mark)
+    })
+}
+
+/// `[label]: address`, which gives a reference link its address.
+fn is_link_definition(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("]:"))
+        .is_some_and(|(label, _)| !label.is_empty() && !label.contains(['[', ']']))
+}
+
+/// `text` with each `[label](address)` and `[label][reference]` replaced by its label. A `[` that
+/// starts no link stays.
+fn without_links(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        plain.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let link = after
+            .find(']')
+            .filter(|&end| !after[..end].contains(['\n', '[']))
+            .and_then(|end| Some((&after[..end], after_target(&after[end + 1..])?)));
+        match link {
+            Some((label, beyond)) => {
+                plain.push_str(label);
+                rest = beyond;
+            }
+            None => {
+                plain.push('[');
+                rest = after;
+            }
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// What follows a link's `(address)` or `[reference]` right after its label; `None` when none
+/// follows. An address may hold brackets of its own, as Wikipedia's do.
+fn after_target(text: &str) -> Option<&str> {
+    let (open, close) = match text.chars().next()? {
+        '(' => ('(', ')'),
+        '[' => ('[', ']'),
+        _ => return None,
+    };
+    let mut depth = 0;
+    for (index, character) in text.char_indices() {
+        if character == '\n' {
+            return None;
+        }
+        if character == open {
+            depth += 1;
+        } else if character == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&text[index + 1..]);
+            }
+        }
+    }
+    None
+}
+
+/// `text` without the `\` that keeps a punctuation mark from being read as Markdown.
+fn without_escapes(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let escaped = characters.next_if(|next| character == '\\' && next.is_ascii_punctuation());
+        plain.push(escaped.unwrap_or(character));
+    }
+    plain
+}
+
 /// `text` with every tag left out. A `<` that opens no tag — `a < b`, or one never closed — stays.
 fn without_tags(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
@@ -169,6 +269,67 @@ mod tests {
         for empty in ["", "   ", "<br><br>", "<i> </i>\n\n"] {
             assert_eq!(plain_text(empty), None, "{empty:?}");
         }
+    }
+
+    fn markdown(text: &str) -> String {
+        markdown_text(text).expect("something is left")
+    }
+
+    #[test]
+    fn markdown_ends_at_its_first_rule_but_a_heading_underline_only_goes() {
+        assert_eq!(
+            markdown("A novel.\n\n---\n\nAlso contained in:\n- [Three Novels](https://x)"),
+            "A novel."
+        );
+        assert_eq!(markdown("A novel.\n\n**********\nMore"), "A novel.");
+        assert_eq!(
+            markdown("Contents\n--------\nA novel.\n\n___\nEditions"),
+            "Contents\nA novel."
+        );
+        assert_eq!(
+            markdown("- a list item\n-- two dashes\n\\--first edition jacket"),
+            "- a list item\n-- two dashes\n--first edition jacket",
+            "none of these is a rule"
+        );
+        assert_eq!(markdown_text("---\nOnly after a rule"), None);
+    }
+
+    #[test]
+    fn a_markdown_link_is_its_text_and_a_definition_line_goes() {
+        assert_eq!(
+            markdown("See [The Fitzgerald Reader](https://openlibrary.org/works/OL468551W)."),
+            "See The Fitzgerald Reader."
+        );
+        assert_eq!(
+            markdown("From [Wikipedia](https://en.wikipedia.org/wiki/Gatsby_(novel)) and [the jacket][1].\n\n[1]: https://example.org/jacket"),
+            "From Wikipedia and the jacket."
+        );
+        assert_eq!(
+            markdown("[sic] and [a] [b] stay, and so does [unclosed"),
+            "[sic] and [a] [b] stay, and so does [unclosed"
+        );
+        assert_eq!(
+            markdown("A [label\nacross](lines)"),
+            "A [label\nacross](lines)"
+        );
+    }
+
+    #[test]
+    fn a_backslash_before_punctuation_goes_and_an_escaped_one_stays() {
+        assert_eq!(
+            markdown(r"\--first edition jacket \*not bold\* C:\Books a\\b"),
+            r"--first edition jacket *not bold* C:\Books a\b"
+        );
+    }
+
+    #[test]
+    fn open_librarys_gatsby_description_reads_as_plain_text() {
+        let description = "Here is a novel, glamorous, ironical, compassionate – a marvelous fusion.\r\n\r\nIt is a magical, living book, blended of irony, romance, and mysticism.\r\n\r\n\\--first edition jacket\r\n\r\n----------\r\nAlso contained in:\r\n\r\n- [The Fitzgerald Reader](https://openlibrary.org/works/OL468551W/The_Fitzgerald_Reader)\r\n- [Three Novels of F. Scott Fitzgerald](https://openlibrary.org/works/OL468557W)";
+
+        assert_eq!(
+            markdown(description),
+            "Here is a novel, glamorous, ironical, compassionate – a marvelous fusion.\n\nIt is a magical, living book, blended of irony, romance, and mysticism.\n\n--first edition jacket"
+        );
     }
 
     #[test]

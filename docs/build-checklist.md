@@ -8,13 +8,14 @@
 | Search | 3 | not started | [11-search](features/11-search.md) |
 | Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
 | Sorting, filtering, paging & A–Z bar | 3 | not started | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
-| Book metadata | 3 | not started | [63-book-metadata](features/63-book-metadata.md) |
+| Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | in progress | [64-manga-metadata](features/64-manga-metadata.md) |
 | Comic metadata | 3 | not started | [65-comic-metadata](features/65-comic-metadata.md) |
 | Manual metadata editing | 3 | not started | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
 | Downloadable builds | 3 | in progress | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |
 | Merge series | 3 | completed | [97-merge-series](features/97-merge-series.md) |
+| Authors from files | 3 | not started | [98-authors-from-files](features/98-authors-from-files.md) |
 | File upload & ingestion | 4 | not started | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
 | Backend admin web view | 4 | not started | [06-admin-web-view](features/06-admin-web-view.md) |
 | Theming & branding | 4 | not started | [08-theming-and-branding](features/08-theming-and-branding.md) |

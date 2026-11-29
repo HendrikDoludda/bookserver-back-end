@@ -47,6 +47,12 @@ impl RateLimit {
         Ok(())
     }
 
+    /// How far apart its turns go out.
+    #[cfg(test)]
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
     /// The provider asked to wait `wait`: no turn starts before then. Answers the wait followed,
     /// which is at most an hour.
     pub fn defer(&self, wait: Duration) -> Duration {

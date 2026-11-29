@@ -33,6 +33,8 @@ async fn main() -> anyhow::Result<()> {
     let totp_cipher = TotpCipher::from_signing_key(&secrets.signing_key()?);
 
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
+    let openlibrary_contact =
+        config::get_openlibrary_contact().context("The OPENLIBRARY_CONTACT setting is invalid")?;
     match &email {
         None => tracing::info!("Email is off: SMTP_HOST is not set"),
         Some(email) if email.tls == SmtpTls::Off => tracing::warn!(
@@ -72,7 +74,7 @@ async fn main() -> anyhow::Result<()> {
             .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
     );
 
-    let metadata = MetadataProviders::new()
+    let metadata = MetadataProviders::new(openlibrary_contact.as_deref())
         .context("Failed to set up the HTTP client for the metadata providers")?;
 
     let state = AppState {

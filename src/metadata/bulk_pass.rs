@@ -1,7 +1,7 @@
 //! The bulk pass: looks up every series in its scope that was never matched, and merges the one
 //! candidate whose title is exactly the series' name, filling only what the series lacks.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{future::Future, sync::Arc, time::SystemTime};
 
 use rusqlite::Connection;
 
@@ -147,9 +147,22 @@ async fn look_up(
     }
 }
 
+/// Asks once more when the provider answered 429: that moved its next turn to the time it named,
+/// which the second ask waits for.
+async fn once_more_if_limited<T, Ask>(ask: impl Fn() -> Ask) -> Result<T, AppErrors>
+where
+    Ask: Future<Output = Result<T, AppErrors>>,
+{
+    match ask().await {
+        Err(AppErrors::Metadata(MetadataError::RateLimited { .. })) => ask().await,
+        answered => answered,
+    }
+}
+
 /// Searches the series' provider for the series' name and, when exactly one candidate's title is
-/// that name, merges it in fill mode as an automatic match, which is logged. Its cover is fetched
-/// only for a series that shows none.
+/// that name, merges it in fill mode as an automatic match, which is logged — fetched whole first
+/// from a provider whose search lacks fields. Its cover is fetched only for a series that shows
+/// none.
 async fn look_up_and_merge(
     db: &Arc<Database>,
     providers: &MetadataProviders,
@@ -160,17 +173,22 @@ async fn look_up_and_merge(
     let series = Arc::clone(db)
         .read(move |conn| clear(conn, series_id))
         .await?;
-    let search = || providers.search(db, &series, series.name(), Caller::BulkPass, now);
-    let found = match search().await {
-        // The 429 moved the provider's next turn to the time it named, which this search waits for.
-        Err(AppErrors::Metadata(MetadataError::RateLimited { .. })) => search().await,
-        found => found,
-    }?;
+    let found = once_more_if_limited(|| {
+        providers.search(db, &series, series.name(), Caller::BulkPass, now)
+    })
+    .await?;
     let mut exact = found
         .into_iter()
         .filter(|candidate| candidate.is_exact_match(series.name()));
     let (Some(entry), None) = (exact.next(), exact.next()) else {
         return Ok(SeriesOutcome::Unmatched);
+    };
+    let entry = if series.provider().search_is_whole() {
+        entry
+    } else {
+        let external_id = entry.external_id;
+        once_more_if_limited(|| providers.fetch(db, &series, &external_id, Caller::BulkPass, now))
+            .await?
     };
 
     let fetched = match &entry.cover_url {
@@ -506,10 +524,10 @@ mod tests {
             .setup_new_transaction(|conn| {
                 let manga = library(conn, "manga", false);
                 let private = library(conn, "manga", true);
-                let books = library(conn, "books", false);
+                let documents = library(conn, "documents", false);
                 series(conn, "Marked", true, &[manga]);
                 series(conn, "In a sensitive library", false, &[manga, private]);
-                series(conn, "A novel", false, &[books]);
+                series(conn, "A novel", false, &[documents]);
                 let matched = series(conn, "Matched", false, &[manga]);
                 db_metadata::set_source(
                     conn,
@@ -564,7 +582,7 @@ mod tests {
         let conn = memory_connection();
         let manga = library(&conn, "manga", false);
         let private = library(&conn, "manga", true);
-        let books = library(&conn, "books", false);
+        let documents = library(&conn, "documents", false);
 
         assert_eq!(
             library_scope(&conn, manga).unwrap(),
@@ -575,7 +593,7 @@ mod tests {
             Err(AppErrors::Metadata(MetadataError::SensitiveItem))
         ));
         assert!(matches!(
-            library_scope(&conn, books),
+            library_scope(&conn, documents),
             Err(AppErrors::Metadata(MetadataError::NoProvider))
         ));
         assert!(matches!(
@@ -782,5 +800,62 @@ mod tests {
             "named by the hash of its bytes"
         );
         assert_eq!(std::fs::read(temp.covers.path().join(&own)).unwrap(), png);
+    }
+
+    #[tokio::test]
+    async fn a_match_from_a_provider_whose_search_lacks_fields_is_fetched_whole_before_the_merge() {
+        let temp = TempDatabase::open();
+        let gatsby = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let books = library(conn, "books", false);
+                Ok(series(conn, "The Great Gatsby", false, &[books]))
+            })
+            .unwrap();
+        let work = json!({
+            "docs": [{
+                "key": "/works/OL468431W",
+                "title": "The Great Gatsby",
+                "author_name": ["F. Scott Fitzgerald"],
+                "first_publish_year": 1925,
+            }],
+        })
+        .to_string();
+        let stub = ProviderStub::routing(move |uri| {
+            let body = if uri.starts_with("/works/") {
+                r#"{"description":"A novel of the Jazz Age.","subjects":["Fiction"]}"#.to_string()
+            } else {
+                work.clone()
+            };
+            (StatusCode::OK, body).into_response()
+        })
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(1, 1, 0, 0, 0, 0));
+        assert_eq!(
+            stored(&temp, gatsby),
+            (
+                Some("A novel of the Jazz Age.".to_string()),
+                Some(1925),
+                None,
+                Some((
+                    "openlibrary".to_string(),
+                    "OL468431W".to_string(),
+                    "auto".to_string()
+                ))
+            ),
+            "the description is on the work's page, which the search lacks"
+        );
+        let asked: Vec<String> = stub
+            .seen()
+            .into_iter()
+            .map(|request| request.uri.split('?').next().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            asked,
+            ["/search.json", "/search.json", "/works/OL468431W.json"]
+        );
     }
 }

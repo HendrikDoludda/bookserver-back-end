@@ -2,11 +2,13 @@
 //! passes, and the lookups themselves.
 
 mod anilist;
+mod answer;
 pub mod bulk_pass;
 mod cover;
 mod http;
 pub mod merge;
 pub mod metadata_jobs;
+mod openlibrary;
 mod plain_text;
 mod rate_limit;
 
@@ -36,6 +38,7 @@ const ADMIN_WAIT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetadataProvider {
     AniList,
+    OpenLibrary,
 }
 
 impl MetadataProvider {
@@ -43,6 +46,16 @@ impl MetadataProvider {
     pub fn as_str(&self) -> &'static str {
         match self {
             MetadataProvider::AniList => "anilist",
+            MetadataProvider::OpenLibrary => "openlibrary",
+        }
+    }
+
+    /// Whether its search answers every field its entry has, so a match found by a search needs
+    /// no fetch of its own before it is merged.
+    pub fn search_is_whole(self) -> bool {
+        match self {
+            MetadataProvider::AniList => true,
+            MetadataProvider::OpenLibrary => false,
         }
     }
 }
@@ -51,12 +64,21 @@ impl MetadataProvider {
 pub fn provider_for(library_type: LibraryType) -> Option<MetadataProvider> {
     match library_type {
         LibraryType::Manga => Some(MetadataProvider::AniList),
-        LibraryType::Books
-        | LibraryType::Comics
+        LibraryType::Books => Some(MetadataProvider::OpenLibrary),
+        LibraryType::Comics
         | LibraryType::Magazines
         | LibraryType::Documents
         | LibraryType::Others => None,
     }
+}
+
+/// The provider a series in libraries of several types is looked up through: the most
+/// specialised one, AniList before Open Library.
+fn preferred(providers: impl Iterator<Item = MetadataProvider>) -> Option<MetadataProvider> {
+    providers.min_by_key(|provider| match provider {
+        MetadataProvider::AniList => 0,
+        MetadataProvider::OpenLibrary => 1,
+    })
 }
 
 /// A series that may be looked up online, and the provider that describes it. Only [`clear`]
@@ -90,7 +112,8 @@ impl ClearedSeries {
     }
 }
 
-/// The series `series_id`, cleared for an online lookup. Refused when it is sensitive — by its
+/// The series `series_id`, cleared for an online lookup through the provider its libraries'
+/// types name — the `preferred` one when they name several. Refused when it is sensitive — by its
 /// own flag or that of a library it is in, and nothing overrides that — or when none of its
 /// libraries is of a type a provider covers.
 pub fn clear(conn: &Connection, series_id: i64) -> Result<ClearedSeries, AppErrors> {
@@ -98,11 +121,12 @@ pub fn clear(conn: &Connection, series_id: i64) -> Result<ClearedSeries, AppErro
     if Database::series_is_sensitive_with_connection(conn, series_id)? {
         return Err(MetadataError::SensitiveItem.into());
     }
-    // The first one: with a single provider so far, two libraries can't name different ones.
-    let provider = Database::library_types_of_series_with_connection(conn, series_id)?
-        .into_iter()
-        .find_map(provider_for)
-        .ok_or(MetadataError::NoProvider)?;
+    let provider = preferred(
+        Database::library_types_of_series_with_connection(conn, series_id)?
+            .into_iter()
+            .filter_map(provider_for),
+    )
+    .ok_or(MetadataError::NoProvider)?;
     Ok(ClearedSeries {
         series_id,
         name: series.name,
@@ -163,12 +187,19 @@ impl Caller {
 pub struct MetadataProviders {
     anilist: Endpoint,
     anilist_covers: CoverHost,
+    openlibrary: Endpoint,
+    openlibrary_covers: CoverHost,
 }
 
 impl MetadataProviders {
-    /// The providers at their own addresses.
-    pub fn new() -> reqwest::Result<Self> {
+    /// The providers at their own addresses, Open Library's requests naming
+    /// `openlibrary_contact` when there is one, at the pace that allows.
+    pub fn new(openlibrary_contact: Option<&str>) -> reqwest::Result<Self> {
         let client = http::client(http::TIMEOUT)?;
+        let openlibrary_interval = match openlibrary_contact {
+            Some(_) => openlibrary::INTERVAL_WITH_CONTACT,
+            None => openlibrary::INTERVAL,
+        };
         Ok(MetadataProviders {
             anilist: Endpoint::new(
                 MetadataProvider::AniList,
@@ -179,6 +210,18 @@ impl MetadataProviders {
             anilist_covers: CoverHost::new(
                 MetadataProvider::AniList,
                 anilist::COVER_ORIGIN,
+                client.clone(),
+            ),
+            openlibrary: Endpoint::new(
+                MetadataProvider::OpenLibrary,
+                openlibrary::URL,
+                client.clone(),
+                openlibrary_interval,
+            )
+            .with_contact(openlibrary_contact),
+            openlibrary_covers: CoverHost::new(
+                MetadataProvider::OpenLibrary,
+                openlibrary::COVER_ORIGIN,
                 client,
             ),
         })
@@ -194,15 +237,25 @@ impl MetadataProviders {
     /// Every provider at `url` and its image host at `cover_origin` — a test's two stand-ins.
     #[cfg(test)]
     pub fn at_with_covers(url: &str, cover_origin: &str, timeout: Duration) -> Self {
+        Self::at_with(url, cover_origin, None, timeout)
+    }
+
+    /// As `at_with_covers`, Open Library's requests naming `openlibrary_contact`.
+    #[cfg(test)]
+    pub fn at_with(
+        url: &str,
+        cover_origin: &str,
+        openlibrary_contact: Option<&str>,
+        timeout: Duration,
+    ) -> Self {
         let client = http::client(timeout).expect("build the HTTP client");
+        let endpoint = |provider| Endpoint::new(provider, url, client.clone(), Duration::ZERO);
+        let covers = |provider| CoverHost::new(provider, cover_origin, client.clone());
         MetadataProviders {
-            anilist: Endpoint::new(
-                MetadataProvider::AniList,
-                url,
-                client.clone(),
-                Duration::ZERO,
-            ),
-            anilist_covers: CoverHost::new(MetadataProvider::AniList, cover_origin, client),
+            anilist: endpoint(MetadataProvider::AniList),
+            anilist_covers: covers(MetadataProvider::AniList),
+            openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(openlibrary_contact),
+            openlibrary_covers: covers(MetadataProvider::OpenLibrary),
         }
     }
 
@@ -247,6 +300,8 @@ impl MetadataProviders {
     ) -> Option<FetchedCover> {
         match series.provider() {
             MetadataProvider::AniList => self.anilist_covers.fetch(cover_url).await,
+            // Each of its covers redirects to archive.org, and the server follows no redirect.
+            MetadataProvider::OpenLibrary => None,
         }
     }
 
@@ -254,6 +309,7 @@ impl MetadataProviders {
     pub fn is_on_image_host(&self, series: &ClearedSeries, cover_url: &str) -> bool {
         match series.provider() {
             MetadataProvider::AniList => self.anilist_covers.hosts(cover_url),
+            MetadataProvider::OpenLibrary => self.openlibrary_covers.hosts(cover_url),
         }
     }
 
@@ -267,6 +323,9 @@ impl MetadataProviders {
             MetadataProvider::AniList => {
                 anilist::search(&self.anilist, series, query, caller).await
             }
+            MetadataProvider::OpenLibrary => {
+                openlibrary::search(&self.openlibrary, query, caller).await
+            }
         }
     }
 
@@ -279,6 +338,9 @@ impl MetadataProviders {
         match series.provider() {
             MetadataProvider::AniList => {
                 anilist::fetch(&self.anilist, series, external_id, caller).await
+            }
+            MetadataProvider::OpenLibrary => {
+                openlibrary::fetch(&self.openlibrary, external_id, caller).await
             }
         }
     }
@@ -377,20 +439,41 @@ mod tests {
     }
 
     #[test]
-    fn only_manga_has_a_provider_so_far() {
-        for library_type in [
-            LibraryType::Books,
-            LibraryType::Comics,
-            LibraryType::Manga,
-            LibraryType::Magazines,
-            LibraryType::Documents,
-            LibraryType::Others,
+    fn manga_has_anilist_books_open_library_and_no_other_type_a_provider_so_far() {
+        for (library_type, expected) in [
+            (LibraryType::Books, Some(MetadataProvider::OpenLibrary)),
+            (LibraryType::Comics, None),
+            (LibraryType::Manga, Some(MetadataProvider::AniList)),
+            (LibraryType::Magazines, None),
+            (LibraryType::Documents, None),
+            (LibraryType::Others, None),
         ] {
-            let expected =
-                (library_type == LibraryType::Manga).then_some(MetadataProvider::AniList);
             assert_eq!(provider_for(library_type), expected, "{library_type:?}");
         }
         assert_eq!(MetadataProvider::AniList.as_str(), "anilist");
+        assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
+        assert!(MetadataProvider::AniList.search_is_whole());
+        assert!(!MetadataProvider::OpenLibrary.search_is_whole());
+    }
+
+    #[test]
+    fn a_series_in_libraries_of_two_providers_types_is_looked_up_through_the_more_specialised() {
+        let conn = memory_connection();
+        let favourites = library(&conn, "books", false);
+        let manga = library(&conn, "manga", false);
+        let documents = library(&conn, "documents", false);
+        let vinland = series(&conn, "Vinland Saga", false, &[favourites, manga]);
+        let gatsby = series(&conn, "The Great Gatsby", false, &[documents, favourites]);
+
+        assert_eq!(
+            clear(&conn, vinland).unwrap().provider(),
+            MetadataProvider::AniList,
+            "manga before books, whichever library came first"
+        );
+        assert_eq!(
+            clear(&conn, gatsby).unwrap().provider(),
+            MetadataProvider::OpenLibrary
+        );
     }
 
     #[test]
@@ -469,10 +552,10 @@ mod tests {
     #[test]
     fn a_series_in_no_library_or_only_in_libraries_without_a_provider_has_none() {
         let conn = memory_connection();
-        let books = library(&conn, "books", false);
+        let documents = library(&conn, "documents", false);
         let comics = library(&conn, "comics", false);
         let loose = series(&conn, "Loose", false, &[]);
-        let novel = series(&conn, "Novel", false, &[books, comics]);
+        let novel = series(&conn, "Novel", false, &[documents, comics]);
 
         for id in [loose, novel] {
             assert!(matches!(
@@ -676,5 +759,99 @@ mod tests {
             "{}",
             kept[0].1
         );
+    }
+
+    /// A series in a new library of `library_type` of `temp`, cleared.
+    fn cleared_of_type(temp: &TempDatabase, library_type: &'static str) -> ClearedSeries {
+        temp.db
+            .setup_new_transaction(move |conn| {
+                let library = library(conn, library_type, false);
+                let id = series(conn, library_type, false, &[library]);
+                clear(conn, id)
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_request_names_the_server_and_only_open_librarys_names_the_contact() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(
+            StatusCode::OK,
+            &[],
+            r#"{"data":{"Page":{"media":[]}},"docs":[]}"#,
+        )
+        .await;
+        let manga = cleared_of_type(&temp, "manga");
+        let books = cleared_of_type(&temp, "books");
+        let name = http::USER_AGENT_NAME;
+        assert!(name.starts_with("bookserver/"), "{name}");
+
+        for (contact, from_open_library) in [
+            (None, name.to_string()),
+            (
+                Some("admin@example.org"),
+                format!("{name} (admin@example.org)"),
+            ),
+        ] {
+            let providers =
+                MetadataProviders::at_with(&stub.url, &stub.url, contact, Duration::from_secs(5));
+            for (series, query) in [(&manga, "Berserk"), (&books, "Gatsby")] {
+                // A query of its own, so neither answer comes from the cache.
+                let query = format!("{query} {contact:?}");
+                providers
+                    .search(&temp.db, series, &query, Caller::Admin, at(T))
+                    .await
+                    .unwrap();
+            }
+            let seen = stub.seen();
+            let [.., anilist, open_library] = seen.as_slice() else {
+                panic!("two requests");
+            };
+            assert_eq!(anilist.user_agent.as_deref(), Some(name), "{contact:?}");
+            assert_eq!(
+                open_library.user_agent.as_deref(),
+                Some(from_open_library.as_str()),
+                "{contact:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_library_cover_is_never_fetched_though_it_lies_on_the_image_host() {
+        let temp = TempDatabase::open();
+        let png = crate::test_support::encoded_image(image::ImageFormat::Png, 2, 3);
+        let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
+        let providers =
+            MetadataProviders::at_with_covers(&images.url, &images.url, Duration::from_secs(5));
+        let books = cleared_of_type(&temp, "books");
+        let manga = cleared_of_type(&temp, "manga");
+        let address = format!("{}/b/id/1-L.jpg", images.url);
+
+        assert!(providers.is_on_image_host(&books, &address));
+        assert!(providers.fetch_cover(&books, &address).await.is_none());
+        assert!(images.seen().is_empty());
+        assert!(
+            providers.fetch_cover(&manga, &address).await.is_some(),
+            "the same address from AniList is fetched"
+        );
+        assert_eq!(images.seen().len(), 1);
+    }
+
+    #[test]
+    fn with_a_contact_open_library_names_it_and_goes_three_times_as_often_and_anilist_neither() {
+        let anonymous = MetadataProviders::new(None).unwrap();
+        let named = MetadataProviders::new(Some("admin@example.org")).unwrap();
+
+        assert_eq!(anonymous.openlibrary.interval(), Duration::from_secs(1));
+        assert_eq!(anonymous.openlibrary.own_user_agent(), None);
+        assert_eq!(named.openlibrary.interval(), Duration::from_millis(334));
+        assert_eq!(
+            named.openlibrary.own_user_agent(),
+            Some(format!("{} (admin@example.org)", http::USER_AGENT_NAME).as_str())
+        );
+        for providers in [&anonymous, &named] {
+            assert_eq!(providers.anilist.interval(), Duration::from_secs(2));
+            assert_eq!(providers.anilist.own_user_agent(), None);
+        }
     }
 }

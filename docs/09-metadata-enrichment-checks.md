@@ -1,15 +1,12 @@
 # 09 Metadata enrichment — hand checks
 
-## Steps 11 and 11a · Library form and series details, in the app
-- [ ] Stop the server and start it again with `cargo run` — the new texts are compiled in
-- [ ] Back up the database first, as a library's pass can fill in series: `sqlite3 "$HOME/Library/Application Support/com.hendrikdoludda.bookserver/app_data.sqlite" "VACUUM INTO '$HOME/Library/Application Support/com.hendrikdoludda.bookserver/backup-before-09-step-11.sqlite'"` prints nothing, and the file `backup-before-09-step-11.sqlite` is now in that folder
+## Step 12a + 12b · Open Library for books libraries (asks the real Open Library, and fills in your books series)
+- [ ] Stop the server, then start it with a contact that holds a line break: `OPENLIBRARY_CONTACT=$'you@example.org\nX-Injected: yes' cargo run` stops at start with `The OPENLIBRARY_CONTACT setting is invalid`
+- [ ] Start it again with `cargo run` — no contact, so Open Library is asked once a second. (Your own address would let it go three times as often, and would be sent to Open Library with every request; that's yours to decide, and it stays off here)
+- [ ] Back up the database first, as using an entry and a library's pass change real series: `sqlite3 "$HOME/Library/Application Support/com.hendrikdoludda.bookserver/app_data.sqlite" "VACUUM INTO '$HOME/Library/Application Support/com.hendrikdoludda.bookserver/backup-before-09-step-12.sqlite'"` prints nothing, and the file `backup-before-09-step-12.sqlite` is now in that folder
 - [ ] Start the app from `bookserver-front-end` with `flutter run -d macos` and sign in as your admin
-- [ ] User menu → Manage → Libraries → New library (the + button): Type offers `Manga`, and the form has neither `Search adult entries` nor `Fetch details online`; leave it with Back
-- [ ] Open the `Manga test` library that holds Vinland Saga (id 15 when I looked; the other one, 14, is empty): Type reads `Manga`, `Search adult entries` is off, and `Fetch details online` has its explanation under it
-- [ ] Turn `Search adult entries` on and Save; open the library again: it is on, and `sqlite3 "$HOME/Library/Application Support/com.hendrikdoludda.bookserver/app_data.sqlite" "SELECT adult_metadata FROM library WHERE id = 15"` shows `1`. Turn it off again and Save: the same command shows `0`
-- [ ] In that library's form, click `Fetch details online`: `Fetching details in the background.` shows at the bottom, and the form stays open
-- [ ] Open `Favorites`, a books library, and click `Fetch details online`: `No online source covers this type of library yet.`
-- [ ] Back on the home screen, open `Manga test`, then Vinland Saga: above its books show `2005–2025`, `Makoto Yukimura`, its description cut after 4 lines with `More` under it, and its tags as chips, each once
-- [ ] Click `More`: the whole description shows, with `Less` under it; `Less` cuts it again
-- [ ] Open a library holding `plath bell jar`, then that series: only its books show, nothing above them
-- [ ] Sign in as a member (or ask one to): Vinland Saga's screen shows the same details
+- [ ] User menu → Manage → Series → `fitzgerald great gatsby` (in BookserverTest, a books library) → Find details online: the search starts with `fitzgerald great gatsby`; change it to `The Great Gatsby` and press Enter: Open Library's works show with their covers, `Exact title` under three of them, and F. Scott Fitzgerald's first
+- [ ] Use Fitzgerald's `The Great Gatsby`: the search and the form close; open the series again: its description is Open Library's, ending in `--first edition jacket`, with no "Also contained in" list after it, and its first year is `1920` (Open Library's own date)
+- [ ] On the home screen, open BookserverTest, then that series: `F. Scott Fitzgerald` and tags such as `Fiction`, `Rich people`, `Revenge` above its books, and the series still shows its book's own cover
+- [ ] User menu → Manage → Series → Vinland Saga (in manga and books libraries) → Find details online: the entries are AniList's (Vinland Saga by Makoto Yukimura), not Open Library's
+- [ ] User menu → Manage → Libraries → `gutenberg collection` → Fetch details online: `Fetching details in the background.`; about a minute later the server's log has a `matched automatically to openlibrary entry` line for each series it matched (perhaps none — a title Open Library has several works of stays for you), and `sqlite3 "$HOME/Library/Application Support/com.hendrikdoludda.bookserver/app_data.sqlite" "SELECT s.name, m.external_id FROM series_metadata_sources m JOIN series s ON s.id = m.series_id WHERE m.provider = 'openlibrary'"` lists the same series, and `fitzgerald great gatsby`

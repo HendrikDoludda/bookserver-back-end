@@ -4,8 +4,8 @@
 use std::{error::Error, fmt::Display, time::Duration};
 
 use reqwest::{
-    header::{HeaderMap, RETRY_AFTER},
-    redirect, Client, Response, StatusCode,
+    header::{HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT},
+    redirect, Client, RequestBuilder, Response, StatusCode, Url,
 };
 use serde::Serialize;
 
@@ -23,6 +23,9 @@ pub const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
 /// When a 429 names no wait in seconds: AniList counts its limit per minute.
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// How every request to a provider names the server.
+pub const USER_AGENT_NAME: &str = concat!("bookserver/", env!("CARGO_PKG_VERSION"));
+
 /// The client every provider is asked through, giving up on a request after `timeout`.
 pub fn client(timeout: Duration) -> reqwest::Result<Client> {
     Client::builder()
@@ -31,16 +34,19 @@ pub fn client(timeout: Duration) -> reqwest::Result<Client> {
         .redirect(redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT.min(timeout))
         .timeout(timeout)
+        .user_agent(USER_AGENT_NAME)
         .build()
 }
 
-/// One provider's address, the client it is reached with, and its pace.
+/// One provider's address, the client it is reached with, its pace, and the User-Agent its
+/// requests carry when it isn't the client's.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
     provider: MetadataProvider,
     url: String,
     client: Client,
     rate: RateLimit,
+    user_agent: Option<HeaderValue>,
 }
 
 impl Endpoint {
@@ -51,7 +57,17 @@ impl Endpoint {
             url: url.to_string(),
             client,
             rate: RateLimit::new(interval),
+            user_agent: None,
         }
+    }
+
+    /// The same endpoint, its requests naming `contact` in their User-Agent; `None` leaves it the
+    /// client's.
+    pub fn with_contact(mut self, contact: Option<&str>) -> Self {
+        self.user_agent = contact.and_then(|contact| {
+            HeaderValue::from_str(&format!("{USER_AGENT_NAME} ({contact})")).ok()
+        });
+        self
     }
 
     /// Posts `body` as JSON once the provider's turn comes, and answers the status and the body.
@@ -62,17 +78,40 @@ impl Endpoint {
         body: &impl Serialize,
         caller: Caller,
     ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+        self.send(self.client.post(&self.url).json(body), caller)
+            .await
+    }
+
+    /// Asks for `path` under the provider's address with GET, each of `query` a parameter whose
+    /// value is encoded whole; answers as `post_json` does.
+    pub async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        caller: Caller,
+    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+        let mut url = Url::parse(&format!("{}{path}", self.url))
+            .map_err(|err| self.unavailable(format_args!("its address can't be built: {err}")))?;
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        self.send(self.client.get(url), caller).await
+    }
+
+    async fn send(
+        &self,
+        request: RequestBuilder,
+        caller: Caller,
+    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
         self.rate
             .take_turn(caller.max_wait())
             .await
             .map_err(|retry_after| MetadataError::RateLimited { retry_after })?;
-        let response = self
-            .client
-            .post(&self.url)
-            .json(body)
-            .send()
-            .await
-            .map_err(|err| self.failed(err))?;
+        let request = match &self.user_agent {
+            Some(user_agent) => request.header(USER_AGENT, user_agent.clone()),
+            None => request,
+        };
+        let response = request.send().await.map_err(|err| self.failed(err))?;
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = self.rate.defer(retry_after(response.headers()));
@@ -84,6 +123,20 @@ impl Endpoint {
             return Err(MetadataError::RateLimited { retry_after });
         }
         Ok((status, self.read(response).await?))
+    }
+
+    /// How far apart its requests go out.
+    #[cfg(test)]
+    pub fn interval(&self) -> Duration {
+        self.rate.interval()
+    }
+
+    /// The User-Agent its requests carry in place of the client's; `None` for the client's.
+    #[cfg(test)]
+    pub fn own_user_agent(&self) -> Option<&str> {
+        self.user_agent
+            .as_ref()
+            .and_then(|value| value.to_str().ok())
     }
 
     /// Logs why the provider can't be used now, and answers `ProviderUnavailable`.

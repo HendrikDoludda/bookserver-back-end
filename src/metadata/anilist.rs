@@ -3,9 +3,14 @@
 use std::{cmp::Reverse, time::Duration};
 
 use reqwest::StatusCode;
-use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use super::{http::Endpoint, plain_text::plain_text, Caller, Candidate, ClearedSeries};
+use super::{
+    answer::{items, push_new, trimmed},
+    http::Endpoint,
+    plain_text::plain_text,
+    Caller, Candidate, ClearedSeries,
+};
 use crate::error_types::MetadataError;
 
 pub const URL: &str = "https://graphql.anilist.co";
@@ -244,16 +249,6 @@ struct StaffName {
     full: Option<String>,
 }
 
-/// A GraphQL list, which may be `null` itself and hold `null`s: the items that are there.
-fn items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    let list: Option<Vec<Option<T>>> = Option::deserialize(deserializer)?;
-    Ok(list.into_iter().flatten().flatten().collect())
-}
-
 impl Media {
     /// The entry as a candidate; `None` when it has no title at all.
     fn into_candidate(self, includes_adult: bool) -> Option<Candidate> {
@@ -342,17 +337,6 @@ fn without_spoilers(text: &str) -> String {
     }
     kept.push_str(rest);
     kept
-}
-
-fn trimmed(text: String) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-fn push_new(list: &mut Vec<String>, item: String) {
-    if !list.contains(&item) {
-        list.push(item);
-    }
 }
 
 #[cfg(test)]
