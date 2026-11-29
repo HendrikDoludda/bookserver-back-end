@@ -6,7 +6,8 @@ use axum::{extract::State, http::StatusCode, Json};
 
 use crate::{
     data_models::metadata_model::{
-        BulkPassScope, BulkPassStatus, CandidatesQuery, MetadataCandidates, MetadataSourceChoice,
+        BulkPassMode, BulkPassScope, BulkPassStatus, CandidatesQuery, MetadataCandidates,
+        MetadataSourceChoice,
     },
     db::Database,
     error_types::AppErrors,
@@ -72,7 +73,14 @@ pub async fn scan_all_metadata(
     State(covers): State<Covers>,
     State(jobs): State<MetadataJobs>,
 ) -> Result<(StatusCode, Json<BulkPassStatus>), AppErrors> {
-    let status = bulk_pass::start(&jobs, db, providers, covers, BulkPassScope::All)?;
+    let status = bulk_pass::start(
+        &jobs,
+        db,
+        providers,
+        covers,
+        BulkPassScope::All,
+        BulkPassMode::FillGaps,
+    )?;
     Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
@@ -90,7 +98,26 @@ pub async fn scan_library_metadata(
     let scope = Arc::clone(&db)
         .read(move |conn| bulk_pass::library_scope(conn, library_id))
         .await?;
-    let status = bulk_pass::start(&jobs, db, providers, covers, scope)?;
+    let status = bulk_pass::start(&jobs, db, providers, covers, scope, BulkPassMode::FillGaps)?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// `POST /api/v1/libraries/{id}/metadata/rematch`: a pass over the library's series no admin
+/// matched, asking the providers afresh and replacing the details of each single match — not its
+/// cover; a series without one keeps the match it had. Answers and refuses as
+/// `POST /api/v1/libraries/{id}/metadata/scan` does.
+pub async fn rematch_library_metadata(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(providers): State<MetadataProviders>,
+    State(covers): State<Covers>,
+    State(jobs): State<MetadataJobs>,
+    PathParams(library_id): PathParams<i64>,
+) -> Result<(StatusCode, Json<BulkPassStatus>), AppErrors> {
+    let scope = Arc::clone(&db)
+        .read(move |conn| bulk_pass::library_scope(conn, library_id))
+        .await?;
+    let status = bulk_pass::start(&jobs, db, providers, covers, scope, BulkPassMode::Rematch)?;
     Ok((StatusCode::ACCEPTED, Json(status)))
 }
 

@@ -7,8 +7,8 @@ use tokio::sync::watch;
 
 use crate::{
     data_models::metadata_model::{
-        BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus, FinishedBulkPass,
-        RunningBulkPass,
+        BulkPassMode, BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus,
+        FinishedBulkPass, RunningBulkPass,
     },
     db::convert_system_time_to_unix_time,
     error_types::MetadataError,
@@ -39,12 +39,13 @@ impl MetadataJobs {
         self.status.borrow().clone()
     }
 
-    /// Starts `pass` over `scope` on a task of its own, and answers the status that shows it
-    /// running — unless a pass runs already. The pass reports how far it got through the
+    /// Starts `pass` over `scope` in `mode` on a task of its own, and answers the status that shows
+    /// it running — unless a pass runs already. The pass reports how far it got through the
     /// `ProgressReporter` it is given, and returns how it ended; one that panics ends `Failed`.
     pub fn request<F, Fut>(
         &self,
         scope: BulkPassScope,
+        mode: BulkPassMode,
         pass: F,
     ) -> Result<BulkPassStatus, MetadataError>
     where
@@ -59,6 +60,7 @@ impl MetadataJobs {
             }
             status.current = Some(RunningBulkPass {
                 scope,
+                mode,
                 started_at: now(),
                 progress: BulkPassProgress::default(),
             });
@@ -80,6 +82,7 @@ impl MetadataJobs {
                 if let Some(running) = status.current.take() {
                     status.last = Some(FinishedBulkPass {
                         scope: running.scope,
+                        mode: running.mode,
                         started_at: running.started_at,
                         finished_at: now(),
                         outcome,
@@ -146,18 +149,26 @@ mod tests {
         let (release, held) = oneshot::channel::<()>();
 
         let shown = jobs
-            .request(BulkPassScope::Library(3), |reporter| async move {
-                reporter.report(progress(4, 1, 0));
-                let _ = held.await;
-                reporter.report(progress(4, 2, 2));
-                BulkPassOutcome::Completed
-            })
+            .request(
+                BulkPassScope::Library(3),
+                BulkPassMode::Rematch,
+                |reporter| async move {
+                    reporter.report(progress(4, 1, 0));
+                    let _ = held.await;
+                    reporter.report(progress(4, 2, 2));
+                    BulkPassOutcome::Completed
+                },
+            )
             .unwrap();
 
         let running = shown.current.unwrap();
         assert_eq!(
-            (running.scope, running.progress),
-            (BulkPassScope::Library(3), BulkPassProgress::default())
+            (running.scope, running.mode, running.progress),
+            (
+                BulkPassScope::Library(3),
+                BulkPassMode::Rematch,
+                BulkPassProgress::default()
+            )
         );
         assert_eq!(shown.last, None);
         let mut status = jobs.status.subscribe();
@@ -170,10 +181,12 @@ mod tests {
             })
             .await;
         for scope in [BulkPassScope::All, BulkPassScope::Library(3)] {
-            assert!(matches!(
-                jobs.request(scope, never_started),
-                Err(MetadataError::BulkPassInProgress)
-            ));
+            for mode in [BulkPassMode::FillGaps, BulkPassMode::Rematch] {
+                assert!(matches!(
+                    jobs.request(scope, mode, never_started),
+                    Err(MetadataError::BulkPassInProgress)
+                ));
+            }
         }
 
         release.send(()).unwrap();
@@ -183,24 +196,29 @@ mod tests {
         assert_eq!(ended.current, None);
         let last = ended.last.unwrap();
         assert_eq!(
-            (last.scope, last.outcome, last.progress),
+            (last.scope, last.mode, last.outcome, last.progress),
             (
                 BulkPassScope::Library(3),
+                BulkPassMode::Rematch,
                 BulkPassOutcome::Completed,
                 progress(4, 2, 2)
             )
         );
         assert!(last.finished_at >= last.started_at);
 
-        jobs.request(BulkPassScope::All, |_| async {
+        jobs.request(BulkPassScope::All, BulkPassMode::FillGaps, |_| async {
             BulkPassOutcome::ProviderUnavailable
         })
         .unwrap();
         jobs.idle().await;
         let last = jobs.status().last.unwrap();
         assert_eq!(
-            (last.scope, last.outcome),
-            (BulkPassScope::All, BulkPassOutcome::ProviderUnavailable)
+            (last.scope, last.mode, last.outcome),
+            (
+                BulkPassScope::All,
+                BulkPassMode::FillGaps,
+                BulkPassOutcome::ProviderUnavailable
+            )
         );
     }
 
@@ -208,10 +226,14 @@ mod tests {
     async fn a_pass_that_panics_ends_failed_with_how_far_it_got_and_the_next_one_runs() {
         let jobs = MetadataJobs::new();
 
-        jobs.request(BulkPassScope::All, |reporter| async move {
-            reporter.report(progress(3, 1, 0));
-            panic!("a bug in the pass");
-        })
+        jobs.request(
+            BulkPassScope::All,
+            BulkPassMode::FillGaps,
+            |reporter| async move {
+                reporter.report(progress(3, 1, 0));
+                panic!("a bug in the pass");
+            },
+        )
         .unwrap();
         jobs.idle().await;
 
@@ -220,8 +242,10 @@ mod tests {
             (last.outcome, last.progress),
             (BulkPassOutcome::Failed, progress(3, 1, 0))
         );
-        jobs.request(BulkPassScope::All, |_| async { BulkPassOutcome::Completed })
-            .unwrap();
+        jobs.request(BulkPassScope::All, BulkPassMode::FillGaps, |_| async {
+            BulkPassOutcome::Completed
+        })
+        .unwrap();
         jobs.idle().await;
         assert_eq!(
             jobs.status().last.unwrap().outcome,

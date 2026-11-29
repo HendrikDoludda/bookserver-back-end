@@ -31,7 +31,7 @@ use crate::{
         locales::{get_translations, list_locales},
         metadata::{
             choose_metadata_source, get_metadata_candidates, metadata_scan_status,
-            scan_all_metadata, scan_library_metadata,
+            rematch_library_metadata, scan_all_metadata, scan_library_metadata,
         },
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -78,6 +78,10 @@ pub fn set_up_routes() -> Router<AppState> {
             put(choose_library_cover).delete(reset_library_cover),
         )
         .route("/libraries/{id}/metadata/scan", post(scan_library_metadata))
+        .route(
+            "/libraries/{id}/metadata/rematch",
+            post(rematch_library_metadata),
+        )
         .route("/series", get(list_series))
         .route("/series/{id}", patch(update_series).delete(delete_series))
         .route("/series/{id}/books", get(get_series_children))
@@ -3129,6 +3133,7 @@ mod tests {
         ("PUT", "/api/v1/libraries/1/cover"),
         ("DELETE", "/api/v1/libraries/1/cover"),
         ("POST", "/api/v1/libraries/1/metadata/scan"),
+        ("POST", "/api/v1/libraries/1/metadata/rematch"),
         ("GET", "/api/v1/series"),
         ("PATCH", "/api/v1/series/1"),
         ("DELETE", "/api/v1/series/1"),
@@ -4901,6 +4906,7 @@ mod tests {
             shown["current"]["scope"],
             serde_json::json!({ "library": manga })
         );
+        assert_eq!(shown["current"]["mode"], "fill_gaps");
         assert_eq!(shown["last"], serde_json::Value::Null);
         jobs.idle().await;
         let (status, _, body) = call(&app, authorized("GET", status_uri, &admin, None)).await;
@@ -4916,6 +4922,7 @@ mod tests {
             last,
             serde_json::json!({
                 "scope": { "library": manga },
+                "mode": "fill_gaps",
                 "outcome": "completed",
                 "series": 1,
                 "matched": 1,
@@ -4933,6 +4940,71 @@ mod tests {
                 "30002".to_string(),
                 "auto".to_string()
             )]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_admins_library_rematch_replaces_an_automatic_match_and_the_status_names_its_mode() {
+        let temp = TempDatabase::open();
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let manga = library_holding(&temp, berserk);
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute(
+                    "INSERT INTO series_metadata_sources \
+                     (series_id, provider, external_id, matched_by, matched_at) \
+                     VALUES (?1, 'anilist', '36408', 'auto', 1)",
+                    [berserk],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
+        let admin = logged_in(&temp, "alice", "admin");
+        let state = asking(&temp, &stub);
+        let jobs = state.metadata_jobs.clone();
+        let app = set_up_routes().with_state(state);
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &format!("/api/v1/libraries/{manga}/metadata/rematch"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let shown = json(&body);
+        assert_eq!(
+            shown["current"]["scope"],
+            serde_json::json!({ "library": manga })
+        );
+        assert_eq!(shown["current"]["mode"], "rematch");
+        jobs.idle().await;
+        let (_, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/metadata/scan/status", &admin, None),
+        )
+        .await;
+        let last = json(&body)["last"].clone();
+        assert_eq!(last["mode"], "rematch");
+        assert_eq!(
+            (&last["series"], &last["matched"]),
+            (&serde_json::json!(1), &serde_json::json!(1))
+        );
+        assert_eq!(
+            metadata_sources(&temp),
+            [(
+                berserk,
+                "anilist".to_string(),
+                "30002".to_string(),
+                "auto".to_string()
+            )],
+            "the single exact match replaced the one it had"
         );
     }
 
@@ -4957,6 +5029,7 @@ mod tests {
         for uri in [
             "/api/v1/metadata/scan".to_string(),
             format!("/api/v1/libraries/{manga}/metadata/scan"),
+            format!("/api/v1/libraries/{manga}/metadata/rematch"),
         ] {
             let (status, _, body) = call(&app, post(&uri)).await;
             assert_eq!(status, StatusCode::CONFLICT, "{uri}");
@@ -4997,10 +5070,13 @@ mod tests {
         let member = logged_in(&temp, "bob", "member");
         let app = set_up_routes().with_state(asking(&temp, &stub));
         let library_pass = |library: i64| format!("/api/v1/libraries/{library}/metadata/scan");
+        let library_rematch =
+            |library: i64| format!("/api/v1/libraries/{library}/metadata/rematch");
 
         for (method, uri) in [
             ("POST", "/api/v1/metadata/scan".to_string()),
             ("POST", library_pass(manga)),
+            ("POST", library_rematch(manga)),
             ("GET", "/api/v1/metadata/scan/status".to_string()),
         ] {
             let (status, _, body) = call(&app, authorized(method, &uri, &member, None)).await;
@@ -5016,10 +5092,11 @@ mod tests {
             (private, StatusCode::CONFLICT, "sensitive_item"),
             (documents, StatusCode::CONFLICT, "no_metadata_provider"),
         ] {
-            let uri = library_pass(library);
-            let (status, _, body) = call(&app, authorized("POST", &uri, &admin, None)).await;
-            assert_eq!(status, expected, "{uri}");
-            assert_eq!(json(&body), serde_json::json!({ "error": key }), "{uri}");
+            for uri in [library_pass(library), library_rematch(library)] {
+                let (status, _, body) = call(&app, authorized("POST", &uri, &admin, None)).await;
+                assert_eq!(status, expected, "{uri}");
+                assert_eq!(json(&body), serde_json::json!({ "error": key }), "{uri}");
+            }
         }
 
         let (_, _, body) = call(

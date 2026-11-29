@@ -42,15 +42,26 @@ pub enum BulkPassScope {
     Library(i64),
 }
 
+/// What a bulk pass does with the series of its scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkPassMode {
+    /// Looks up the series never matched, and fills only what they lack.
+    FillGaps,
+    /// Looks up every series an admin didn't match, asking the provider afresh, and replaces their
+    /// details — not their covers.
+    Rematch,
+}
+
 /// How far a bulk pass got. A series deleted, or matched by an admin, while it ran is counted
 /// under none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct BulkPassProgress {
-    /// The series in its scope that were never matched, which it looks up.
+    /// The series of its scope it looks up, as its mode picks them.
     pub series: usize,
-    /// Merged with the one candidate whose title is exactly the series' name.
+    /// Merged with the one candidate whose title matches the series' name best.
     pub matched: usize,
-    /// No candidate's title, or more than one's, is exactly the series' name.
+    /// No candidate's title, or more than one's, matches the series' name; a match it had stays.
     pub unmatched: usize,
     /// Sensitive, so never looked up.
     pub sensitive: usize,
@@ -64,6 +75,7 @@ pub struct BulkPassProgress {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunningBulkPass {
     pub scope: BulkPassScope,
+    pub mode: BulkPassMode,
     /// Unix seconds.
     pub started_at: i64,
     #[serde(flatten)]
@@ -86,6 +98,7 @@ pub enum BulkPassOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FinishedBulkPass {
     pub scope: BulkPassScope,
+    pub mode: BulkPassMode,
     /// Unix seconds.
     pub started_at: i64,
     /// Unix seconds.

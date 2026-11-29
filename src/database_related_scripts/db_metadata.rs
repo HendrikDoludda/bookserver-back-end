@@ -117,11 +117,45 @@ pub fn is_matched(conn: &Connection, series_id: i64) -> Result<bool, DatabaseErr
     ))
 }
 
+/// Whether an admin matched the series to a provider's entry.
+pub fn is_matched_by_admin(conn: &Connection, series_id: i64) -> Result<bool, DatabaseError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM series_metadata_sources \
+         WHERE series_id = ?1 AND matched_by = ?2)",
+        params![series_id, MatchedBy::Admin.as_str()],
+        |row| row.get(0),
+    )
+    .map_err(logged(
+        "reading",
+        "series_metadata_sources",
+        DatabaseError::QueryFailure,
+    ))
+}
+
 /// The series of `library_id`, or of any library when `None`, that were never matched to a
 /// provider's entry, by id.
 pub fn unmatched_series(
     conn: &Connection,
     library_id: Option<i64>,
+) -> Result<Vec<i64>, DatabaseError> {
+    series_without_a_match(conn, library_id, None)
+}
+
+/// The series of `library_id`, or of any library when `None`, that no admin matched to a
+/// provider's entry — matched automatically, or never — by id.
+pub fn rematch_series(
+    conn: &Connection,
+    library_id: Option<i64>,
+) -> Result<Vec<i64>, DatabaseError> {
+    series_without_a_match(conn, library_id, Some(MatchedBy::Admin))
+}
+
+/// The series of `library_id`, or of any library when `None`, without a match made by
+/// `matched_by` — without any match when `None` — by id.
+fn series_without_a_match(
+    conn: &Connection,
+    library_id: Option<i64>,
+    matched_by: Option<MatchedBy>,
 ) -> Result<Vec<i64>, DatabaseError> {
     let failed = || {
         logged(
@@ -135,12 +169,16 @@ pub fn unmatched_series(
             "SELECT DISTINCT library_elements.series_id FROM library_elements \
              WHERE (?1 IS NULL OR library_elements.library_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM series_metadata_sources \
-             WHERE series_metadata_sources.series_id = library_elements.series_id) \
+             WHERE series_metadata_sources.series_id = library_elements.series_id \
+             AND (?2 IS NULL OR series_metadata_sources.matched_by = ?2)) \
              ORDER BY library_elements.series_id",
         )
         .map_err(failed())?;
     let rows = statement
-        .query_map([library_id], |row| row.get(0))
+        .query_map(
+            params![library_id, matched_by.map(MatchedBy::as_str)],
+            |row| row.get(0),
+        )
         .map_err(failed())?;
     rows.collect::<Result<_, _>>().map_err(failed())
 }
@@ -343,6 +381,39 @@ mod tests {
         assert!(is_matched(&conn, matched).unwrap());
         for series in [pluto, berserk, 999] {
             assert!(!is_matched(&conn, series).unwrap(), "{series}");
+        }
+    }
+
+    #[test]
+    fn a_rematch_lists_every_series_of_its_scope_but_those_an_admin_matched() {
+        let conn = memory_connection();
+        let manga = library(&conn);
+        let favourites = library(&conn);
+        let never = series(&conn, "Pluto", &[manga, favourites]);
+        let automatic = series(&conn, "Berserk", &[manga]);
+        let confirmed = series(&conn, "Monster", &[manga, favourites]);
+        let elsewhere = series(&conn, "Akira", &[favourites]);
+        series(&conn, "In no library", &[]);
+        for (series, by) in [(automatic, MatchedBy::Auto), (confirmed, MatchedBy::Admin)] {
+            set_source(&conn, series, ANILIST, "1", by, None, NOW).unwrap();
+        }
+
+        assert_eq!(
+            rematch_series(&conn, Some(manga)).unwrap(),
+            [never, automatic]
+        );
+        assert_eq!(
+            rematch_series(&conn, None).unwrap(),
+            [never, automatic, elsewhere]
+        );
+        assert_eq!(
+            unmatched_series(&conn, Some(manga)).unwrap(),
+            [never],
+            "a fill still skips every match"
+        );
+        assert!(is_matched_by_admin(&conn, confirmed).unwrap());
+        for series in [never, automatic, 999] {
+            assert!(!is_matched_by_admin(&conn, series).unwrap(), "{series}");
         }
     }
 }
