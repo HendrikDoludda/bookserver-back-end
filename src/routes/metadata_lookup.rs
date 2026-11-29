@@ -19,8 +19,8 @@ use crate::{
 const MAX_QUERY_CHARS: usize = 200;
 
 /// What the series' provider finds for `query` — by default the series' name — each candidate
-/// marked when one of its titles is exactly the query. Changes no series; the answer is kept for
-/// the next lookup.
+/// marked when one of its titles is exactly the query, and with its cover address only when that
+/// lies on the provider's image host. Changes no series; the answer is kept for the next lookup.
 pub async fn candidates(
     db: Arc<Database>,
     providers: &MetadataProviders,
@@ -39,9 +39,16 @@ pub async fn candidates(
         provider: series.provider().as_str(),
         candidates: found
             .into_iter()
-            .map(|candidate| CandidateMatch {
-                exact_match: candidate.is_exact_match(&query),
-                candidate,
+            .map(|mut candidate| {
+                // The app loads a candidate's cover itself: an address elsewhere could lead it to
+                // any host, one on its own network included.
+                candidate.cover_url = candidate
+                    .cover_url
+                    .filter(|url| providers.is_on_image_host(&series, url));
+                CandidateMatch {
+                    exact_match: candidate.is_exact_match(&query),
+                    candidate,
+                }
             })
             .collect(),
         query,

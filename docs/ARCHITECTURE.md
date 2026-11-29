@@ -66,7 +66,7 @@
 - An entry is merged in one transaction that clears the series again (`merge.rs`): an admin's confirm replaces every field the entry has, the bulk pass fills only empty ones, and a series' name and its books' languages never change.
 - A provider's query text is a constant; what is searched for or fetched travels only as a variable (AniList: GraphQL `variables`).
 - Text from a provider is stored and sent as plain text (`plain_text`), never as markup.
-- A provider's cover is fetched only from an address with the scheme, host and port of its image host (`CoverHost`; AniList: `https://s4.anilist.co`), up to 10 MB, and kept only as a JPEG, PNG or WebP whose header reads; one that isn't kept is logged, and the entry is merged without it.
+- A provider's cover is fetched only from an address with the scheme, host and port of its image host (`CoverHost`; AniList: `https://s4.anilist.co`), up to 10 MB, and kept only as a JPEG, PNG or WebP whose header reads; one that isn't kept is logged, and the entry is merged without it. A candidate is sent to the app with a cover address only on that image host.
 - The bulk pass looks up only series never matched and merges only a single candidate that is an exact match of the series' name, from the search's answer, in fill mode — never over a match recorded since it listed them; it stops once its provider failed five lookups in a row.
 - A lookup answers entries its provider marks adult only when `ClearedSeries::includes_adult` — one of the series' libraries has `adult_metadata` on; that switch is not sensitivity, which keeps a series offline altogether.
 

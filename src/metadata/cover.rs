@@ -36,6 +36,11 @@ impl CoverHost {
         }
     }
 
+    /// Whether `cover_url` has the image host's scheme, host and port.
+    pub fn hosts(&self, cover_url: &str) -> bool {
+        on_origin(cover_url, &self.origin).is_some()
+    }
+
     /// The cover at `cover_url`, fetched and checked. `None`, logged, when the address lies off
     /// the image host, or the picture can't be fetched, is over `MAX_COVER_BYTES`, or is no JPEG,
     /// PNG or WebP.

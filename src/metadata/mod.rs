@@ -250,6 +250,13 @@ impl MetadataProviders {
         }
     }
 
+    /// Whether `cover_url` lies on the image host of the series' provider, scheme and port alike.
+    pub fn is_on_image_host(&self, series: &ClearedSeries, cover_url: &str) -> bool {
+        match series.provider() {
+            MetadataProvider::AniList => self.anilist_covers.hosts(cover_url),
+        }
+    }
+
     async fn search_online(
         &self,
         series: &ClearedSeries,

@@ -15,6 +15,8 @@
   "edit_library": "Bibliothek bearbeiten",
   "edit_series": "Serie bearbeiten",
   "end_year": "Zuletzt erschienen",
+  "exact_match": "Genauer Titel",
+  "find_metadata": "Details online suchen",
   "folder_library": "Seine Serien kommen in {library}",
   "folder_no_library": "Seine Serien kommen in keine Bibliothek",
   "folder_path": "Ordner auf dem Server",
@@ -30,6 +32,10 @@
   "merge_series": "Mit einer anderen Serie zusammenführen",
   "merge_series_explanation": "Ihre Bücher, Bibliotheken und Lesemodi gehen an {name}, ebenso Bücher, die später unter ihrem Namen gefunden werden. Danach wird diese Serie gelöscht; die Dateien bleiben, wie sie sind.",
   "merge_series_question": "Mit {name} zusammenführen?",
+  "metadata_empty": "Nichts gefunden. Versuche eine andere Suche.",
+  "metadata_search": "Suche",
+  "metadata_year_from": "Ab {start}",
+  "metadata_years": "{start}–{end}",
   "name": "Name",
   "new_library": "Neue Bibliothek",
   "no_library": "In keiner Bibliothek",
@@ -52,5 +58,8 @@
   "type_documents": "Dokumente",
   "type_magazines": "Zeitschriften",
   "type_manga": "Manga",
-  "type_others": "Sonstiges"
+  "type_others": "Sonstiges",
+  "use_metadata": "Übernehmen",
+  "use_metadata_explanation": "Beschreibung, Jahre, Autoren und Tags ersetzen die der Serie und ihrer Bücher, wo der Eintrag sie hat, und sein Titelbild wird das Titelbild der Serie.",
+  "use_metadata_question": "Die Details von {title} übernehmen?"
 }

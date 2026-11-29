@@ -19,8 +19,9 @@ use super::extractors::{AdminSession, JsonBody, PathParams, QueryParams};
 
 /// `GET /api/v1/series/{id}/metadata/candidates?query=`: the candidates the series' provider finds
 /// for `query` — by default the series' name — each marked `exact_match` when one of its titles is
-/// exactly the query. 409 `sensitive_item` or `no_metadata_provider`, 400 `invalid_query`, 503
-/// `provider_rate_limited` with `Retry-After`, 502 `provider_unavailable`.
+/// exactly the query, its `cover_url` null unless it lies on the provider's image host. 409
+/// `sensitive_item` or `no_metadata_provider`, 400 `invalid_query`, 503 `provider_rate_limited`
+/// with `Retry-After`, 502 `provider_unavailable`.
 pub async fn get_metadata_candidates(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,

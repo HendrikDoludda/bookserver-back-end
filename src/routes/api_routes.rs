@@ -4331,7 +4331,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let berserk = series_in_library(&temp, "Berserk", "manga", false);
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = set_up_routes().with_state(on_anilists_image_host(&temp, &stub));
         let uri = format!("/api/v1/series/{berserk}/metadata/candidates");
 
         let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
@@ -4392,6 +4392,68 @@ mod tests {
         assert_eq!(
             stub.requests()[1]["variables"]["search"],
             "berserk THE prototype"
+        );
+    }
+
+    /// Router state on `temp` whose metadata providers are `stub`, with AniList's own image host:
+    /// only for lookups, which never fetch a cover, so the real host is never asked.
+    fn on_anilists_image_host(temp: &TempDatabase, stub: &ProviderStub) -> AppState {
+        AppState {
+            metadata: MetadataProviders::at_with_covers(
+                &stub.url,
+                "https://s4.anilist.co",
+                Duration::from_secs(5),
+            ),
+            ..temp.state(Mailer::Disabled)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_candidate_is_sent_with_its_cover_address_only_when_it_lies_on_the_image_host() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let entry = |id: u32, cover_url: &str| {
+            format!(
+                r#"{{"id":{id},"title":{{"romaji":"Berserk"}},"coverImage":{{"extraLarge":"{cover_url}"}}}}"#
+            )
+        };
+        let answer = format!(
+            r#"{{"data":{{"Page":{{"media":[{},{},{},{}]}}}}}}"#,
+            entry(1, "https://s4.anilist.co/file/cover/bx1.jpg"),
+            entry(2, "https://tracker.example/pixel.jpg"),
+            entry(3, "http://s4.anilist.co/file/cover/bx3.jpg"),
+            entry(4, "http://192.168.1.1/admin"),
+        );
+        let stub = ProviderStub::answering(StatusCode::OK, &[], &answer).await;
+        let app = set_up_routes().with_state(on_anilists_image_host(&temp, &stub));
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "GET",
+                &format!("/api/v1/series/{berserk}/metadata/candidates"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        let covers: Vec<serde_json::Value> = json(&body)["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|candidate| candidate["cover_url"].clone())
+            .collect();
+        assert_eq!(
+            covers,
+            [
+                serde_json::json!("https://s4.anilist.co/file/cover/bx1.jpg"),
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+            ]
         );
     }
 
