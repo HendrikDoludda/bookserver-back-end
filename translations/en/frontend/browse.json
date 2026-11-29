@@ -9,10 +9,14 @@
   "@chapter": "A book's label in a series' list; {number} is its chapter number.",
   "finished": "Read",
   "@finished": "Read aloud for the check on the cover of a book, or a series, the user has finished.",
+  "less": "Less",
+  "@less": "Cuts a series' description back to its first lines after More.",
   "mark_not_saved": "The book couldn't be marked.",
   "mark_read": "Mark as read",
   "@mark_read": "In the menu a long press on a book's cover opens.",
   "mark_unread": "Mark as unread",
+  "more": "More",
+  "@more": "Shows the whole of a series' description, cut to its first lines.",
   "reload": "Reload",
   "series_count": {
     "one": "{count} series",
@@ -23,5 +27,9 @@
   "volume": "Volume {number}",
   "@volume": "A book's label in a series' list; {number} is its volume number.",
   "volume_chapter": "Volume {volume}, chapter {chapter}",
-  "@volume_chapter": "A book's label in a series' list, for a book that has both numbers."
+  "@volume_chapter": "A book's label in a series' list, for a book that has both numbers.",
+  "year_from": "From {start}",
+  "@year_from": "Years of release while there is no last one; {start} is the first.",
+  "years": "{start}–{end}",
+  "@years": "The first and the last year of release."
 }

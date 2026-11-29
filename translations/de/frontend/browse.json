@@ -6,9 +6,11 @@
   "books_empty": "In dieser Reihe gibt es noch keine Bücher.",
   "chapter": "Kapitel {number}",
   "finished": "Gelesen",
+  "less": "Weniger",
   "mark_not_saved": "Das Buch konnte nicht markiert werden.",
   "mark_read": "Als gelesen markieren",
   "mark_unread": "Als ungelesen markieren",
+  "more": "Mehr",
   "reload": "Neu laden",
   "series_count": {
     "one": "{count} Reihe",
@@ -16,5 +18,7 @@
   },
   "series_empty": "In dieser Bibliothek gibt es noch keine Reihen.",
   "volume": "Band {number}",
-  "volume_chapter": "Band {volume}, Kapitel {chapter}"
+  "volume_chapter": "Band {volume}, Kapitel {chapter}",
+  "year_from": "Ab {start}",
+  "years": "{start}–{end}"
 }
