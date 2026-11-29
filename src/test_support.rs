@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    future::Future,
     io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -17,6 +18,7 @@ use axum::{
 use image::{DynamicImage, ImageFormat};
 use rusqlite::{params, Connection};
 use serde_json::Value;
+use tracing::{instrument::WithSubscriber, Subscriber};
 use uuid::Uuid;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
@@ -127,6 +129,21 @@ pub fn code_in(mail: &EmailInformation) -> String {
 
 /// Runs `f` and answers everything it logged through `tracing` on this thread, as plain text.
 pub fn capture_logs(f: impl FnOnce()) -> String {
+    let (subscriber, buffer) = log_capture();
+    tracing::subscriber::with_default(subscriber, f);
+    logged(&buffer)
+}
+
+/// Runs `future` and answers its output and everything it logged through `tracing` while it ran,
+/// as plain text; what a task it hands work to logs is not caught.
+pub async fn capture_logs_of<T>(future: impl Future<Output = T>) -> (T, String) {
+    let (subscriber, buffer) = log_capture();
+    let output = future.with_subscriber(subscriber).await;
+    (output, logged(&buffer))
+}
+
+/// A subscriber writing plain log lines into the buffer it comes with.
+fn log_capture() -> (impl Subscriber + Send + Sync, Arc<Mutex<Vec<u8>>>) {
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let writer = {
         let buffer = Arc::clone(&buffer);
@@ -136,12 +153,15 @@ pub fn capture_logs(f: impl FnOnce()) -> String {
         .with_writer(writer)
         .with_ansi(false)
         .finish();
-    tracing::subscriber::with_default(subscriber, f);
+    (subscriber, buffer)
+}
+
+fn logged(buffer: &Mutex<Vec<u8>>) -> String {
     let bytes = buffer.lock().unwrap().clone();
     String::from_utf8(bytes).expect("log lines are UTF-8")
 }
 
-/// The writer behind `capture_logs`: every line lands in the shared buffer.
+/// The writer behind `capture_logs` and `capture_logs_of`: every line lands in the shared buffer.
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl Write for LogBuffer {
@@ -238,7 +258,7 @@ enum StubReply {
     Answer {
         status: StatusCode,
         headers: Vec<(HeaderName, HeaderValue)>,
-        body: String,
+        body: Vec<u8>,
     },
     Never,
 }
@@ -248,7 +268,7 @@ impl ProviderStub {
     pub async fn answering(
         status: StatusCode,
         headers: &[(&'static str, &str)],
-        body: &str,
+        body: impl AsRef<[u8]>,
     ) -> Self {
         let headers = headers
             .iter()
@@ -262,7 +282,7 @@ impl ProviderStub {
         Self::start(StubReply::Answer {
             status,
             headers,
-            body: body.to_string(),
+            body: body.as_ref().to_vec(),
         })
         .await
     }

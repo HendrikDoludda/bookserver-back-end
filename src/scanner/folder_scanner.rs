@@ -329,12 +329,14 @@ fn remove_emptied(conn: &Connection, left: &BTreeSet<i64>) -> Result<(), Databas
 
 /// Deletes the files in the cover folder that no book, series or library names, except the
 /// fallback cover; answers how many went. It runs inside the scan job, so no other running scan
-/// writes a cover meanwhile; one given up on stops before its next deletion.
+/// writes a cover meanwhile, and waits for every cover written outside a scan to be named
+/// (`Covers::hold_naming`); one given up on stops before its next deletion.
 fn remove_orphan_covers(
     db: &Database,
     covers: &Covers,
     heartbeat: &Heartbeat,
 ) -> Result<usize, Box<dyn std::error::Error>> {
+    let _deleting = covers.hold_deleting();
     let named = db.read_now(|conn| Ok(Database::cover_names_with_connection(conn)?))?;
     let mut removed = 0;
     for entry in fs::read_dir(&covers.folder)? {
@@ -1163,10 +1165,7 @@ mod tests {
     }
 
     fn covers_in(dir: &TempDir) -> Covers {
-        Covers {
-            folder: dir.path().join("covers"),
-            pdfium: None,
-        }
+        Covers::unmade(dir.path().join("covers"))
     }
 
     /// A directory row for `folder` whose new series join `library_id`; answers its id.
@@ -3167,6 +3166,33 @@ mod tests {
             1,
             "the books after it weren't even read"
         );
+    }
+
+    #[tokio::test]
+    async fn the_cover_folder_is_tidied_only_once_a_cover_written_outside_a_scan_is_named() {
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        fs::create_dir_all(&covers.folder).unwrap();
+        let naming = covers.hold_naming().await;
+        fs::write(covers.path_of("fetched.png"), b"fetched").unwrap();
+
+        let mut tidying = tokio::task::spawn_blocking({
+            let (db, covers) = (std::sync::Arc::clone(&temp.db), covers.clone());
+            move || remove_orphan_covers(&db, &covers, &Heartbeat::default()).unwrap()
+        });
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut tidying).await;
+        assert!(waited.is_err(), "it waits while the cover is unnamed");
+        assert!(covers.path_of("fetched.png").exists());
+        sql(
+            &temp.db,
+            "INSERT INTO series (name, match_key, cover_image) VALUES ('Berserk', 'berserk', 'fetched.png')",
+        );
+        drop(naming);
+
+        assert_eq!(tidying.await.unwrap(), 0);
+        assert!(covers.path_of("fetched.png").exists());
     }
 
     #[test]

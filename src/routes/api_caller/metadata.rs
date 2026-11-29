@@ -10,6 +10,7 @@ use crate::{
     error_types::AppErrors,
     metadata::MetadataProviders,
     routes::metadata_lookup,
+    scanner::cover_image_retriever::Covers,
 };
 
 use super::extractors::{AdminSession, JsonBody, PathParams, QueryParams};
@@ -33,19 +34,21 @@ pub async fn get_metadata_candidates(
 
 /// `PUT /api/v1/series/{id}/metadata_source` with `{"external_id"}`: the series is that entry of
 /// its provider, which is fetched and merged — every field it has replaces the series' and its
-/// books'. 204; 409 `sensitive_item` or `no_metadata_provider`, 400 `invalid_external_id`, 404
+/// books', and its cover becomes the series' own. 204, also when the cover can't be fetched; 409 `sensitive_item` or `no_metadata_provider`, 400 `invalid_external_id`, 404
 /// `candidate_not_found`, 503 `provider_rate_limited` with `Retry-After`, 502
 /// `provider_unavailable`.
 pub async fn choose_metadata_source(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
     State(providers): State<MetadataProviders>,
+    State(covers): State<Covers>,
     PathParams(series_id): PathParams<i64>,
     JsonBody(choice): JsonBody<MetadataSourceChoice>,
 ) -> Result<StatusCode, AppErrors> {
     metadata_lookup::confirm(
         db,
         &providers,
+        &covers,
         series_id,
         choice.external_id,
         SystemTime::now(),

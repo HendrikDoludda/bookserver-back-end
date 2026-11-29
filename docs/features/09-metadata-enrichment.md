@@ -23,7 +23,7 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [x] 1 h · In fill mode `"Unknown Author"` (or a blank author) and no tags count as empty; the language is never merged [BE]
 - [x] 1 h · An entry's tags are stored through one helper: joined by commas as `books.tags` holds them, each once whatever its case, a comma inside a tag turned into a space [BE]
 - [x] 1 h · `PUT /series/{id}/metadata_source` `{"external_id"}`, admin only: fetches the entry itself and merges it in replace mode [BE]
-- [ ] 2 h · A candidate's cover is fetched over https from its provider's image host only, capped at 10 MB, checked to be a JPEG, PNG or WebP, and written to the cover folder under its hash; replace mode sets the series' cover, fill mode only when the series shows none [BE]
+- [x] 2 h · A candidate's cover is fetched over https from its provider's image host only, capped at 10 MB, checked to be a JPEG, PNG or WebP, and written to the cover folder under its hash, under a guard a scan's cover cleanup waits for until the series names it; replace mode sets the series' cover, fill mode only when the series shows none [BE]
 - [ ] 4 h · Bulk pass in the background, one at a time, admin only: `POST /metadata/scan` (every library) and `POST /libraries/{id}/metadata/scan`; only series never matched; expired cache rows deleted at its start (`db_metadata::delete_expired`); 409 `metadata_scan_in_progress` [BE]
 - [ ] 1 h · The bulk pass auto-matches only a single candidate that `Candidate::is_exact_match` the series' name — its title or one of its other titles; fill mode; every auto-match is logged [BE]
 - [ ] 1 h · `GET /metadata/scan/status`, admin only: the running pass's counts and how the last one ended [BE]

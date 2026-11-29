@@ -93,17 +93,15 @@ impl Endpoint {
     }
 
     /// The answer's body, read until it ends or passes `MAX_ANSWER_BYTES`.
-    async fn read(&self, mut response: Response) -> Result<Vec<u8>, MetadataError> {
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|err| self.failed(err))? {
-            if body.len() + chunk.len() > MAX_ANSWER_BYTES {
-                return Err(self.unavailable(format_args!(
+    async fn read(&self, response: Response) -> Result<Vec<u8>, MetadataError> {
+        body_up_to(response, MAX_ANSWER_BYTES)
+            .await
+            .map_err(|err| self.failed(err))?
+            .ok_or_else(|| {
+                self.unavailable(format_args!(
                     "its answer is longer than {MAX_ANSWER_BYTES} bytes"
-                )));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+                ))
+            })
     }
 
     fn failed(&self, err: reqwest::Error) -> MetadataError {
@@ -121,9 +119,24 @@ fn retry_after(headers: &HeaderMap) -> Duration {
         .map_or(DEFAULT_RETRY_AFTER, Duration::from_secs)
 }
 
+/// The body of `response`, read until it ends; `None` once it passes `max_bytes`, read no further.
+pub async fn body_up_to(
+    mut response: Response,
+    max_bytes: usize,
+) -> reqwest::Result<Option<Vec<u8>>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > max_bytes {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
 /// `err` and each error it came from, on one line: reqwest's own text alone doesn't say what went
 /// wrong.
-fn causes(err: &dyn Error) -> String {
+pub fn causes(err: &dyn Error) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
     while let Some(cause) = source {

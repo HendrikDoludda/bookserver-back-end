@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock, RwLockWriteGuard};
 use uuid::Uuid;
 
 use crate::{
@@ -27,6 +28,16 @@ pub struct Covers {
     pub folder: PathBuf,
     /// `None` without the library: a PDF then gets no cover, but still its row.
     pub pdfium: Option<Arc<Pdfium>>,
+    /// Read-held by each cover written outside a scan until a row names it, write-held by a scan
+    /// deleting the covers no row names.
+    naming: Arc<RwLock<()>>,
+}
+
+/// Proof that a scan deletes no unnamed cover meanwhile: held from writing a cover outside a scan
+/// until a row names it. Clones hold it together.
+#[derive(Clone)]
+pub struct NamingGuard {
+    _held: Arc<OwnedRwLockReadGuard<()>>,
 }
 
 impl Covers {
@@ -41,12 +52,56 @@ impl Covers {
             write_whole(&folder, DEFAULT_IMAGE, DEFAULT_IMAGE_BYTES)
                 .map_err(|_| io::Error::other("writing the fallback cover failed"))?;
         }
-        Ok(Covers { folder, pdfium })
+        Ok(Covers {
+            folder,
+            pdfium,
+            naming: Arc::default(),
+        })
+    }
+
+    /// Covers in `folder`, which is neither made nor given the fallback cover, without PDFium.
+    #[cfg(test)]
+    pub fn unmade(folder: PathBuf) -> Self {
+        Covers {
+            folder,
+            pdfium: None,
+            naming: Arc::default(),
+        }
     }
 
     /// The cover file a row names.
     pub fn path_of(&self, name: &str) -> PathBuf {
         self.folder.join(name)
+    }
+
+    /// Waits until no scan is deleting unnamed covers, and keeps it so while the guard is held.
+    pub async fn hold_naming(&self) -> NamingGuard {
+        NamingGuard {
+            _held: Arc::new(Arc::clone(&self.naming).read_owned().await),
+        }
+    }
+
+    /// Waits until every cover written outside a scan is named, and keeps new ones from being
+    /// written while the guard is held. Blocks the thread: for the scan's own.
+    pub(crate) fn hold_deleting(&self) -> RwLockWriteGuard<'_, ()> {
+        self.naming.blocking_write()
+    }
+
+    /// Writes `image`, a picture of the type `extension` names, under the hash of its bytes, so
+    /// the same picture written twice is one file; answers its file name. For a cover written
+    /// outside a scan: `naming` is held until a row names the file.
+    pub fn write_named_by_hash(
+        &self,
+        image: &[u8],
+        extension: &str,
+        _naming: &NamingGuard,
+    ) -> Result<String, CoverImageError> {
+        write_cover(
+            &self.folder,
+            blake3::hash(image).to_hex().as_str(),
+            extension,
+            image,
+        )
     }
 }
 
@@ -255,10 +310,7 @@ mod tests {
     const HASH: &str = "0123abcd";
 
     fn covers_in(dir: &TempDir) -> Covers {
-        Covers {
-            folder: dir.path().join("covers"),
-            pdfium: None,
-        }
+        Covers::unmade(dir.path().join("covers"))
     }
 
     #[test]

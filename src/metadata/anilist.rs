@@ -10,6 +10,9 @@ use crate::error_types::MetadataError;
 
 pub const URL: &str = "https://graphql.anilist.co";
 
+/// The image host every cover address AniList sends lies on.
+pub const COVER_ORIGIN: &str = "https://s4.anilist.co";
+
 /// Keeps under the 30 requests a minute AniList allows while degraded, as its
 /// `X-RateLimit-Limit` header says.
 pub const INTERVAL: Duration = Duration::from_secs(2);

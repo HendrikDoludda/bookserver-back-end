@@ -2,6 +2,7 @@
 //! passes, and the lookups themselves.
 
 mod anilist;
+mod cover;
 mod http;
 pub mod merge;
 mod plain_text;
@@ -23,6 +24,7 @@ use crate::{
     models::{BookSeriesMetadata, LibraryType},
     scanner::folder_scanner::match_key,
 };
+use cover::{CoverHost, FetchedCover};
 use http::Endpoint;
 
 /// An admin's request answers within this, waited or not; an app gives up not much later.
@@ -153,11 +155,12 @@ impl Caller {
     }
 }
 
-/// Every provider, reached through one HTTP client, each at its own pace. Clones share the
-/// client and the providers' turns.
+/// Every provider and its image host, reached through one HTTP client, each provider at its own
+/// pace. Clones share the client and the providers' turns.
 #[derive(Debug, Clone)]
 pub struct MetadataProviders {
     anilist: Endpoint,
+    anilist_covers: CoverHost,
 }
 
 impl MetadataProviders {
@@ -168,19 +171,36 @@ impl MetadataProviders {
             anilist: Endpoint::new(
                 MetadataProvider::AniList,
                 anilist::URL,
-                client,
+                client.clone(),
                 anilist::INTERVAL,
+            ),
+            anilist_covers: CoverHost::new(
+                MetadataProvider::AniList,
+                anilist::COVER_ORIGIN,
+                client,
             ),
         })
     }
 
-    /// Every provider at `url` — a test's stand-in — with no pause between requests, each given
-    /// up on after `timeout`.
+    /// Every provider and its image host at `url` — a test's stand-in — with no pause between
+    /// requests, each given up on after `timeout`.
     #[cfg(test)]
     pub fn at(url: &str, timeout: Duration) -> Self {
+        Self::at_with_covers(url, url, timeout)
+    }
+
+    /// Every provider at `url` and its image host at `cover_origin` — a test's two stand-ins.
+    #[cfg(test)]
+    pub fn at_with_covers(url: &str, cover_origin: &str, timeout: Duration) -> Self {
         let client = http::client(timeout).expect("build the HTTP client");
         MetadataProviders {
-            anilist: Endpoint::new(MetadataProvider::AniList, url, client, Duration::ZERO),
+            anilist: Endpoint::new(
+                MetadataProvider::AniList,
+                url,
+                client.clone(),
+                Duration::ZERO,
+            ),
+            anilist_covers: CoverHost::new(MetadataProvider::AniList, cover_origin, client),
         }
     }
 
@@ -213,6 +233,19 @@ impl MetadataProviders {
         let key = request_key(series, "entry", external_id);
         let ask = self.fetch_online(series, external_id, caller);
         cached(db, series.provider(), key, now, ask).await
+    }
+
+    /// The cover at `cover_url`, an address an entry of the series' provider gave, fetched from
+    /// the provider's image host and checked to be a picture. `None` when it isn't, which is
+    /// logged.
+    pub async fn fetch_cover(
+        &self,
+        series: &ClearedSeries,
+        cover_url: &str,
+    ) -> Option<FetchedCover> {
+        match series.provider() {
+            MetadataProvider::AniList => self.anilist_covers.fetch(cover_url).await,
+        }
     }
 
     async fn search_online(

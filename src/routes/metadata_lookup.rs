@@ -12,6 +12,7 @@ use crate::{
         merge::{merge, MatchedBy},
         Caller, MetadataProviders,
     },
+    scanner::cover_image_retriever::Covers,
 };
 
 /// As long as a series' name may be (`checked_name`), so a name is always a search.
@@ -48,10 +49,12 @@ pub async fn candidates(
 }
 
 /// Matches the series to its provider's entry `external_id`, as an admin confirms a candidate:
-/// every field the entry has replaces the series' and its books'.
+/// every field the entry has replaces the series' and its books', and its cover, fetched into
+/// `covers`, the series' own. A cover that can't be fetched is logged and left out.
 pub async fn confirm(
     db: Arc<Database>,
     providers: &MetadataProviders,
+    covers: &Covers,
     series_id: i64,
     external_id: String,
     now: SystemTime,
@@ -62,9 +65,31 @@ pub async fn confirm(
     let entry = providers
         .fetch(&db, &series, &external_id, Caller::Admin, now)
         .await?;
+    let fetched = match &entry.cover_url {
+        Some(cover_url) => providers.fetch_cover(&series, cover_url).await,
+        None => None,
+    };
+    let naming = covers.hold_naming().await;
+    let cover = match fetched {
+        Some(fetched) => fetched.write(covers, &naming).await,
+        None => None,
+    };
     let now = convert_system_time_to_unix_time(now);
-    db.transact(move |conn| merge(conn, &series, &entry, MatchedBy::Admin, now))
-        .await
+    let merged = db
+        .transact(move |conn| {
+            merge(
+                conn,
+                &series,
+                &entry,
+                cover.as_deref(),
+                MatchedBy::Admin,
+                now,
+            )
+        })
+        .await;
+    // Released only after the commit: until then, a scan would take the new cover for an orphan.
+    drop(naming);
+    merged
 }
 
 /// A search as it is sent: trimmed, and 1 to 200 characters long.

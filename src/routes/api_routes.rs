@@ -4596,6 +4596,91 @@ mod tests {
         );
     }
 
+    /// `ANILIST_ENTRY` with a cover at `cover_url`.
+    fn entry_with_cover(cover_url: &str) -> String {
+        ANILIST_ENTRY.replacen(
+            r#""genres""#,
+            &format!(r#""coverImage":{{"extraLarge":"{cover_url}"}},"genres""#),
+            1,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_entry_brings_its_cover_from_the_image_host_and_the_series_shows_it() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = series_in_library(&temp, "My Berserk", "manga", false);
+        let png = encoded_image(image::ImageFormat::Png, 2, 3);
+        let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
+        let entry = entry_with_cover(&format!("{}/bx30002.png", images.url));
+        let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
+        let app = set_up_routes().with_state(AppState {
+            metadata: MetadataProviders::at_with_covers(
+                &api.url,
+                &images.url,
+                Duration::from_secs(5),
+            ),
+            ..temp.state(Mailer::Disabled)
+        });
+        let body = serde_json::json!({ "external_id": "30002" });
+
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                &format!("/api/v1/series/{berserk}/metadata_source"),
+                &admin,
+                Some(body),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(images.requests().len(), 1);
+        let cover = format!("/api/v1/covers/series/{berserk}");
+        let (status, _, shown) = call(&app, authorized("GET", &cover, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shown, png);
+    }
+
+    #[tokio::test]
+    async fn an_entry_whose_cover_lies_off_the_image_host_is_merged_without_it() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = series_in_library(&temp, "My Berserk", "manga", false);
+        // AniList's real host: off the stand-in's, so it is never asked.
+        let entry = entry_with_cover("https://s4.anilist.co/file/anilistcdn/bx30002.png");
+        let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
+        let app = set_up_routes().with_state(asking(&temp, &api));
+        let body = serde_json::json!({ "external_id": "30002" });
+
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                &format!("/api/v1/series/{berserk}/metadata_source"),
+                &admin,
+                Some(body),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(api.requests().len(), 1, "only the entry was asked for");
+        let (_, _, listed) = call(&app, authorized("GET", "/api/v1/series", &admin, None)).await;
+        assert_eq!(
+            json(&listed)[0]["description"],
+            "His name is Guts.\n(Source: Dark Horse)"
+        );
+        let cover = format!("/api/v1/covers/series/{berserk}");
+        let (status, _, _) = call(&app, authorized("GET", &cover, &admin, None)).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "the series still shows no cover"
+        );
+    }
+
     #[tokio::test]
     async fn a_confirm_that_cannot_be_made_changes_nothing() {
         let temp = TempDatabase::open();

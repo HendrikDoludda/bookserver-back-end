@@ -474,6 +474,21 @@ impl MetadataError {
     }
 }
 
+/// Why a provider's cover wasn't fetched. Only logged: the entry is merged without it.
+#[derive(Error, Debug)]
+pub enum FetchedCoverError {
+    #[error("its address isn't an https one on the provider's image host")]
+    OffImageHost,
+    #[error("the request failed: {0}")]
+    RequestFailed(String),
+    #[error("the image host answered {0}")]
+    Status(u16),
+    #[error("it is larger than a cover may be")]
+    TooLarge,
+    #[error("it is no JPEG, PNG or WebP")]
+    NotAPicture,
+}
+
 /// A shipped translation file that breaks a rule: the server doesn't start with one. `file` is
 /// the path under `translations/`, `key` the dotted name inside the file.
 #[derive(Debug, Error, PartialEq)]
