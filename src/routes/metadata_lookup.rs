@@ -9,8 +9,8 @@ use crate::{
     error_types::{AppErrors, MetadataError},
     metadata::{
         clear,
-        merge::{merge, MatchedBy},
-        Caller, MetadataProviders, TitleMatch,
+        merge::{merge, MatchedBy, MergeMode},
+        Caller, Kept, MetadataProviders, TitleMatch,
     },
     scanner::cover_image_retriever::Covers,
 };
@@ -33,7 +33,7 @@ pub async fn candidates(
         .await?;
     let query = checked_query(query.as_deref().unwrap_or(series.name()))?;
     let found = providers
-        .search(&db, &series, &query, Caller::Admin, now)
+        .search(&db, &series, &query, Caller::Admin, Kept::Use, now)
         .await?;
     Ok(MetadataCandidates {
         provider: series.provider().as_str(),
@@ -70,7 +70,7 @@ pub async fn confirm(
         .read(move |conn| clear(conn, series_id))
         .await?;
     let entry = providers
-        .fetch(&db, &series, &external_id, Caller::Admin, now)
+        .fetch(&db, &series, &external_id, Caller::Admin, Kept::Use, now)
         .await?;
     let fetched = match &entry.cover_url {
         Some(cover_url) => providers.fetch_cover(&series, cover_url).await,
@@ -90,6 +90,7 @@ pub async fn confirm(
                 &entry,
                 cover.as_deref(),
                 MatchedBy::Admin,
+                MergeMode::ReplaceAll,
                 now,
             )
         })

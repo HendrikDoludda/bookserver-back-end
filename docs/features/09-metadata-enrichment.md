@@ -1,6 +1,6 @@
 # Metadata enrichment
 
-State: in progress
+State: completed
 
 Fill in what filenames can't tell — descriptions, covers, tags, release years, authors — from
 online databases. Each library type has one provider; a title search returns candidates, and only
@@ -40,4 +40,4 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [x] 0.5 h · The library's series list sends each series' score [BE]
 - [x] 0.5 h · The series screen shows the score [FE]
 - [x] 1 h · `Candidate::title_match`: `Exact` when a title equals the name as `match_key` normalises both, `Loose` when they are equal with only letters and digits kept — no spaces, punctuation or symbols; accents stay — and an empty loose key never matches; the candidates answer's `exact_match` is true for both [BE]
-- [ ] 1 h · The bulk pass counts loose matches only when no candidate is an exact one; the author tie-break and the single-match rule then apply as before [BE]
+- [x] 1 h · The bulk pass counts loose matches only when no candidate is an exact one; the author tie-break and the single-match rule then apply as before [BE]

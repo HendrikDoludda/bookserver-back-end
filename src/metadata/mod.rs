@@ -291,34 +291,37 @@ impl MetadataProviders {
     }
 
     /// The candidates the series' provider finds for `query`, best first: the answer it gave the
-    /// same search within 30 days before `now`, else its answer now, which is kept.
+    /// same search within 30 days before `now` when `kept` allows, else its answer now, which is
+    /// kept.
     pub async fn search(
         &self,
         db: &Arc<Database>,
         series: &ClearedSeries,
         query: &str,
         caller: Caller,
+        kept: Kept,
         now: SystemTime,
     ) -> Result<Vec<Candidate>, AppErrors> {
         // Normalised as a title's match key, so "Berserk" and " berserk" share one answer.
         let key = request_key(series, "search", &match_key(query.trim()));
         let ask = self.search_online(series, query, caller);
-        cached(db, series.provider(), key, now, ask).await
+        cached(db, series.provider(), key, now, kept, ask).await
     }
 
-    /// The series' provider's entry `external_id`: as it answered within 30 days before `now`,
-    /// else as it answers now, which is kept.
+    /// The series' provider's entry `external_id`: as it answered within 30 days before `now` when
+    /// `kept` allows, else as it answers now, which is kept.
     pub async fn fetch(
         &self,
         db: &Arc<Database>,
         series: &ClearedSeries,
         external_id: &str,
         caller: Caller,
+        kept: Kept,
         now: SystemTime,
     ) -> Result<Candidate, AppErrors> {
         let key = request_key(series, "entry", external_id);
         let ask = self.fetch_online(series, external_id, caller);
-        cached(db, series.provider(), key, now, ask).await
+        cached(db, series.provider(), key, now, kept, ask).await
     }
 
     /// The cover at `cover_url`, an address an entry of the series' provider gave, fetched from
@@ -391,13 +394,23 @@ fn request_key(series: &ClearedSeries, kind: &str, detail: &str) -> String {
     format!("{kind}@{ANSWER_VERSION}{adult}:{detail}")
 }
 
-/// The answer `provider` gave to `key` within 30 days before `now`; else `ask`'s, which is kept.
-/// A failure isn't kept, so the next lookup asks again.
+/// Whether a lookup may be answered from what its provider answered within the last 30 days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// A kept answer is used; the provider is asked only when there is none.
+    Use,
+    /// The provider is asked, and its answer replaces the kept one.
+    Refresh,
+}
+
+/// The answer `provider` gave to `key` within 30 days before `now`, when `kept` allows; else
+/// `ask`'s, which is kept. A failure isn't kept, so the next lookup asks again.
 async fn cached<T>(
     db: &Arc<Database>,
     provider: MetadataProvider,
     key: String,
     now: SystemTime,
+    kept: Kept,
     ask: impl Future<Output = Result<T, MetadataError>>,
 ) -> Result<T, AppErrors>
 where
@@ -405,9 +418,14 @@ where
 {
     let now = convert_system_time_to_unix_time(now);
     let read_key = key.clone();
-    let kept = Arc::clone(db)
-        .read(move |conn| Ok(db_metadata::fresh(conn, provider, &read_key, now)?))
-        .await?;
+    let kept = match kept {
+        Kept::Use => {
+            Arc::clone(db)
+                .read(move |conn| Ok(db_metadata::fresh(conn, provider, &read_key, now)?))
+                .await?
+        }
+        Kept::Refresh => None,
+    };
     if let Some(json) = kept {
         match serde_json::from_str(&json) {
             Ok(answer) => return Ok(answer),
@@ -739,7 +757,7 @@ mod tests {
         let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
         let berserk = cleared_in(&temp, false);
         let search = |query: &'static str, now| {
-            providers.search(&temp.db, &berserk, query, Caller::Admin, now)
+            providers.search(&temp.db, &berserk, query, Caller::Admin, Kept::Use, now)
         };
 
         let first = search("Berserk", at(T)).await.unwrap();
@@ -763,6 +781,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refreshing_lookup_asks_although_an_answer_is_kept_and_replaces_it() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(StatusCode::OK, &[], SEARCH_ANSWER).await;
+        let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
+        let berserk = cleared_in(&temp, false);
+        let older = serde_json::to_string(&vec![titled("Kept earlier", &[])]).unwrap();
+        temp.db
+            .setup_new_transaction(move |conn| {
+                Ok(db_metadata::keep(
+                    conn,
+                    MetadataProvider::AniList,
+                    "search@2:berserk",
+                    &older,
+                    T as i64,
+                )?)
+            })
+            .unwrap();
+        let search = |answer_from, now| {
+            providers.search(
+                &temp.db,
+                &berserk,
+                "Berserk",
+                Caller::Admin,
+                answer_from,
+                now,
+            )
+        };
+
+        let from_cache = search(Kept::Use, at(T + 1)).await.unwrap();
+        assert_eq!(from_cache[0].title, "Kept earlier");
+        assert!(stub.requests().is_empty());
+
+        let refreshed = search(Kept::Refresh, at(T + 2)).await.unwrap();
+        assert_eq!(refreshed[0].external_id, "30002");
+        assert_eq!(stub.requests().len(), 1);
+        let rows = kept(&temp);
+        assert_eq!(rows.len(), 1, "replaced, not added");
+        assert!(rows[0].1.contains("\"30002\""), "{}", rows[0].1);
+        assert_eq!(rows[0].2, (T + 2) as i64);
+    }
+
+    #[tokio::test]
+    async fn a_refreshing_fetch_asks_for_an_entry_although_it_is_kept() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ENTRY_ANSWER).await;
+        let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
+        let berserk = cleared_in(&temp, false);
+        let fetch = |answer_from| {
+            providers.fetch(
+                &temp.db,
+                &berserk,
+                "30002",
+                Caller::Admin,
+                answer_from,
+                at(T),
+            )
+        };
+
+        fetch(Kept::Use).await.unwrap();
+        fetch(Kept::Use).await.unwrap();
+        assert_eq!(stub.requests().len(), 1, "the second came from the cache");
+
+        fetch(Kept::Refresh).await.unwrap();
+        assert_eq!(stub.requests().len(), 2);
+    }
+
+    #[tokio::test]
     async fn an_entry_is_kept_by_its_id_and_a_failure_is_not_kept() {
         let temp = TempDatabase::open();
         let found = ProviderStub::answering(StatusCode::OK, &[], ENTRY_ANSWER).await;
@@ -770,7 +855,7 @@ mod tests {
         let providers = MetadataProviders::at(&found.url, Duration::from_secs(5));
         for _ in 0..2 {
             let entry = providers
-                .fetch(&temp.db, &berserk, "30002", Caller::Admin, at(T))
+                .fetch(&temp.db, &berserk, "30002", Caller::Admin, Kept::Use, at(T))
                 .await
                 .unwrap();
             assert_eq!(entry.title, "Berserk");
@@ -782,7 +867,7 @@ mod tests {
         let providers = MetadataProviders::at(&missing.url, Duration::from_secs(5));
         for _ in 0..2 {
             let result = providers
-                .fetch(&temp.db, &berserk, "1", Caller::Admin, at(T))
+                .fetch(&temp.db, &berserk, "1", Caller::Admin, Kept::Use, at(T))
                 .await;
             assert!(matches!(
                 result,
@@ -803,7 +888,14 @@ mod tests {
         for includes_adult in [false, true] {
             let series = cleared_in(&temp, includes_adult);
             providers
-                .search(&temp.db, &series, "Berserk", Caller::Admin, at(T))
+                .search(
+                    &temp.db,
+                    &series,
+                    "Berserk",
+                    Caller::Admin,
+                    Kept::Use,
+                    at(T),
+                )
                 .await
                 .unwrap();
         }
@@ -832,7 +924,14 @@ mod tests {
             .unwrap();
 
         let found = providers
-            .search(&temp.db, &berserk, "Berserk", Caller::Admin, at(T))
+            .search(
+                &temp.db,
+                &berserk,
+                "Berserk",
+                Caller::Admin,
+                Kept::Use,
+                at(T),
+            )
             .await
             .unwrap();
 
@@ -869,7 +968,14 @@ mod tests {
             .unwrap();
 
         providers
-            .search(&temp.db, &berserk, "Berserk", Caller::Admin, at(T))
+            .search(
+                &temp.db,
+                &berserk,
+                "Berserk",
+                Caller::Admin,
+                Kept::Use,
+                at(T),
+            )
             .await
             .unwrap();
 
@@ -916,7 +1022,7 @@ mod tests {
                 // A query of its own, so neither answer comes from the cache.
                 let query = format!("{query} {contact:?}");
                 providers
-                    .search(&temp.db, series, &query, Caller::Admin, at(T))
+                    .search(&temp.db, series, &query, Caller::Admin, Kept::Use, at(T))
                     .await
                     .unwrap();
             }

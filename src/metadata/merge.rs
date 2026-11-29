@@ -14,13 +14,24 @@ use crate::{
     routes::{covers::series_cover, library_management::RELEASE_YEARS},
 };
 
-/// Who matched a series to an entry, which says how the entry is merged.
+/// Who matched a series to an entry, as the match records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchedBy {
-    /// An admin confirmed it: every field the entry has replaces the series' and its books'.
+    /// An admin confirmed it.
     Admin,
-    /// The bulk pass matched it: it fills only the fields that are empty.
+    /// The bulk pass matched it.
     Auto,
+}
+
+/// Which of the series' and its books' fields a merged entry writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMode {
+    /// Only the empty ones; the cover only for a series that shows none.
+    FillGaps,
+    /// Every one the entry has; the cover still only for a series that shows none.
+    ReplaceDetails,
+    /// Every one the entry has, the cover too.
+    ReplaceAll,
 }
 
 impl MatchedBy {
@@ -35,22 +46,23 @@ impl MatchedBy {
 
 /// Merges `candidate`, an entry of the series' provider, into the series — description, release
 /// years and `cover`, the file name of the entry's cover fetched into the cover folder — and its
-/// books — author and tags — and records the match. In fill mode the cover is set only for a
-/// series that shows none, neither its own nor a book's. Meant for one transaction; a series'
-/// name and its books' languages never change.
+/// books — author and tags — writing the fields `mode` names, and records the match as made by
+/// `matched_by`. A series "shows no cover" when it has neither its own nor a book's. Meant for one
+/// transaction; a series' name and its books' languages never change.
 pub fn merge(
     conn: &Connection,
     cleared: &ClearedSeries,
     candidate: &Candidate,
     cover: Option<&str>,
     matched_by: MatchedBy,
+    mode: MergeMode,
     now: i64,
 ) -> Result<(), AppErrors> {
     // Cleared again in the transaction: while the provider was asked, the series may have been
     // deleted, or marked sensitive.
     let series = clear(conn, cleared.series_id())?;
     let series_id = series.series_id();
-    let replace = matched_by == MatchedBy::Admin;
+    let replace = mode != MergeMode::FillGaps;
 
     let stored = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
     let description = candidate
@@ -59,7 +71,11 @@ pub fn merge(
         .filter(|_| replace || is_blank(stored.description.as_deref()));
     let (start, end) = release_years(&stored, candidate, replace);
     let cover = match cover {
-        Some(cover) if replace || series_cover(conn, series_id)?.is_none() => Some(cover),
+        Some(cover)
+            if mode == MergeMode::ReplaceAll || series_cover(conn, series_id)?.is_none() =>
+        {
+            Some(cover)
+        }
         _ => None,
     };
     let mut columns = Vec::new();
@@ -240,8 +256,13 @@ mod tests {
         }
     }
 
-    fn merged(conn: &Connection, series: i64, candidate: &Candidate, by: MatchedBy) {
-        merged_with_cover(conn, series, candidate, None, by);
+    /// How an admin's confirm and the bulk pass's fill merge an entry.
+    const CONFIRM: (MatchedBy, MergeMode) = (MatchedBy::Admin, MergeMode::ReplaceAll);
+    const FILL: (MatchedBy, MergeMode) = (MatchedBy::Auto, MergeMode::FillGaps);
+    const REMATCH: (MatchedBy, MergeMode) = (MatchedBy::Auto, MergeMode::ReplaceDetails);
+
+    fn merged(conn: &Connection, series: i64, candidate: &Candidate, how: (MatchedBy, MergeMode)) {
+        merged_with_cover(conn, series, candidate, None, how);
     }
 
     fn merged_with_cover(
@@ -249,10 +270,10 @@ mod tests {
         series: i64,
         candidate: &Candidate,
         cover: Option<&str>,
-        by: MatchedBy,
+        (by, mode): (MatchedBy, MergeMode),
     ) {
         let cleared = clear(conn, series).unwrap();
-        merge(conn, &cleared, candidate, cover, by, NOW).unwrap();
+        merge(conn, &cleared, candidate, cover, by, mode, NOW).unwrap();
     }
 
     /// The series' name, description and release years.
@@ -299,7 +320,7 @@ mod tests {
         let placeholder = book(&conn, series, "Vol 1", UNKNOWN_AUTHOR, "");
         let named = book(&conn, series, "Vol 2", "Someone", "own,tags");
 
-        merged(&conn, series, &berserk(), MatchedBy::Admin);
+        merged(&conn, series, &berserk(), CONFIRM);
 
         assert_eq!(
             series_row(&conn, series),
@@ -337,8 +358,8 @@ mod tests {
         let named = book(&conn, described, "Vol 3", "Someone", "own");
         let empty = manga_series(&conn, Some(" "), (None, None));
 
-        merged(&conn, described, &berserk(), MatchedBy::Auto);
-        merged(&conn, empty, &berserk(), MatchedBy::Auto);
+        merged(&conn, described, &berserk(), FILL);
+        merged(&conn, empty, &berserk(), FILL);
 
         assert_eq!(
             series_row(&conn, described).1.as_deref(),
@@ -372,7 +393,7 @@ mod tests {
         let series = manga_series(&conn, Some("Mine"), (Some(1970), None));
         let named = book(&conn, series, "Vol 1", "Someone", "own");
 
-        merged(&conn, series, &nothing_but_an_id(), MatchedBy::Admin);
+        merged(&conn, series, &nothing_but_an_id(), CONFIRM);
 
         assert_eq!(
             series_row(&conn, series),
@@ -424,13 +445,7 @@ mod tests {
             |own: Option<&str>, shown: &str| (own.map(str::to_string), Some(shown.to_string()));
 
         for series in [chosen, from_a_book, bare] {
-            merged_with_cover(
-                &conn,
-                series,
-                &berserk(),
-                Some("fetched.jpg"),
-                MatchedBy::Auto,
-            );
+            merged_with_cover(&conn, series, &berserk(), Some("fetched.jpg"), FILL);
         }
 
         assert_eq!(
@@ -447,7 +462,7 @@ mod tests {
             shows(Some("fetched.jpg"), "fetched.jpg")
         );
 
-        merged_with_cover(&conn, chosen, &berserk(), None, MatchedBy::Admin);
+        merged_with_cover(&conn, chosen, &berserk(), None, CONFIRM);
         assert_eq!(
             covers_of(&conn, chosen),
             shows(Some("chosen.png"), "chosen.png"),
@@ -455,13 +470,7 @@ mod tests {
         );
 
         for series in [chosen, from_a_book] {
-            merged_with_cover(
-                &conn,
-                series,
-                &berserk(),
-                Some("fetched.jpg"),
-                MatchedBy::Admin,
-            );
+            merged_with_cover(&conn, series, &berserk(), Some("fetched.jpg"), CONFIRM);
             assert_eq!(
                 covers_of(&conn, series),
                 shows(Some("fetched.jpg"), "fetched.jpg")
@@ -470,18 +479,73 @@ mod tests {
     }
 
     #[test]
+    fn a_rematch_replaces_every_detail_the_entry_has_but_sets_a_cover_only_where_none_shows() {
+        let conn = memory_connection();
+        let chosen = manga_series(&conn, Some("Mine"), (Some(1970), Some(2001)));
+        let named = book(&conn, chosen, "Vol 1", "Someone", "own,tags");
+        conn.execute(
+            "UPDATE series SET cover_image = 'chosen.png' WHERE id = ?1",
+            [chosen],
+        )
+        .unwrap();
+        let from_a_book = manga_series(&conn, None, (None, None));
+        let volume = book(&conn, from_a_book, "Vol 2", "Someone", "");
+        conn.execute(
+            "UPDATE books SET cover_image = 'volume.png' WHERE id = ?1",
+            [volume],
+        )
+        .unwrap();
+        let bare = manga_series(&conn, None, (None, None));
+
+        for series in [chosen, from_a_book, bare] {
+            merged_with_cover(&conn, series, &berserk(), Some("fetched.jpg"), REMATCH);
+        }
+
+        assert_eq!(
+            series_row(&conn, chosen),
+            (
+                "My Berserk".to_string(),
+                Some("His name is Guts.".to_string()),
+                Some(1989),
+                Some(2001)
+            ),
+            "replaced as a confirm replaces them"
+        );
+        assert_eq!(
+            book_row(&conn, named),
+            texts(("Kentarou Miura, Studio Gaga", "Action,Dark Fantasy", "ja"))
+        );
+        let shows =
+            |own: Option<&str>, shown: &str| (own.map(str::to_string), Some(shown.to_string()));
+        assert_eq!(
+            covers_of(&conn, chosen),
+            shows(Some("chosen.png"), "chosen.png")
+        );
+        assert_eq!(covers_of(&conn, from_a_book), shows(None, "volume.png"));
+        assert_eq!(
+            covers_of(&conn, bare),
+            shows(Some("fetched.jpg"), "fetched.jpg")
+        );
+        assert_eq!(
+            source(&conn, chosen).unwrap().2,
+            "auto",
+            "recorded as the bulk pass's"
+        );
+    }
+
+    #[test]
     fn release_years_outside_1_to_9999_or_that_end_before_they_start_are_left_out() {
         let conn = memory_connection();
         let ends_early = manga_series(&conn, None, (None, Some(1980)));
         let open = manga_series(&conn, None, (None, None));
 
-        merged(&conn, ends_early, &berserk(), MatchedBy::Admin);
+        merged(&conn, ends_early, &berserk(), CONFIRM);
         let odd = Candidate {
             start_year: Some(0),
             end_year: Some(10_000),
             ..berserk()
         };
-        merged(&conn, open, &odd, MatchedBy::Admin);
+        merged(&conn, open, &odd, CONFIRM);
 
         let years = |series| {
             let row = series_row(&conn, series);
@@ -545,6 +609,7 @@ mod tests {
                 &berserk(),
                 None,
                 MatchedBy::Admin,
+                MergeMode::ReplaceAll,
                 NOW
             ),
             Err(AppErrors::Database(DatabaseError::EntryNotFound))
@@ -556,6 +621,7 @@ mod tests {
                 &berserk(),
                 None,
                 MatchedBy::Admin,
+                MergeMode::ReplaceAll,
                 NOW
             ),
             Err(AppErrors::Metadata(MetadataError::SensitiveItem))
@@ -573,7 +639,7 @@ mod tests {
     fn a_later_match_replaces_the_one_recorded() {
         let conn = memory_connection();
         let series = manga_series(&conn, None, (None, None));
-        merged(&conn, series, &berserk(), MatchedBy::Auto);
+        merged(&conn, series, &berserk(), FILL);
         let prototype = Candidate {
             external_id: "36408".to_string(),
             ..berserk()
@@ -586,6 +652,7 @@ mod tests {
             &prototype,
             None,
             MatchedBy::Admin,
+            MergeMode::ReplaceAll,
             NOW + 60,
         )
         .unwrap();
@@ -620,8 +687,8 @@ mod tests {
             ..berserk()
         };
 
-        merged(&conn, confirmed, &scored, MatchedBy::Admin);
-        merged(&conn, automatic, &scored, MatchedBy::Auto);
+        merged(&conn, confirmed, &scored, CONFIRM);
+        merged(&conn, automatic, &scored, FILL);
         assert_eq!(score(&conn, confirmed), Some(87));
         assert_eq!(score(&conn, automatic), Some(87));
 
@@ -630,7 +697,7 @@ mod tests {
             score: None,
             ..berserk()
         };
-        merged(&conn, confirmed, &unscored, MatchedBy::Admin);
+        merged(&conn, confirmed, &unscored, CONFIRM);
         assert_eq!(
             score(&conn, confirmed),
             None,

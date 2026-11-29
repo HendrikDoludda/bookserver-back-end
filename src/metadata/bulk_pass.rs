@@ -1,6 +1,6 @@
 //! The bulk pass: looks up every series in its scope that was never matched, and merges the one
-//! candidate whose title is exactly the series' name — of several, the one by one of its books'
-//! authors — filling only what the series lacks.
+//! candidate whose title is the series' name — exactly, else but for spaces and punctuation; of
+//! several, the one by one of its books' authors — filling only what the series lacks.
 
 use std::{collections::BTreeSet, future::Future, sync::Arc, time::SystemTime};
 
@@ -8,9 +8,9 @@ use rusqlite::Connection;
 
 use super::{
     clear,
-    merge::{merge, MatchedBy},
+    merge::{merge, MatchedBy, MergeMode},
     metadata_jobs::{MetadataJobs, ProgressReporter},
-    provider_for, Caller, Candidate, ClearedSeries, MetadataProviders, TitleMatch,
+    provider_for, Caller, Candidate, ClearedSeries, Kept, MetadataProviders, TitleMatch,
 };
 use crate::{
     data_models::metadata_model::{
@@ -160,8 +160,8 @@ where
     }
 }
 
-/// Searches the series' provider for the series' name and, when exactly one candidate's title is
-/// that name — or, of several, exactly one is by an author of one of the series' books — merges it
+/// Searches the series' provider for the series' name and, when exactly one of the [`best_matches`]
+/// remains — or, of several, exactly one is by an author of one of the series' books — merges it
 /// in fill mode as an automatic match, which is logged; fetched whole first from a provider whose
 /// search lacks fields. Its cover is fetched only for a series that shows none.
 async fn look_up_and_merge(
@@ -175,33 +175,32 @@ async fn look_up_and_merge(
         .read(move |conn| clear(conn, series_id))
         .await?;
     let found = once_more_if_limited(|| {
-        providers.search(db, &series, series.name(), Caller::BulkPass, now)
+        providers.search(db, &series, series.name(), Caller::BulkPass, Kept::Use, now)
     })
     .await?;
-    let mut exact: Vec<Candidate> = found
-        .into_iter()
-        .filter(|candidate| candidate.title_match(series.name()) == TitleMatch::Exact)
-        .collect();
-    if exact.len() > 1 {
+    let mut matches = best_matches(found, series.name());
+    if matches.len() > 1 {
         let names = Arc::clone(db)
             .read(move |conn| written_by(conn, series_id))
             .await?;
-        exact.retain(|candidate| {
+        matches.retain(|candidate| {
             candidate
                 .authors
                 .iter()
                 .any(|author| names.contains(&words(author)))
         });
     }
-    let Ok([entry]) = <[Candidate; 1]>::try_from(exact) else {
+    let Ok([entry]) = <[Candidate; 1]>::try_from(matches) else {
         return Ok(SeriesOutcome::Unmatched);
     };
     let entry = if series.provider().search_is_whole() {
         entry
     } else {
         let external_id = entry.external_id;
-        once_more_if_limited(|| providers.fetch(db, &series, &external_id, Caller::BulkPass, now))
-            .await?
+        once_more_if_limited(|| {
+            providers.fetch(db, &series, &external_id, Caller::BulkPass, Kept::Use, now)
+        })
+        .await?
     };
 
     let fetched = match &entry.cover_url {
@@ -241,6 +240,25 @@ async fn look_up_and_merge(
         provider.as_str()
     );
     Ok(SeriesOutcome::Matched)
+}
+
+/// The candidates whose title matches `name` best: the exact matches, else the loose ones, else
+/// none.
+fn best_matches(found: Vec<Candidate>, name: &str) -> Vec<Candidate> {
+    let graded: Vec<(TitleMatch, Candidate)> = found
+        .into_iter()
+        .map(|candidate| (candidate.title_match(name), candidate))
+        .collect();
+    let best = graded
+        .iter()
+        .map(|(grade, _)| *grade)
+        .max()
+        .unwrap_or(TitleMatch::None);
+    graded
+        .into_iter()
+        .filter(|(grade, _)| *grade == best && best != TitleMatch::None)
+        .map(|(_, candidate)| candidate)
+        .collect()
 }
 
 /// The names the series' books are written by, each as the set of its words: a book's whole author
@@ -286,7 +304,15 @@ fn merge_unless_matched(
     if db_metadata::is_matched(conn, series.series_id())? {
         return Ok(false);
     }
-    merge(conn, series, entry, cover, MatchedBy::Auto, now)?;
+    merge(
+        conn,
+        series,
+        entry,
+        cover,
+        MatchedBy::Auto,
+        MergeMode::FillGaps,
+        now,
+    )?;
     Ok(true)
 }
 
@@ -525,6 +551,108 @@ mod tests {
             searches(&stub),
             ["Berserk", "Monster", "Pluto"],
             "one search each: the match is merged from the search's answer"
+        );
+    }
+
+    fn titled(external_id: &str, title: &str) -> Candidate {
+        Candidate {
+            external_id: external_id.to_string(),
+            title: title.to_string(),
+            alternative_titles: vec![],
+            start_year: None,
+            end_year: None,
+            description: None,
+            cover_url: None,
+            authors: vec![],
+            tags: vec![],
+            score: None,
+        }
+    }
+
+    fn ids(candidates: Vec<Candidate>) -> Vec<String> {
+        candidates
+            .into_iter()
+            .map(|candidate| candidate.external_id)
+            .collect()
+    }
+
+    #[test]
+    fn the_best_matches_are_the_exact_ones_else_the_loose_ones_else_none() {
+        let exact_and_loose = vec![
+            titled("1", "One-Punch Man"),
+            titled("2", "One Punch Man"),
+            titled("3", "One Punch Man 2"),
+            titled("4", "ONE PUNCH MAN"),
+        ];
+        assert_eq!(
+            ids(best_matches(exact_and_loose, "One Punch Man")),
+            ["2", "4"]
+        );
+
+        let only_loose = vec![
+            titled("1", "Dr. Stone"),
+            titled("2", "Dr. STONE Reboot"),
+            titled("3", "Dr.Stone"),
+        ];
+        assert_eq!(ids(best_matches(only_loose, "Dr Stone")), ["1", "3"]);
+
+        let none = vec![titled("1", "Pluto Kids")];
+        assert!(best_matches(none, "Pluto").is_empty());
+        assert!(best_matches(vec![], "Pluto").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_single_loose_match_is_merged_only_when_no_candidate_is_an_exact_one() {
+        let temp = TempDatabase::open();
+        let (kaguya, punch, stone) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let kaguya = series(conn, "Kaguya sama Love Is War", false, &[manga]);
+                let punch = series(conn, "One Punch Man", false, &[manga]);
+                let stone = series(conn, "Dr Stone", false, &[manga]);
+                Ok((kaguya, punch, stone))
+            })
+            .unwrap();
+        let stub = anilist(vec![
+            (
+                "Kaguya sama Love Is War",
+                found(
+                    &[
+                        (87395, "Kaguya-sama: Love Is War"),
+                        (1, "Kaguya-sama: Love Is War - Doujin"),
+                    ],
+                    None,
+                ),
+            ),
+            (
+                "One Punch Man",
+                found(&[(74347, "One-Punch Man"), (21087, "One Punch Man")], None),
+            ),
+            (
+                "Dr Stone",
+                found(&[(98416, "Dr. Stone"), (2, "Dr.STONE")], None),
+            ),
+        ])
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(3, 2, 1, 0, 0, 0));
+        assert_eq!(
+            stored(&temp, kaguya).3,
+            auto("87395"),
+            "the one loose match"
+        );
+        assert_eq!(
+            stored(&temp, punch).3,
+            auto("21087"),
+            "the exact title, though a loose one came first"
+        );
+        assert_eq!(
+            stored(&temp, stone).3,
+            None,
+            "two loose matches and no author to tell them apart"
         );
     }
 
@@ -987,6 +1115,23 @@ mod tests {
 
         assert_eq!(last.progress, counted(1, 1, 0, 0, 0, 0));
         assert_eq!(stored(&temp, gatsby).3.unwrap().1, "OL468431W");
+    }
+
+    #[tokio::test]
+    async fn of_several_loose_titles_the_one_by_an_author_of_the_series_books_is_matched() {
+        const BOYS_BOOKS: &[(&str, &str, &str)] = &[
+            ("OL1W", "Every Boy's Book", "George Forrest"),
+            ("OL2W", "Every boy's book", "Edmund Routledge"),
+            ("OL3W", "Every Boy's Book of Sport", "Edmund Routledge"),
+        ];
+        let temp = TempDatabase::open();
+        let boys = books_series(&temp, "Every Boys Book", &["Routledge, Edmund"]);
+        let stub = open_library_with(BOYS_BOOKS).await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(1, 1, 0, 0, 0, 0));
+        assert_eq!(stored(&temp, boys).3.unwrap().1, "OL2W");
     }
 
     #[tokio::test]
