@@ -150,6 +150,8 @@ pub struct Candidate {
     pub cover_url: Option<String>,
     pub authors: Vec<String>,
     pub tags: Vec<String>,
+    /// What its provider's users make of it, 0 to 100; none when they rated it too little.
+    pub score: Option<i64>,
 }
 
 impl Candidate {
@@ -346,6 +348,9 @@ impl MetadataProviders {
     }
 }
 
+/// Raised whenever `Candidate` gains a field, so an answer kept without it is asked again.
+const ANSWER_VERSION: u32 = 2;
+
 /// The key a lookup's answer is kept under: what was asked — `kind` — and `detail`. A lookup that
 /// includes adult entries has keys of its own, as its answers differ.
 fn request_key(series: &ClearedSeries, kind: &str, detail: &str) -> String {
@@ -354,7 +359,7 @@ fn request_key(series: &ClearedSeries, kind: &str, detail: &str) -> String {
     } else {
         ""
     };
-    format!("{kind}{adult}:{detail}")
+    format!("{kind}@{ANSWER_VERSION}{adult}:{detail}")
 }
 
 /// The answer `provider` gave to `key` within 30 days before `now`; else `ask`'s, which is kept.
@@ -587,6 +592,7 @@ mod tests {
             cover_url: None,
             authors: vec![],
             tags: vec![],
+            score: None,
         };
 
         for name in [
@@ -664,7 +670,7 @@ mod tests {
         assert_eq!(stub.requests().len(), 1, "the second came from the cache");
         assert_eq!(again, first);
         assert_eq!(first[0].external_id, "30002");
-        assert_eq!(kept(&temp)[0].0, "search:berserk");
+        assert_eq!(kept(&temp)[0].0, "search@2:berserk");
 
         search("Berserk", at(T + LIFETIME_SECONDS as u64))
             .await
@@ -705,7 +711,7 @@ mod tests {
         }
         assert_eq!(missing.requests().len(), 2, "asked again each time");
         let keys: Vec<String> = kept(&temp).into_iter().map(|row| row.0).collect();
-        assert_eq!(keys, ["entry:30002"]);
+        assert_eq!(keys, ["entry@2:30002"]);
     }
 
     #[tokio::test]
@@ -724,7 +730,7 @@ mod tests {
 
         assert_eq!(stub.requests().len(), 2);
         let keys: Vec<String> = kept(&temp).into_iter().map(|row| row.0).collect();
-        assert_eq!(keys, ["search+adult:berserk", "search:berserk"]);
+        assert_eq!(keys, ["search@2+adult:berserk", "search@2:berserk"]);
     }
 
     #[tokio::test]
@@ -738,7 +744,7 @@ mod tests {
                 Ok(db_metadata::keep(
                     conn,
                     MetadataProvider::AniList,
-                    "search:berserk",
+                    "search@2:berserk",
                     r#"[{"id":"an older shape"}]"#,
                     T as i64,
                 )?)
@@ -759,6 +765,37 @@ mod tests {
             "{}",
             kept[0].1
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_kept_before_candidates_had_a_score_is_asked_again() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(StatusCode::OK, &[], SEARCH_ANSWER).await;
+        let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
+        let berserk = cleared_in(&temp, false);
+        temp.db
+            .setup_new_transaction(|conn| {
+                let older = r#"[{"external_id":"30002","title":"Berserk","alternative_titles":[],
+                    "start_year":null,"end_year":null,"description":null,"cover_url":null,
+                    "authors":[],"tags":[]}]"#;
+                Ok(db_metadata::keep(
+                    conn,
+                    MetadataProvider::AniList,
+                    "search:berserk",
+                    older,
+                    T as i64,
+                )?)
+            })
+            .unwrap();
+
+        providers
+            .search(&temp.db, &berserk, "Berserk", Caller::Admin, at(T))
+            .await
+            .unwrap();
+
+        assert_eq!(stub.requests().len(), 1, "the older answer isn't used");
+        let keys: Vec<String> = kept(&temp).into_iter().map(|row| row.0).collect();
+        assert_eq!(keys, ["search:berserk", "search@2:berserk"]);
     }
 
     /// A series in a new library of `library_type` of `temp`, cleared.

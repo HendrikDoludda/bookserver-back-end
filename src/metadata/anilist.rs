@@ -30,7 +30,7 @@ const DOCUMENT: &str = concat!(
     "query Entry($id: Int, $isAdult: Boolean) { ",
     "Media(id: $id, type: MANGA, isAdult: $isAdult) { ...entry } } ",
     "fragment entry on Media { id title { romaji english native } synonyms ",
-    "startDate { year } endDate { year } description(asHtml: false) coverImage { extraLarge } ",
+    "startDate { year } endDate { year } description(asHtml: false) coverImage { extraLarge } averageScore ",
     "genres tags { name rank isMediaSpoiler isGeneralSpoiler isAdult } ",
     "staff(perPage: 25, sort: [RELEVANCE, ID]) { edges { role node { name { full } } } } }",
 );
@@ -192,6 +192,7 @@ struct Media {
     end_date: Option<FuzzyDate>,
     description: Option<String>,
     cover_image: Option<CoverImage>,
+    average_score: Option<i64>,
     #[serde(default, deserialize_with = "items")]
     genres: Vec<String>,
     #[serde(default, deserialize_with = "items")]
@@ -310,6 +311,7 @@ impl Media {
                 .and_then(trimmed),
             authors,
             tags,
+            score: self.average_score.filter(|score| (0..=100).contains(score)),
         })
     }
 }
@@ -477,6 +479,7 @@ mod tests {
                         "Drama".to_string(),
                         "Seinen".to_string()
                     ],
+                    score: None,
                 },
                 Candidate {
                     external_id: "36408".to_string(),
@@ -488,6 +491,7 @@ mod tests {
                     cover_url: None,
                     authors: vec!["Kentarou Miura".to_string()],
                     tags: vec!["Action".to_string(), "Horror".to_string()],
+                    score: None,
                 },
             ]
         );
@@ -729,6 +733,32 @@ mod tests {
             ],
             "Rank 99 is a genre already; 61 and 60 are past the best ten"
         );
+    }
+
+    #[test]
+    fn an_average_score_of_0_to_100_is_the_score_and_any_other_none() {
+        for (average, expected) in [
+            (json!(87), Some(87)),
+            (json!(0), Some(0)),
+            (json!(100), Some(100)),
+            (json!(null), None),
+            (json!(101), None),
+            (json!(-1), None),
+        ] {
+            let media: Media = serde_json::from_value(json!({
+                "id": 30642,
+                "title": { "romaji": "Vinland Saga" },
+                "averageScore": average,
+            }))
+            .unwrap();
+
+            assert_eq!(
+                media.into_candidate(false).unwrap().score,
+                expected,
+                "{average}"
+            );
+        }
+        assert!(DOCUMENT.contains(" averageScore "), "asked for");
     }
 
     #[test]

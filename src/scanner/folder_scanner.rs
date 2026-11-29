@@ -29,9 +29,9 @@ use crate::data_models::scan_model::{
 };
 use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
-use crate::scanner::comic_info;
 use crate::scanner::cover_image_retriever::{cover_for, Covers, DEFAULT_IMAGE};
 use crate::scanner::heartbeat::Heartbeat;
+use crate::scanner::{authors, comic_info};
 
 /// How much of a file is hashed between two signs of life: a read crawling at 5 KB/s still beats
 /// well within the 2 minutes after which a scan counts as stalled.
@@ -558,7 +558,7 @@ fn store(
 }
 
 /// Stores `found` as a new book of the directory: in the row of a book it is a moved copy of,
-/// else in a new one. Its file is read first — hash, cover, reading direction — and one
+/// else in a new one. Its file is read first — hash, cover, reading direction, author — and one
 /// transaction then finds or makes its series and inserts it, so a failure leaves neither behind.
 fn add(
     db: &Database,
@@ -586,10 +586,12 @@ fn add(
     }
     let cover_image = cover_for(covers, &found.path, &found.format, Some(&contents.hash));
     let reading_direction = comic_info::reading_direction(&found.format, &found.path);
+    let author =
+        authors::in_file(&found.format, &found.path).unwrap_or_else(|| UNKNOWN_AUTHOR.to_string());
 
     let mut book = BookMetadata {
         title: parsed.title,
-        author: UNKNOWN_AUTHOR.to_string(),
+        author,
         format: found.format.clone(),
         tags: vec![],
         description: None,
@@ -719,7 +721,8 @@ fn take_over(
 
 /// Brings the stored book up to date with its file: one whose fingerprint is unchanged isn't read,
 /// one only touched takes its new fingerprint and time, and one changed its new contents — under
-/// the same id. A book without a cover tries again for one. A name that parses differently than
+/// the same id. A book read while it is `Unknown Author` takes the author its file names; one
+/// set by hand or a provider stays. A book without a cover tries again for one. A name that parses differently than
 /// when it was stored — the rules changed since — gives the book its new title and numbers, in the
 /// series of `directory_id` that title finds.
 fn refresh(
@@ -743,6 +746,12 @@ fn refresh(
                 contents.modified.and_then(checked_unix_time),
             );
             changes.set(BookDatabaseColumns::Fingerprint, fingerprint);
+            if book.author == UNKNOWN_AUTHOR {
+                if let Some(author) = authors::in_file(&found.format, &found.path) {
+                    updated = true;
+                    changes.set(BookDatabaseColumns::Author, author);
+                }
+            }
             if book.file_hash.as_ref() != Some(&contents.hash) {
                 updated = true;
                 changes.set(BookDatabaseColumns::FileHash, contents.hash.clone());
@@ -1085,7 +1094,7 @@ mod tests {
     use super::*;
     use crate::data_models::models::{LibraryMetadata, LibraryType};
     use crate::error_types::ScanError;
-    use crate::test_support::{TempDatabase, TempDir};
+    use crate::test_support::{package_document, TempDatabase, TempDir};
 
     const RIGHT_TO_LEFT: &[u8] = b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>";
 
@@ -3230,5 +3239,114 @@ mod tests {
 
         assert!(matches!(refused, Err(AppErrors::Scan(ScanError::GivenUp))));
         assert_eq!(count(&temp.db, "series"), 1);
+    }
+
+    fn stored_author(db: &Database, file_path: &Path) -> String {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT author FROM books WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    fn epub_by(dir: &TempDir, name: &str, creator: &str) -> PathBuf {
+        dir.write_epub(
+            name,
+            "content.opf",
+            &package_document(&format!("<dc:creator>{creator}</dc:creator>"), ""),
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_new_book_takes_the_author_its_file_names_and_a_pdf_none() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_by(&dir, "The Bell Jar.epub", "Sylvia Plath");
+        let cbz = dir.write_cbz(
+            "Hellboy v01.cbz",
+            &[
+                ("001.jpg", b"not a picture"),
+                (
+                    "ComicInfo.xml",
+                    b"<ComicInfo><Writer>Mike Mignola</Writer></ComicInfo>",
+                ),
+            ],
+        );
+        let pdf = dir.write("Article.pdf", b"%PDF-1.4 /Author (Whoever saved it)");
+        let silent = dir.write_cbz("Pluto v01.cbz", &[("001.jpg", b"not a picture")]);
+
+        for book in [&epub, &cbz, &pdf, &silent] {
+            store(&temp.db, &covers, directory, &found(book)).unwrap();
+        }
+
+        assert_eq!(stored_author(&temp.db, &epub), "Sylvia Plath");
+        assert_eq!(stored_author(&temp.db, &cbz), "Mike Mignola");
+        assert_eq!(stored_author(&temp.db, &pdf), UNKNOWN_AUTHOR);
+        assert_eq!(stored_author(&temp.db, &silent), UNKNOWN_AUTHOR);
+    }
+
+    #[test]
+    fn a_stored_book_read_again_takes_its_file_s_author_only_while_it_has_none() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_by(&dir, "The Bell Jar.epub", "Sylvia Plath");
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+
+        // As migration 14 leaves a book stored before authors were read.
+        sql(
+            &temp.db,
+            "UPDATE books SET author = 'Unknown Author', fingerprint = NULL",
+        );
+        assert!(matches!(
+            store(&temp.db, &covers, directory, &found(&epub)).unwrap(),
+            Stored::Updated(None)
+        ));
+        assert_eq!(stored_author(&temp.db, &epub), "Sylvia Plath");
+
+        sql(
+            &temp.db,
+            "UPDATE books SET author = 'Set By Hand', fingerprint = NULL",
+        );
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        assert_eq!(stored_author(&temp.db, &epub), "Set By Hand");
+
+        sql(&temp.db, "UPDATE books SET author = 'Unknown Author'");
+        assert!(matches!(
+            store(&temp.db, &covers, directory, &found(&epub)).unwrap(),
+            Stored::Unchanged
+        ));
+        assert_eq!(
+            stored_author(&temp.db, &epub),
+            UNKNOWN_AUTHOR,
+            "a file whose fingerprint is unchanged isn't read"
+        );
+    }
+
+    #[test]
+    fn a_changed_file_never_replaces_the_author_a_book_has() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_by(&dir, "The Bell Jar.epub", "Sylvia Plath");
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+
+        epub_by(&dir, "The Bell Jar.epub", "Victoria Lucas, her pen name");
+        assert!(matches!(
+            store(&temp.db, &covers, directory, &found(&epub)).unwrap(),
+            Stored::Updated(None)
+        ));
+
+        assert_eq!(stored_author(&temp.db, &epub), "Sylvia Plath");
     }
 }

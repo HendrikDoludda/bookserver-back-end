@@ -1,5 +1,5 @@
-//! The reading direction a CBZ's or an image folder's `ComicInfo.xml` states, in the `<Manga>`
-//! element of ComicRack's schema.
+//! What a CBZ's or an image folder's `ComicInfo.xml` states in ComicRack's schema: the reading
+//! direction, in its `<Manga>` element, and the writers, in its `<Writer>`.
 
 use std::{
     error::Error,
@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use quick_xml::{events::Event, Reader};
+use quick_xml::{escape::resolve_predefined_entity, events::Event, Reader};
 use tracing::warn;
 
 use crate::{
@@ -32,16 +32,65 @@ pub fn reading_direction(format: &BookFormat, path: &Path) -> Option<ReadingDire
 }
 
 fn stated(format: &BookFormat, path: &Path) -> Result<Option<ReadingDirection>, Box<dyn Error>> {
-    let bytes = match format {
-        BookFormat::Cbz => from_archive(path)?,
-        BookFormat::ImageComic => from_folder(path)?,
-        BookFormat::Pdf | BookFormat::Epub | BookFormat::None => None,
-    };
-    let Some(bytes) = bytes else {
+    let Some(bytes) = comic_info_of(format, path)? else {
         return Ok(None);
     };
     let text = std::str::from_utf8(&bytes)?;
     Ok(direction_in(text)?)
+}
+
+/// The writers the `ComicInfo.xml` of the CBZ or image folder at `path` names in its `<Writer>`,
+/// a list split at its commas; `None` for another format, or one that can't be read.
+pub fn writers(format: &BookFormat, path: &Path) -> Option<Vec<String>> {
+    let read = || -> Result<Vec<String>, Box<dyn Error>> {
+        let Some(bytes) = comic_info_of(format, path)? else {
+            return Ok(Vec::new());
+        };
+        let writer = element_text(std::str::from_utf8(&bytes)?, b"Writer")?;
+        Ok(writer
+            .map(|writer| writer.split(',').map(str::to_string).collect())
+            .unwrap_or_default())
+    };
+    read()
+        .inspect_err(|error| warn!("the ComicInfo.xml of {path:?} can't be read: {error}"))
+        .ok()
+}
+
+/// The bytes of the `ComicInfo.xml` of the CBZ or image folder at `path`; `None` for another
+/// format, or a book without one.
+fn comic_info_of(format: &BookFormat, path: &Path) -> Result<Option<Vec<u8>>, Box<dyn Error>> {
+    Ok(match format {
+        BookFormat::Cbz => from_archive(path)?,
+        BookFormat::ImageComic => from_folder(path)?,
+        BookFormat::Pdf | BookFormat::Epub | BookFormat::None => None,
+    })
+}
+
+/// The text of the element `name` right under `<ComicInfo>`, its entities resolved.
+fn element_text(xml: &str, name: &[u8]) -> Result<Option<String>, quick_xml::Error> {
+    let mut reader = Reader::from_str(xml);
+    let mut path: Vec<Vec<u8>> = Vec::new();
+    let mut text = String::new();
+    let inside = |path: &[Vec<u8>]| matches!(path, [root, element] if root == b"ComicInfo" && element == name);
+    loop {
+        match reader.read_event()? {
+            Event::Start(element) => path.push(element.local_name().as_ref().to_vec()),
+            Event::Text(part) if inside(&path) => text.push_str(&part.decode()?),
+            Event::GeneralRef(reference) if inside(&path) => {
+                if let Some(character) = reference.resolve_char_ref()? {
+                    text.push(character);
+                } else if let Some(entity) = resolve_predefined_entity(&reference.decode()?) {
+                    text.push_str(entity);
+                }
+            }
+            Event::End(_) if inside(&path) => return Ok(Some(text)),
+            Event::End(_) => {
+                path.pop();
+            }
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+    }
 }
 
 /// The file at the archive's root, its name in any case.
@@ -281,5 +330,73 @@ mod tests {
             reading_direction(&BookFormat::ImageComic, &dir.path().join("gone")),
             None
         );
+    }
+
+    /// A `ComicInfo.xml` as ComicRack writes one, its `<Writer>` holding `writer`.
+    fn written_by(writer: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<ComicInfo>
+  <Series>Hellboy</Series>
+  <Writer>{writer}</Writer>
+  <Penciller>Not a writer</Penciller>
+</ComicInfo>"#
+        )
+    }
+
+    #[test]
+    fn the_writers_of_a_cbz_and_of_an_image_folder_are_its_writer_list() {
+        let dir = TempDir::new();
+        let cbz = dir.write_cbz(
+            "hellboy.cbz",
+            &[
+                ("001.jpg", b"page"),
+                (
+                    "comicinfo.xml",
+                    written_by("Mike Mignola, John Arcudi").as_bytes(),
+                ),
+            ],
+        );
+        dir.write("folder/001.jpg", b"page");
+        dir.write(
+            "folder/ComicInfo.xml",
+            written_by("Tom &amp; Jerry").as_bytes(),
+        );
+
+        assert_eq!(
+            writers(&BookFormat::Cbz, &cbz),
+            Some(vec!["Mike Mignola".to_string(), " John Arcudi".to_string()])
+        );
+        assert_eq!(
+            writers(&BookFormat::ImageComic, &dir.path().join("folder")),
+            Some(vec!["Tom & Jerry".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_book_without_a_writer_or_comic_info_names_none_and_another_format_is_not_read() {
+        let dir = TempDir::new();
+        let without_writer = dir.write_cbz(
+            "a.cbz",
+            &[
+                ("001.jpg", b"page"),
+                ("ComicInfo.xml", comic_info("No").as_bytes()),
+            ],
+        );
+        let without_info = dir.write_cbz("b.cbz", &[("001.jpg", b"page")]);
+        let nested = dir.write_cbz(
+            "c.cbz",
+            &[(
+                "ComicInfo.xml",
+                b"<ComicInfo><Pages><Writer>Not here</Writer></Pages></ComicInfo>".as_slice(),
+            )],
+        );
+        let broken = dir.write("d.cbz", b"not an archive");
+
+        for book in [&without_writer, &without_info, &nested] {
+            assert_eq!(writers(&BookFormat::Cbz, book), Some(vec![]), "{book:?}");
+        }
+        assert_eq!(writers(&BookFormat::Cbz, &broken), None);
+        assert_eq!(writers(&BookFormat::Pdf, &without_writer), Some(vec![]));
     }
 }

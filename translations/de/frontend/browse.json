@@ -12,6 +12,7 @@
   "mark_unread": "Als ungelesen markieren",
   "more": "Mehr",
   "reload": "Neu laden",
+  "score": "Wertung {score}/100",
   "series_count": {
     "one": "{count} Reihe",
     "other": "{count} Reihen"

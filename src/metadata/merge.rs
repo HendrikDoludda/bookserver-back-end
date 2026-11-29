@@ -117,6 +117,7 @@ pub fn merge(
         series.provider(),
         &candidate.external_id,
         matched_by,
+        candidate.score,
         now,
     )?;
     Ok(())
@@ -225,6 +226,7 @@ mod tests {
             cover_url: None,
             authors: vec!["Kentarou Miura".to_string(), "Studio Gaga".to_string()],
             tags: vec!["Action".to_string(), "Dark Fantasy".to_string()],
+            score: None,
         }
     }
 
@@ -596,6 +598,43 @@ mod tests {
                 "admin".to_string(),
                 NOW + 60
             ))
+        );
+    }
+
+    fn score(conn: &Connection, series: i64) -> Option<i64> {
+        conn.query_row(
+            "SELECT score FROM series_metadata_sources WHERE series_id = ?1",
+            [series],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_score_comes_with_the_match_in_either_mode_and_goes_with_it() {
+        let conn = memory_connection();
+        let confirmed = manga_series(&conn, None, (None, None));
+        let automatic = manga_series(&conn, None, (None, None));
+        let scored = Candidate {
+            score: Some(87),
+            ..berserk()
+        };
+
+        merged(&conn, confirmed, &scored, MatchedBy::Admin);
+        merged(&conn, automatic, &scored, MatchedBy::Auto);
+        assert_eq!(score(&conn, confirmed), Some(87));
+        assert_eq!(score(&conn, automatic), Some(87));
+
+        let unscored = Candidate {
+            external_id: "36408".to_string(),
+            score: None,
+            ..berserk()
+        };
+        merged(&conn, confirmed, &unscored, MatchedBy::Admin);
+        assert_eq!(
+            score(&conn, confirmed),
+            None,
+            "another entry's, which has none"
         );
     }
 }

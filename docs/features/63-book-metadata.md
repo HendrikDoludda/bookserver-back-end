@@ -13,6 +13,7 @@ the [metadata enrichment](09-metadata-enrichment.md) flow.
 - [x] 0.5 h · No fetched covers from Open Library — they redirect to archive.org, and the server follows no redirect — while its candidates carry their `covers.openlibrary.org` address for the app [BE]
 - [x] 1 h · The bulk pass fetches a single match's entry before merging it when its provider's search lacks the description (Open Library's does) [BE]
 - [ ] 4 h · Google Books adapter for `MetadataProvider` [BE]
+- [ ] 2 h · Provider API keys in the database, encrypted with XChaCha20-Poly1305 under a key BLAKE3-derived from the signing key in `secrets.toml` (own context string, the provider's name as associated data, as `TotpCipher` does); write-only — an admin endpoint sets or replaces a key and answers only whether one is set; a key is never logged. Built with the first adapter that needs a key — this feature's Google Books or [65](65-comic-metadata.md)'s Comic Vine [DB] [BE]
 
 ## Open decisions
 - [ ] Which of Google Books and Open Library a books library asks: one after the other, or a setting per library — blocks: the Google Books adapter

@@ -1,12 +1,14 @@
-//! The cover an EPUB's package document names, read without the rest of the book.
+//! The cover and the authors an EPUB's package document names, read without the rest of the book.
 
-use std::{path::Path, str};
+use std::{collections::HashMap, path::Path, str};
 
 use percent_encoding::percent_decode_str;
 use quick_xml::{
+    escape::resolve_predefined_entity,
     events::{BytesStart, Event},
     Reader, XmlVersion,
 };
+use tracing::warn;
 
 use crate::{book_pages, error_types::CoverImageError};
 
@@ -47,6 +49,107 @@ pub fn cover_image(path: &Path) -> Result<Option<(Vec<u8>, &'static str)>, Cover
     };
     let image = book_pages::read_entry(&mut archive, &entry, book_pages::MAX_PAGE_BYTES)?;
     Ok(Some((image, extension)))
+}
+
+/// The authors the package document of the EPUB at `path` names, in its order: each `dc:creator`
+/// whose role is `aut` or not stated. `None` when the EPUB can't be read.
+pub fn creators(path: &Path) -> Option<Vec<String>> {
+    let read = || -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let mut archive = book_pages::open_archive(path)?;
+        let container = book_pages::read_entry(&mut archive, CONTAINER, MAX_XML_BYTES)?;
+        let Some(package) = package_path(str::from_utf8(&container)?)? else {
+            return Ok(Vec::new());
+        };
+        let document = book_pages::read_entry(&mut archive, &package, MAX_XML_BYTES)?;
+        Ok(authors_in(str::from_utf8(&document)?)?)
+    };
+    read()
+        .inspect_err(|error| warn!("the package document of {path:?} can't be read: {error}"))
+        .ok()
+}
+
+/// What the package document's text is being read for.
+enum Reading {
+    /// A `dc:creator`, its `id` and the role its own attribute states.
+    Creator {
+        id: Option<String>,
+        role: Option<String>,
+    },
+    /// An EPUB 3 `<meta property="role">`, naming the role of the creator its `refines` points to.
+    Role { refines: String },
+}
+
+/// The creators of the package document `xml` whose role is `aut` or not stated, each as written.
+/// A role comes from the creator's own `role` attribute (EPUB 2) or a `<meta property="role">`
+/// that refines it (EPUB 3), which wins.
+fn authors_in(xml: &str) -> Result<Vec<String>, quick_xml::Error> {
+    let mut reader = Reader::from_str(xml);
+    let mut creators = Vec::new();
+    let mut roles = HashMap::new();
+    let mut reading = None;
+    let mut text = String::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(element) => match element.local_name().as_ref() {
+                b"creator" => {
+                    reading = Some(Reading::Creator {
+                        id: attribute(&element, "id")?,
+                        role: role_attribute(&element)?,
+                    });
+                    text.clear();
+                }
+                b"meta" if attribute(&element, "property")?.as_deref() == Some("role") => {
+                    reading = attribute(&element, "refines")?.map(|refines| Reading::Role {
+                        refines: refines.trim_start_matches('#').to_string(),
+                    });
+                    text.clear();
+                }
+                _ => {}
+            },
+            Event::Text(part) if reading.is_some() => text.push_str(&part.decode()?),
+            Event::GeneralRef(reference) if reading.is_some() => {
+                if let Some(character) = reference.resolve_char_ref()? {
+                    text.push(character);
+                } else if let Some(entity) = resolve_predefined_entity(&reference.decode()?) {
+                    text.push_str(entity);
+                }
+            }
+            Event::End(_) => match reading.take() {
+                Some(Reading::Creator { id, role }) => creators.push((id, role, text.clone())),
+                Some(Reading::Role { refines }) => {
+                    roles.insert(refines, text.clone());
+                }
+                None => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(creators
+        .into_iter()
+        .filter(|(id, role, _)| {
+            let refined = id.as_ref().and_then(|id| roles.get(id));
+            refined
+                .or(role.as_ref())
+                .is_none_or(|role| role.trim().eq_ignore_ascii_case("aut"))
+        })
+        .map(|(_, _, name)| name)
+        .collect())
+}
+
+/// The value of an attribute named `role` in any namespace, as EPUB 2 writes `opf:role`.
+fn role_attribute(element: &BytesStart) -> Result<Option<String>, quick_xml::Error> {
+    for found in element.attributes() {
+        let found = found.map_err(quick_xml::Error::from)?;
+        if found.key.local_name().as_ref() == b"role" {
+            return Ok(Some(
+                found
+                    .normalized_value(XmlVersion::Implicit1_0)?
+                    .into_owned(),
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// The package document's path in the archive: the `full-path` of the first `rootfile` that
@@ -474,5 +577,79 @@ mod tests {
             cover_image(&not_utf8),
             Err(CoverImageError::EpubNotUtf8(_))
         ));
+    }
+
+    fn authors(metadata: &str) -> Vec<String> {
+        authors_in(&package_document(metadata, "")).unwrap()
+    }
+
+    #[test]
+    fn every_creator_without_a_role_is_an_author_in_order() {
+        assert_eq!(
+            authors(
+                r#"<dc:creator id="pub-creator1">Scott F. Fitzgerald</dc:creator>
+                   <dc:creator>Zelda Fitzgerald</dc:creator>"#
+            ),
+            ["Scott F. Fitzgerald", "Zelda Fitzgerald"]
+        );
+        assert_eq!(authors(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_epub_2_role_attribute_keeps_the_authors_and_leaves_out_the_others() {
+        assert_eq!(
+            authors(
+                r#"<dc:creator opf:role="aut" opf:file-as="Austen, Jane">Jane Austen</dc:creator>
+                   <dc:creator opf:role="ill">Hugh Thomson</dc:creator>
+                   <dc:creator opf:role=" AUT ">Second Author</dc:creator>
+                   <dc:creator opf:role="trl">A Translator</dc:creator>"#
+            ),
+            ["Jane Austen", "Second Author"]
+        );
+    }
+
+    #[test]
+    fn an_epub_3_role_refining_a_creator_decides_and_wins_over_its_own_attribute() {
+        assert_eq!(
+            authors(
+                r##"<dc:creator id="a">Makoto Yukimura</dc:creator>
+                    <meta refines="#a" property="role" scheme="marc:relators">aut</meta>
+                    <dc:creator id="b">An Editor</dc:creator>
+                    <meta refines="#b" property="role" scheme="marc:relators">edt</meta>
+                    <dc:creator id="c" opf:role="ill">Named Twice</dc:creator>
+                    <meta refines="#c" property="role">aut</meta>
+                    <dc:creator id="d">No Meta</dc:creator>
+                    <meta property="role">aut</meta>"##
+            ),
+            ["Makoto Yukimura", "Named Twice", "No Meta"]
+        );
+    }
+
+    #[test]
+    fn a_creator_s_entities_are_resolved() {
+        assert_eq!(
+            authors(r#"<dc:creator>Tom &amp; Jerry &#233;crivains &#x41;</dc:creator>"#),
+            ["Tom & Jerry écrivains A"]
+        );
+    }
+
+    #[test]
+    fn the_creators_of_an_epub_on_disk_are_read_and_an_unreadable_one_has_none() {
+        let dir = TempDir::new();
+        let epub = dir.write_epub(
+            "gatsby.epub",
+            "OEBPS/content.opf",
+            &package_document(r#"<dc:creator>Scott F. Fitzgerald</dc:creator>"#, ""),
+            &[],
+        );
+        let broken = dir.write("broken.epub", b"not an archive");
+        let without_package = dir.write_cbz("bare.epub", &[("mimetype", b"application/epub+zip")]);
+
+        assert_eq!(
+            creators(&epub),
+            Some(vec!["Scott F. Fitzgerald".to_string()])
+        );
+        assert_eq!(creators(&broken), None);
+        assert_eq!(creators(&without_package), None, "no container.xml");
     }
 }

@@ -93,6 +93,18 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0012_adult_metadata.sql"),
         step: None,
     },
+    Migration {
+        version: 13,
+        name: "match_scores",
+        sql: include_str!("../../migrations/0013_match_scores.sql"),
+        step: None,
+    },
+    Migration {
+        version: 14,
+        name: "read_authors",
+        sql: include_str!("../../migrations/0014_read_authors.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -1533,6 +1545,117 @@ mod tests {
             )
             .unwrap();
         assert_eq!(library, ("Manga".to_string(), "manga".to_string(), 1, 0));
+    }
+
+    #[test]
+    fn a_database_of_the_twelfth_schema_keeps_its_matches_none_of_them_with_a_score() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the twelfth schema left it.
+        for migration in &MIGRATIONS[..12] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL); \
+             INSERT INTO schema_migrations (version, applied_at) \
+             VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), \
+             (10, 0), (11, 0), (12, 0); \
+             INSERT INTO series (name, match_key) VALUES ('Vinland Saga', 'vinland saga'); \
+             INSERT INTO series_metadata_sources \
+             (series_id, provider, external_id, matched_by, matched_at) \
+             VALUES (1, 'anilist', '30642', 'admin', 1800000000);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 13));
+        let source: (String, Option<i64>) = conn
+            .query_row(
+                "SELECT external_id, score FROM series_metadata_sources",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(source, ("30642".to_string(), None));
+    }
+
+    #[test]
+    fn the_books_still_without_an_author_whose_file_can_name_one_are_read_again_once() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the thirteenth schema left it.
+        for migration in &MIGRATIONS[..13] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL); \
+             INSERT INTO schema_migrations (version, applied_at) \
+             VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), \
+             (10, 0), (11, 0), (12, 0), (13, 0);",
+        )
+        .unwrap();
+        for (title, author, format) in [
+            ("unknown epub", "Unknown Author", "epub"),
+            ("unknown cbz", "Unknown Author", "cbz"),
+            ("unknown folder", "Unknown Author", "image_comic"),
+            ("unknown pdf", "Unknown Author", "pdf"),
+            ("named epub", "Sylvia Plath", "epub"),
+            ("merged cbz", "Kentarou Miura", "cbz"),
+        ] {
+            conn.execute(
+                "INSERT INTO books (title, author, format, language, tags, file_path, fingerprint) \
+                 VALUES (?1, ?2, ?3, 'en', '', ?1, 'size and time')",
+                [title, author, format],
+            )
+            .unwrap();
+        }
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 14));
+        let fingerprints: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT title, fingerprint FROM books ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let kept = Some("size and time".to_string());
+        assert_eq!(
+            fingerprints,
+            [
+                ("unknown epub".to_string(), None),
+                ("unknown cbz".to_string(), None),
+                ("unknown folder".to_string(), None),
+                ("unknown pdf".to_string(), kept.clone()),
+                ("named epub".to_string(), kept.clone()),
+                ("merged cbz".to_string(), kept),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_match_s_score_is_0_to_100_or_none() {
+        let conn = memory_connection();
+        let series = insert_series(&conn, "vinland saga");
+        let score = |value: Option<i64>| {
+            conn.execute(
+                "INSERT OR REPLACE INTO series_metadata_sources \
+                 (series_id, provider, external_id, matched_by, matched_at, score) \
+                 VALUES (?1, 'anilist', '30642', 'admin', 1, ?2)",
+                rusqlite::params![series, value],
+            )
+        };
+
+        for accepted in [None, Some(0), Some(87), Some(100)] {
+            score(accepted).unwrap();
+        }
+        for refused in [Some(-1), Some(101)] {
+            assert!(score(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

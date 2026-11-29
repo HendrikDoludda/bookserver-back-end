@@ -29,10 +29,14 @@ pub const INTERVAL: Duration = Duration::from_secs(1);
 pub const INTERVAL_WITH_CONTACT: Duration = Duration::from_millis(334);
 
 /// What a search answers of each work: only what a candidate shows.
-const FIELDS: &str = "key,title,author_name,first_publish_year,cover_i,subject";
+const FIELDS: &str =
+    "key,title,author_name,first_publish_year,cover_i,subject,ratings_average,ratings_count";
 
 /// A work has dozens of subjects; past ten they crowd a book's tags.
 const MOST_TAGS: usize = 10;
+
+/// Below this, a few readers' stars make the score: a study guide rated once at 4 would read 80.
+const MIN_RATINGS: i64 = 10;
 
 /// Open Library's ten best works for the title `query`.
 pub async fn search(
@@ -151,6 +155,8 @@ struct Doc {
     cover_i: Option<i64>,
     #[serde(default, deserialize_with = "items")]
     subject: Vec<String>,
+    ratings_average: Option<f64>,
+    ratings_count: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -183,8 +189,16 @@ impl Doc {
                 .map(|id| format!("{COVER_ORIGIN}/b/id/{id}-L.jpg")),
             authors,
             tags: tags(self.subject),
+            score: score(self.ratings_average, self.ratings_count),
         })
     }
+}
+
+/// A star average of 1 to 5 as a score of 0 to 100, once at least `MIN_RATINGS` readers gave one.
+fn score(average: Option<f64>, count: Option<i64>) -> Option<i64> {
+    let average = average.filter(|_| count.is_some_and(|count| count >= MIN_RATINGS))?;
+    let score = (average * 20.0).round();
+    (0.0..=100.0).contains(&score).then_some(score as i64)
 }
 
 #[cfg(test)]
@@ -290,6 +304,7 @@ mod tests {
                     ]
                     .map(str::to_string)
                     .to_vec(),
+                    score: None,
                 },
                 Candidate {
                     external_id: "OL4336529W".to_string(),
@@ -301,6 +316,7 @@ mod tests {
                     cover_url: None,
                     authors: vec!["Stephen Matterson".to_string()],
                     tags: vec![],
+                    score: None,
                 },
                 Candidate {
                     external_id: "OL2627398W".to_string(),
@@ -312,6 +328,7 @@ mod tests {
                     cover_url: None,
                     authors: vec![],
                     tags: vec![],
+                    score: None,
                 },
             ],
             "an author's key and a work without a title are left out"
@@ -365,7 +382,7 @@ mod tests {
         assert_eq!(
             uris,
             [
-                "/search.json?q=key%3A%2Fworks%2FOL468431W&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Csubject&limit=1",
+                "/search.json?q=key%3A%2Fworks%2FOL468431W&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Csubject%2Cratings_average%2Cratings_count&limit=1",
                 "/works/OL468431W.json",
             ]
         );
@@ -488,5 +505,50 @@ mod tests {
         );
         let many: Vec<String> = (1..=15).map(|number| format!("Subject {number}")).collect();
         assert_eq!(tags(many.clone()), many[..10]);
+    }
+
+    #[test]
+    fn stars_are_a_score_of_0_to_100_from_ten_ratings_on() {
+        for (average, count, expected) in [
+            (Some(3.9924529), Some(265), Some(80)),
+            (Some(4.0), Some(10), Some(80)),
+            (Some(4.0), Some(9), None),
+            (Some(4.0), Some(1), None),
+            (Some(4.0), None, None),
+            (None, Some(265), None),
+            (Some(5.0), Some(10), Some(100)),
+            (Some(1.0), Some(10), Some(20)),
+            (Some(6.0), Some(10), None),
+            (Some(-1.0), Some(10), None),
+        ] {
+            assert_eq!(
+                score(average, count),
+                expected,
+                "{average:?} from {count:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_answers_each_work_s_score() {
+        let stub = ProviderStub::routing(|_| {
+            json(
+                r#"{"docs":[
+                  {"key":"/works/OL468431W","title":"The Great Gatsby","ratings_average":3.9924529,"ratings_count":265},
+                  {"key":"/works/OL4336529W","title":"The Great Gatsby","ratings_average":4.0,"ratings_count":1}
+                ]}"#,
+            )
+        })
+        .await;
+
+        let found = search(&endpoint(&stub), "The Great Gatsby", Caller::Admin)
+            .await
+            .unwrap();
+
+        let scores: Vec<Option<i64>> = found.iter().map(|candidate| candidate.score).collect();
+        assert_eq!(scores, [Some(80), None]);
+        assert!(stub.seen()[0]
+            .uri
+            .contains("ratings_average%2Cratings_count"));
     }
 }

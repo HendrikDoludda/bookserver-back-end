@@ -20,7 +20,7 @@ use crate::{
         ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesListing,
         SeriesMerge, SeriesSummary, StartedBook,
     },
-    database_related_scripts::db_reading_progress,
+    database_related_scripts::{db_metadata, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError},
     models::{
@@ -70,8 +70,8 @@ pub async fn get_libraries(
     Ok(Json(libraries))
 }
 
-/// Return every series that belongs to the given library, by name, with its number of books and
-/// how many of them the calling user finished, each with its row id.
+/// Return every series that belongs to the given library, by name, with its number of books, how
+/// many of them the calling user finished and its matched entry's score, each with its row id.
 pub async fn get_series_in_library(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -90,12 +90,14 @@ pub async fn get_series_in_library(
                 Database::count_books_per_series_in_library_with_connection(conn, library_id)?;
             let finished_counts =
                 db_reading_progress::finished_per_series_in_library(conn, user_id, library_id)?;
+            let scores = db_metadata::scores_in_library(conn, library_id)?;
             Ok(series
                 .into_iter()
                 .map(|one| WithId {
                     id: one.id,
                     data: LibrarySeries {
                         finished_count: finished_counts.get(&one.id).copied().unwrap_or(0),
+                        score: scores.get(&one.id).copied(),
                         series: SeriesSummary::new(
                             one.data,
                             book_counts.get(&one.id).copied().unwrap_or(0),

@@ -1,7 +1,8 @@
 //! The bulk pass: looks up every series in its scope that was never matched, and merges the one
-//! candidate whose title is exactly the series' name, filling only what the series lacks.
+//! candidate whose title is exactly the series' name — of several, the one by one of its books'
+//! authors — filling only what the series lacks.
 
-use std::{future::Future, sync::Arc, time::SystemTime};
+use std::{collections::BTreeSet, future::Future, sync::Arc, time::SystemTime};
 
 use rusqlite::Connection;
 
@@ -18,9 +19,9 @@ use crate::{
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, MetadataError},
-    models::LibraryMetadata,
+    models::{BookMetadata, LibraryMetadata, UNKNOWN_AUTHOR},
     routes::covers::series_cover,
-    scanner::cover_image_retriever::Covers,
+    scanner::{cover_image_retriever::Covers, folder_scanner::match_key},
 };
 
 /// A provider that failed this many lookups in a row is taken to be down: the pass stops rather
@@ -160,9 +161,9 @@ where
 }
 
 /// Searches the series' provider for the series' name and, when exactly one candidate's title is
-/// that name, merges it in fill mode as an automatic match, which is logged — fetched whole first
-/// from a provider whose search lacks fields. Its cover is fetched only for a series that shows
-/// none.
+/// that name — or, of several, exactly one is by an author of one of the series' books — merges it
+/// in fill mode as an automatic match, which is logged; fetched whole first from a provider whose
+/// search lacks fields. Its cover is fetched only for a series that shows none.
 async fn look_up_and_merge(
     db: &Arc<Database>,
     providers: &MetadataProviders,
@@ -177,10 +178,22 @@ async fn look_up_and_merge(
         providers.search(db, &series, series.name(), Caller::BulkPass, now)
     })
     .await?;
-    let mut exact = found
+    let mut exact: Vec<Candidate> = found
         .into_iter()
-        .filter(|candidate| candidate.is_exact_match(series.name()));
-    let (Some(entry), None) = (exact.next(), exact.next()) else {
+        .filter(|candidate| candidate.is_exact_match(series.name()))
+        .collect();
+    if exact.len() > 1 {
+        let names = Arc::clone(db)
+            .read(move |conn| written_by(conn, series_id))
+            .await?;
+        exact.retain(|candidate| {
+            candidate
+                .authors
+                .iter()
+                .any(|author| names.contains(&words(author)))
+        });
+    }
+    let Ok([entry]) = <[Candidate; 1]>::try_from(exact) else {
         return Ok(SeriesOutcome::Unmatched);
     };
     let entry = if series.provider().search_is_whole() {
@@ -228,6 +241,36 @@ async fn look_up_and_merge(
         provider.as_str()
     );
     Ok(SeriesOutcome::Matched)
+}
+
+/// The names the series' books are written by, each as the set of its words: a book's whole author
+/// and each of its comma-separated parts, without `Unknown Author`.
+fn written_by(conn: &Connection, series_id: i64) -> Result<Vec<BTreeSet<String>>, AppErrors> {
+    let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+    let mut names = Vec::new();
+    for book in Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)? {
+        let author = book.data.author;
+        if author == UNKNOWN_AUTHOR {
+            continue;
+        }
+        for name in std::iter::once(author.as_str()).chain(author.split(',')) {
+            let name = words(name);
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// A name as the set of its words — lowercased and composed as a match key, split at whatever
+/// isn't a letter or a digit — so "Scott F. Fitzgerald" and "Fitzgerald, F. Scott" are one.
+fn words(name: &str) -> BTreeSet<String> {
+    match_key(name)
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Merges `entry` into the series in fill mode as an automatic match, unless the series was matched
@@ -535,6 +578,7 @@ mod tests {
                     MetadataProvider::AniList,
                     "30002",
                     MatchedBy::Admin,
+                    None,
                     1,
                 )?;
                 series(conn, "Pluto", false, &[manga]);
@@ -704,6 +748,7 @@ mod tests {
             cover_url: None,
             authors: vec![],
             tags: vec![],
+            score: None,
         };
         let cleared = clear(&conn, confirmed).unwrap();
         db_metadata::set_source(
@@ -712,6 +757,7 @@ mod tests {
             MetadataProvider::AniList,
             "36408",
             MatchedBy::Admin,
+            None,
             1,
         )
         .unwrap();
@@ -857,5 +903,135 @@ mod tests {
             asked,
             ["/search.json", "/search.json", "/works/OL468431W.json"]
         );
+    }
+
+    #[test]
+    fn a_name_is_the_same_in_any_order_case_or_punctuation_and_another_name_is_not() {
+        let fitzgerald = words("F. Scott Fitzgerald");
+        for same in [
+            "Scott F. Fitzgerald",
+            "Fitzgerald, F. Scott",
+            "  f scott FITZGERALD ",
+        ] {
+            assert_eq!(words(same), fitzgerald, "{same:?}");
+        }
+        for other in [
+            "Zelda Fitzgerald",
+            "Scott Fitzgerald",
+            "F. Scott Fitzgerald Jr.",
+        ] {
+            assert_ne!(words(other), fitzgerald, "{other:?}");
+        }
+        assert!(words(" , . ").is_empty());
+    }
+
+    /// Open Library's stand-in answering a search with `works` — each a key, a title and its
+    /// authors — a search by key with that work, and every work's page with a description.
+    async fn open_library_with(
+        works: &'static [(&'static str, &'static str, &'static str)],
+    ) -> ProviderStub {
+        let doc = |(key, title, author): &(&str, &str, &str)| json!({ "key": format!("/works/{key}"), "title": title, "author_name": [author] });
+        ProviderStub::routing(move |uri| {
+            let body = if uri.starts_with("/works/") {
+                json!({ "description": "Found by its author." })
+            } else if let Some(key) = uri
+                .split("works%2F")
+                .nth(1)
+                .and_then(|rest| rest.split('&').next())
+            {
+                json!({ "docs": works.iter().filter(|work| work.0 == key).map(doc).collect::<Vec<_>>() })
+            } else {
+                json!({ "docs": works.iter().map(doc).collect::<Vec<_>>() })
+            };
+            (StatusCode::OK, body.to_string()).into_response()
+        })
+        .await
+    }
+
+    /// A series named `name` in a books library, holding one book by each of `authors`.
+    fn books_series(
+        temp: &TempDatabase,
+        name: &'static str,
+        authors: &'static [&'static str],
+    ) -> i64 {
+        temp.db
+            .setup_new_transaction(move |conn| {
+                let books = library(conn, "books", false);
+                let series = series(conn, name, false, &[books]);
+                for (volume, author) in authors.iter().enumerate() {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, series) \
+                         VALUES (?1, ?2, 'epub', 'en', '', ?3, ?4)",
+                        params![name, author, format!("/books/{name} v{volume}.epub"), series],
+                    )
+                    .unwrap();
+                }
+                Ok(series)
+            })
+            .unwrap()
+    }
+
+    const GATSBYS: &[(&str, &str, &str)] = &[
+        ("OL468431W", "The Great Gatsby", "F. Scott Fitzgerald"),
+        ("OL4336529W", "The Great Gatsby", "Stephen Matterson"),
+        ("OL2627398W", "The great Gatsby", "Richard Daniel Lehan"),
+    ];
+
+    #[tokio::test]
+    async fn of_several_exact_titles_the_one_by_an_author_of_the_series_books_is_matched() {
+        let temp = TempDatabase::open();
+        let gatsby = books_series(&temp, "The Great Gatsby", &["Scott F. Fitzgerald"]);
+        let stub = open_library_with(GATSBYS).await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(1, 1, 0, 0, 0, 0));
+        assert_eq!(stored(&temp, gatsby).3.unwrap().1, "OL468431W");
+    }
+
+    #[tokio::test]
+    async fn a_book_naming_several_authors_is_matched_by_any_of_them() {
+        let temp = TempDatabase::open();
+        let gatsby = books_series(
+            &temp,
+            "The Great Gatsby",
+            &["Unknown Author", "Zelda Fitzgerald, Scott F. Fitzgerald"],
+        );
+        let stub = open_library_with(GATSBYS).await;
+
+        pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(stored(&temp, gatsby).3.unwrap().1, "OL468431W");
+    }
+
+    #[tokio::test]
+    async fn of_several_exact_titles_none_or_two_by_the_books_authors_leave_the_series_for_the_admin(
+    ) {
+        const PRIDES: &[(&str, &str, &str)] = &[
+            ("OL66554W", "Pride and Prejudice", "Jane Austen"),
+            ("OL15165350W", "Pride and Prejudice", "Jane Austen"),
+            ("OL8786477W", "Pride and Prejudice", "Dario Marianelli"),
+        ];
+        let temp = TempDatabase::open();
+        let pride = books_series(&temp, "Pride and Prejudice", &["Jane Austen"]);
+        let gatsby = books_series(&temp, "The Great Gatsby", &["Unknown Author"]);
+        let prides = open_library_with(PRIDES).await;
+        let gatsbys = open_library_with(GATSBYS).await;
+
+        let pride_pass = pass(&temp, providers_at(&prides), BulkPassScope::Library(1)).await;
+        let gatsby_pass = pass(&temp, providers_at(&gatsbys), BulkPassScope::Library(2)).await;
+
+        assert_eq!(
+            pride_pass.progress,
+            counted(1, 0, 1, 0, 0, 0),
+            "two by Jane Austen"
+        );
+        assert_eq!(
+            gatsby_pass.progress,
+            counted(1, 0, 1, 0, 0, 0),
+            "no author known"
+        );
+        assert_eq!(stored(&temp, pride).3, None);
+        assert_eq!(stored(&temp, gatsby).3, None);
     }
 }

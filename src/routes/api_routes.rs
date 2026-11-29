@@ -429,6 +429,7 @@ mod tests {
                 "end_release_year": null,
                 "book_count": 0,
                 "finished_count": 0,
+                "score": null,
             }])
         );
     }
@@ -4353,6 +4354,7 @@ mod tests {
                         "cover_url": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/bx30002.jpg",
                         "authors": ["Kentarou Miura"],
                         "tags": ["Action"],
+                        "score": null,
                         "exact_match": true,
                     },
                     {
@@ -4365,6 +4367,7 @@ mod tests {
                         "cover_url": null,
                         "authors": [],
                         "tags": [],
+                        "score": null,
                         "exact_match": false,
                     },
                 ],
@@ -5077,6 +5080,7 @@ mod tests {
                 "cover_url": "https://covers.openlibrary.org/b/id/10590366-L.jpg",
                 "authors": ["F. Scott Fitzgerald"],
                 "tags": ["Fiction"],
+                "score": null,
                 "exact_match": true,
             })
         );
@@ -5133,6 +5137,69 @@ mod tests {
             stub.seen().len(),
             3,
             "a search, then a search by key and the work's page"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_library_s_series_list_sends_each_match_s_score() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let vinland = series_in_library(&temp, "Vinland Saga", "manga", false);
+        let manga = library_holding(&temp, vinland);
+        let unscored = series_in_library(&temp, "Monster", "manga", false);
+        let unmatched = series_in_library(&temp, "Pluto", "manga", false);
+        temp.db
+            .setup_new_transaction(move |conn| {
+                for series in [unscored, unmatched] {
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [manga, series],
+                    )
+                    .unwrap();
+                }
+                conn.execute(
+                    "INSERT INTO series_metadata_sources \
+                     (series_id, provider, external_id, matched_by, matched_at, score) \
+                     VALUES (?1, 'anilist', '30642', 'admin', 1, 87), \
+                     (?2, 'anilist', '30001', 'auto', 1, NULL)",
+                    [vinland, unscored],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "GET",
+                &format!("/api/v1/libraries/{manga}/series"),
+                &member,
+                None,
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        let scores: Vec<(String, serde_json::Value)> = json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|series| {
+                (
+                    series["name"].as_str().unwrap().to_string(),
+                    series["score"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            scores,
+            [
+                ("Monster".to_string(), serde_json::Value::Null),
+                ("Pluto".to_string(), serde_json::Value::Null),
+                ("Vinland Saga".to_string(), serde_json::json!(87)),
+            ]
         );
     }
 }

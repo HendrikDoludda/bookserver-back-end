@@ -3,6 +3,8 @@
 //! series is matched to. Both are queried through these dedicated functions instead of the
 //! generic `Extract` / `Update` traits.
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
@@ -66,28 +68,31 @@ pub fn keep(
     ))
 }
 
-/// Records that the series is `provider`'s entry `external_id`, matched at `now`, in place of any
-/// match before.
+/// Records that the series is `provider`'s entry `external_id`, scored `score` by its users,
+/// matched at `now`, in place of any match before.
 pub fn set_source(
     conn: &Connection,
     series_id: i64,
     provider: MetadataProvider,
     external_id: &str,
     matched_by: MatchedBy,
+    score: Option<i64>,
     now: i64,
 ) -> Result<(), DatabaseError> {
     conn.execute(
         "INSERT INTO series_metadata_sources \
-         (series_id, provider, external_id, matched_by, matched_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+         (series_id, provider, external_id, matched_by, matched_at, score) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT (series_id) DO UPDATE SET provider = excluded.provider, \
          external_id = excluded.external_id, matched_by = excluded.matched_by, \
-         matched_at = excluded.matched_at",
+         matched_at = excluded.matched_at, score = excluded.score",
         params![
             series_id,
             provider.as_str(),
             external_id,
             matched_by.as_str(),
-            now
+            now,
+            score
         ],
     )
     .map(|_| ())
@@ -136,6 +141,32 @@ pub fn unmatched_series(
         .map_err(failed())?;
     let rows = statement
         .query_map([library_id], |row| row.get(0))
+        .map_err(failed())?;
+    rows.collect::<Result<_, _>>().map_err(failed())
+}
+
+/// The score of each series of `library_id` whose match has one, by series id.
+pub fn scores_in_library(
+    conn: &Connection,
+    library_id: i64,
+) -> Result<HashMap<i64, i64>, DatabaseError> {
+    let failed = || {
+        logged(
+            "reading",
+            "series_metadata_sources",
+            DatabaseError::QueryFailure,
+        )
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT series_metadata_sources.series_id, series_metadata_sources.score \
+             FROM series_metadata_sources JOIN library_elements \
+             ON library_elements.series_id = series_metadata_sources.series_id \
+             WHERE library_elements.library_id = ?1 AND series_metadata_sources.score IS NOT NULL",
+        )
+        .map_err(failed())?;
+    let rows = statement
+        .query_map([library_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(failed())?;
     rows.collect::<Result<_, _>>().map_err(failed())
 }
@@ -281,7 +312,16 @@ mod tests {
         let matched = series(&conn, "Monster", &[manga, favourites]);
         let only_favourite = series(&conn, "Akira", &[favourites]);
         series(&conn, "In no library", &[]);
-        set_source(&conn, matched, ANILIST, "30001", MatchedBy::Admin, NOW).unwrap();
+        set_source(
+            &conn,
+            matched,
+            ANILIST,
+            "30001",
+            MatchedBy::Admin,
+            None,
+            NOW,
+        )
+        .unwrap();
 
         assert_eq!(
             unmatched_series(&conn, None).unwrap(),

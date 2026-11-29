@@ -227,13 +227,15 @@ pub struct StartedBook {
     pub progress: ReadingProgress,
 }
 
-/// One series as `GET /libraries/{id}/series` lists it: its summary, and how many of its books the
-/// calling user finished.
+/// One series as `GET /libraries/{id}/series` lists it: its summary, how many of its books the
+/// calling user finished, and its matched entry's score.
 #[derive(Debug, Serialize)]
 pub struct LibrarySeries {
     #[serde(flatten)]
     pub series: SeriesSummary,
     pub finished_count: i64,
+    /// 0 to 100, from its metadata provider's users; none without a match or a score.
+    pub score: Option<i64>,
 }
 
 /// `PUT /api/v1/series/{id}/reading_mode`'s body. The mode is text, checked in code: as an enum,

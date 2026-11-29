@@ -18,6 +18,8 @@
   "more": "More",
   "@more": "Shows the whole of a series' description, cut to its first lines.",
   "reload": "Reload",
+  "score": "Score {score}/100",
+  "@score": "A series' score from its online source's users, beside its years; {score} runs from 0 to 100.",
   "series_count": {
     "one": "{count} series",
     "other": "{count} series",
