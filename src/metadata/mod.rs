@@ -2,9 +2,11 @@
 //! passes, and the lookups themselves.
 
 mod anilist;
+pub mod bulk_pass;
 mod cover;
 mod http;
 pub mod merge;
+pub mod metadata_jobs;
 mod plain_text;
 mod rate_limit;
 

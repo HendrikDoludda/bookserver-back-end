@@ -3,6 +3,7 @@ use bookserver_backend::app_state::AppState;
 use bookserver_backend::config;
 use bookserver_backend::database_related_scripts::db_users;
 use bookserver_backend::db::Database;
+use bookserver_backend::metadata::metadata_jobs::MetadataJobs;
 use bookserver_backend::metadata::MetadataProviders;
 use bookserver_backend::models::Directory;
 use bookserver_backend::models::SmtpTls;
@@ -83,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
         scans,
         watch,
         metadata,
+        metadata_jobs: MetadataJobs::new(),
     };
 
     start_server(state, listen_address)

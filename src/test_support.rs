@@ -5,7 +5,7 @@ use std::{
     future::Future,
     io::{Cursor, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
@@ -18,7 +18,7 @@ use axum::{
 use image::{DynamicImage, ImageFormat};
 use rusqlite::{params, Connection};
 use serde_json::Value;
-use tracing::{instrument::WithSubscriber, Subscriber};
+use tracing::{instrument::WithSubscriber, subscriber::NoSubscriber, Dispatch, Subscriber};
 use uuid::Uuid;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
@@ -28,7 +28,7 @@ use crate::{
         db::{configure, Database},
         migrations, translation_seed,
     },
-    metadata::MetadataProviders,
+    metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
     models::{EmailConfig, SmtpTls},
     routes::{
         email_helper::{EmailInformation, Mailer},
@@ -142,8 +142,15 @@ pub async fn capture_logs_of<T>(future: impl Future<Output = T>) -> (T, String) 
     (output, logged(&buffer))
 }
 
+// While a single subscriber is registered, tracing caches a log line's interest from the default
+// of whichever thread reaches it first — on another test's thread, none — so a capture would miss
+// that line; a second one, idle for the whole run, keeps it from doing so.
+static IDLE_SUBSCRIBER: LazyLock<Dispatch> =
+    LazyLock::new(|| Dispatch::new(NoSubscriber::default()));
+
 /// A subscriber writing plain log lines into the buffer it comes with.
 fn log_capture() -> (impl Subscriber + Send + Sync, Arc<Mutex<Vec<u8>>>) {
+    LazyLock::force(&IDLE_SUBSCRIBER);
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let writer = {
         let buffer = Arc::clone(&buffer);
@@ -242,35 +249,29 @@ impl TempDatabase {
                 &format!("http://127.0.0.1:{}", unused_port()),
                 Duration::from_secs(5),
             ),
+            metadata_jobs: MetadataJobs::new(),
         }
     }
 }
 
-/// A metadata provider's stand-in on a local port: it answers every request alike, and keeps each
-/// one's JSON body in order.
+/// A metadata provider's stand-in on a local port: it answers each request as its reply makes of
+/// the request's JSON body, and keeps each body in order.
 pub struct ProviderStub {
     pub url: String,
     requests: Arc<Mutex<Vec<Value>>>,
 }
 
-#[derive(Clone)]
-enum StubReply {
-    Answer {
-        status: StatusCode,
-        headers: Vec<(HeaderName, HeaderValue)>,
-        body: Vec<u8>,
-    },
-    Never,
-}
+/// The answer to a request's JSON body; `None` never answers.
+type StubReply = Arc<dyn Fn(&Value) -> Option<Response> + Send + Sync>;
 
 impl ProviderStub {
-    /// Answers `status`, with `headers` (names in lowercase) and `body`.
+    /// Answers every request `status`, with `headers` (names in lowercase) and `body`.
     pub async fn answering(
         status: StatusCode,
         headers: &[(&'static str, &str)],
         body: impl AsRef<[u8]>,
     ) -> Self {
-        let headers = headers
+        let headers: Vec<(HeaderName, HeaderValue)> = headers
             .iter()
             .map(|(name, value)| {
                 (
@@ -279,17 +280,24 @@ impl ProviderStub {
                 )
             })
             .collect();
-        Self::start(StubReply::Answer {
-            status,
-            headers,
-            body: body.as_ref().to_vec(),
-        })
+        let body = body.as_ref().to_vec();
+        Self::start(Arc::new(move |_| {
+            let mut response = (status, body.clone()).into_response();
+            response.headers_mut().extend(headers.clone());
+            Some(response)
+        }))
         .await
+    }
+
+    /// Answers each request with what `reply` makes of its JSON body (`null` for one that isn't
+    /// JSON).
+    pub async fn replying(reply: impl Fn(&Value) -> Response + Send + Sync + 'static) -> Self {
+        Self::start(Arc::new(move |request| Some(reply(request)))).await
     }
 
     /// Never answers: a request waits until the client gives up.
     pub async fn silent() -> Self {
-        Self::start(StubReply::Never).await
+        Self::start(Arc::new(|_| None)).await
     }
 
     /// The JSON body of each request so far, in order; `null` for one that wasn't JSON.
@@ -301,22 +309,15 @@ impl ProviderStub {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&requests);
         let app = Router::new().fallback(move |body: Bytes| {
-            let reply = reply.clone();
+            let reply = Arc::clone(&reply);
             let kept = Arc::clone(&kept);
             async move {
                 let request = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let answer = reply(&request);
                 kept.lock().unwrap().push(request);
-                match reply {
-                    StubReply::Answer {
-                        status,
-                        headers,
-                        body,
-                    } => {
-                        let mut response = (status, body).into_response();
-                        response.headers_mut().extend(headers);
-                        response
-                    }
-                    StubReply::Never => std::future::pending::<Response>().await,
+                match answer {
+                    Some(response) => response,
+                    None => std::future::pending::<Response>().await,
                 }
             }
         });

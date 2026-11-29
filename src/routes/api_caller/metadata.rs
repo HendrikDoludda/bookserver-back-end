@@ -1,14 +1,16 @@
-//! The metadata handlers: looking a series up online.
+//! The metadata handlers: looking a series up online, and the bulk pass that looks up many.
 
 use std::{sync::Arc, time::SystemTime};
 
 use axum::{extract::State, http::StatusCode, Json};
 
 use crate::{
-    data_models::metadata_model::{CandidatesQuery, MetadataCandidates, MetadataSourceChoice},
+    data_models::metadata_model::{
+        BulkPassScope, BulkPassStatus, CandidatesQuery, MetadataCandidates, MetadataSourceChoice,
+    },
     db::Database,
     error_types::AppErrors,
-    metadata::MetadataProviders,
+    metadata::{bulk_pass, metadata_jobs::MetadataJobs, MetadataProviders},
     routes::metadata_lookup,
     scanner::cover_image_retriever::Covers,
 };
@@ -55,4 +57,46 @@ pub async fn choose_metadata_source(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/metadata/scan`: the bulk pass, in the background, over the series of every
+/// library that were never matched — each gets the one candidate whose title is exactly its name,
+/// filling only what it lacks. 202 and the status that shows the pass running; 409
+/// `metadata_scan_in_progress` while one runs.
+pub async fn scan_all_metadata(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(providers): State<MetadataProviders>,
+    State(covers): State<Covers>,
+    State(jobs): State<MetadataJobs>,
+) -> Result<(StatusCode, Json<BulkPassStatus>), AppErrors> {
+    let status = bulk_pass::start(&jobs, db, providers, covers, BulkPassScope::All)?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// `POST /api/v1/libraries/{id}/metadata/scan`: as `POST /api/v1/metadata/scan`, over one library's
+/// series. 404 for a library that doesn't exist; 409 `sensitive_item` for a sensitive one, and
+/// `no_metadata_provider` for one of a type no provider covers.
+pub async fn scan_library_metadata(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(providers): State<MetadataProviders>,
+    State(covers): State<Covers>,
+    State(jobs): State<MetadataJobs>,
+    PathParams(library_id): PathParams<i64>,
+) -> Result<(StatusCode, Json<BulkPassStatus>), AppErrors> {
+    let scope = Arc::clone(&db)
+        .read(move |conn| bulk_pass::library_scope(conn, library_id))
+        .await?;
+    let status = bulk_pass::start(&jobs, db, providers, covers, scope)?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// `GET /api/v1/metadata/scan/status`: the bulk pass that runs and how far it got, and how the last
+/// one ended.
+pub async fn metadata_scan_status(
+    _admin: AdminSession,
+    State(jobs): State<MetadataJobs>,
+) -> Json<BulkPassStatus> {
+    Json(jobs.status())
 }

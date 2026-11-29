@@ -1,0 +1,786 @@
+//! The bulk pass: looks up every series in its scope that was never matched, and merges the one
+//! candidate whose title is exactly the series' name, filling only what the series lacks.
+
+use std::{sync::Arc, time::SystemTime};
+
+use rusqlite::Connection;
+
+use super::{
+    clear,
+    merge::{merge, MatchedBy},
+    metadata_jobs::{MetadataJobs, ProgressReporter},
+    provider_for, Caller, Candidate, ClearedSeries, MetadataProviders,
+};
+use crate::{
+    data_models::metadata_model::{
+        BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus,
+    },
+    database_related_scripts::db_metadata,
+    db::{convert_system_time_to_unix_time, Database},
+    error_types::{AppErrors, DatabaseError, MetadataError},
+    models::LibraryMetadata,
+    routes::covers::series_cover,
+    scanner::cover_image_retriever::Covers,
+};
+
+/// A provider that failed this many lookups in a row is taken to be down: the pass stops rather
+/// than wait out a timeout for every series left.
+const FAILURES_IN_A_ROW: usize = 5;
+
+/// The scope of a pass over the library `library_id`. Refused for a sensitive library, and for
+/// one of a type no provider covers.
+pub fn library_scope(conn: &Connection, library_id: i64) -> Result<BulkPassScope, AppErrors> {
+    let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+    if library.is_sensitive {
+        return Err(MetadataError::SensitiveItem.into());
+    }
+    if provider_for(library.library_type).is_none() {
+        return Err(MetadataError::NoProvider.into());
+    }
+    Ok(BulkPassScope::Library(library_id))
+}
+
+/// Starts a pass over `scope` in the background through `jobs`, unless one runs, and answers the
+/// status that shows it running.
+pub fn start(
+    jobs: &MetadataJobs,
+    db: Arc<Database>,
+    providers: MetadataProviders,
+    covers: Covers,
+    scope: BulkPassScope,
+) -> Result<BulkPassStatus, MetadataError> {
+    jobs.request(scope, move |reporter| {
+        run(db, providers, covers, scope, reporter)
+    })
+}
+
+/// Deletes the cached answers no longer fresh, then looks up each series in `scope` that was never
+/// matched, one after another at the provider's pace, and reports after each.
+async fn run(
+    db: Arc<Database>,
+    providers: MetadataProviders,
+    covers: Covers,
+    scope: BulkPassScope,
+    reporter: ProgressReporter,
+) -> BulkPassOutcome {
+    let started = convert_system_time_to_unix_time(SystemTime::now());
+    let library_id = match scope {
+        BulkPassScope::All => None,
+        BulkPassScope::Library(library_id) => Some(library_id),
+    };
+    let listed = Arc::clone(&db)
+        .transact(move |conn| {
+            db_metadata::delete_expired(conn, started)?;
+            Ok(db_metadata::unmatched_series(conn, library_id)?)
+        })
+        .await;
+    // Logged where it became a `DatabaseError`.
+    let Ok(series_ids) = listed else {
+        return BulkPassOutcome::Failed;
+    };
+
+    let mut progress = BulkPassProgress {
+        series: series_ids.len(),
+        ..BulkPassProgress::default()
+    };
+    reporter.report(progress);
+    let mut failures_in_a_row = 0;
+    for series_id in series_ids {
+        let outcome = look_up(&db, &providers, &covers, series_id, SystemTime::now()).await;
+        match outcome {
+            SeriesOutcome::Matched => progress.matched += 1,
+            SeriesOutcome::Unmatched => progress.unmatched += 1,
+            SeriesOutcome::Sensitive => progress.sensitive += 1,
+            SeriesOutcome::NoProvider => progress.no_provider += 1,
+            SeriesOutcome::Skipped => {}
+            SeriesOutcome::ProviderFailed | SeriesOutcome::Failed => progress.failed += 1,
+        }
+        failures_in_a_row = match outcome {
+            SeriesOutcome::Matched | SeriesOutcome::Unmatched => 0,
+            SeriesOutcome::ProviderFailed => failures_in_a_row + 1,
+            _ => failures_in_a_row,
+        };
+        reporter.report(progress);
+        if failures_in_a_row == FAILURES_IN_A_ROW {
+            tracing::warn!(
+                "The bulk pass stopped: the provider failed {FAILURES_IN_A_ROW} lookups in a row"
+            );
+            return BulkPassOutcome::ProviderUnavailable;
+        }
+    }
+    BulkPassOutcome::Completed
+}
+
+/// What looking up one series came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeriesOutcome {
+    Matched,
+    Unmatched,
+    Sensitive,
+    NoProvider,
+    /// Deleted, or matched by an admin, while it was looked up.
+    Skipped,
+    /// The provider failed — for a 429, a second time.
+    ProviderFailed,
+    /// Something else failed: the database, mostly.
+    Failed,
+}
+
+/// Looks the series up and merges its single exact match, as `look_up_and_merge` does, and says
+/// what that came to.
+async fn look_up(
+    db: &Arc<Database>,
+    providers: &MetadataProviders,
+    covers: &Covers,
+    series_id: i64,
+    now: SystemTime,
+) -> SeriesOutcome {
+    match look_up_and_merge(db, providers, covers, series_id, now).await {
+        Ok(outcome) => outcome,
+        Err(AppErrors::Metadata(MetadataError::SensitiveItem)) => SeriesOutcome::Sensitive,
+        Err(AppErrors::Metadata(MetadataError::NoProvider)) => SeriesOutcome::NoProvider,
+        Err(AppErrors::Database(DatabaseError::EntryNotFound)) => SeriesOutcome::Skipped,
+        Err(AppErrors::Metadata(
+            MetadataError::RateLimited { .. } | MetadataError::ProviderUnavailable,
+        )) => SeriesOutcome::ProviderFailed,
+        Err(_) => SeriesOutcome::Failed,
+    }
+}
+
+/// Searches the series' provider for the series' name and, when exactly one candidate's title is
+/// that name, merges it in fill mode as an automatic match, which is logged. Its cover is fetched
+/// only for a series that shows none.
+async fn look_up_and_merge(
+    db: &Arc<Database>,
+    providers: &MetadataProviders,
+    covers: &Covers,
+    series_id: i64,
+    now: SystemTime,
+) -> Result<SeriesOutcome, AppErrors> {
+    let series = Arc::clone(db)
+        .read(move |conn| clear(conn, series_id))
+        .await?;
+    let search = || providers.search(db, &series, series.name(), Caller::BulkPass, now);
+    let found = match search().await {
+        // The 429 moved the provider's next turn to the time it named, which this search waits for.
+        Err(AppErrors::Metadata(MetadataError::RateLimited { .. })) => search().await,
+        found => found,
+    }?;
+    let mut exact = found
+        .into_iter()
+        .filter(|candidate| candidate.is_exact_match(series.name()));
+    let (Some(entry), None) = (exact.next(), exact.next()) else {
+        return Ok(SeriesOutcome::Unmatched);
+    };
+
+    let fetched = match &entry.cover_url {
+        Some(cover_url) => {
+            let shows_none = Arc::clone(db)
+                .read(move |conn| Ok(series_cover(conn, series_id)?.is_none()))
+                .await?;
+            if shows_none {
+                providers.fetch_cover(&series, cover_url).await
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    let naming = covers.hold_naming().await;
+    let cover = match fetched {
+        Some(fetched) => fetched.write(covers, &naming).await,
+        None => None,
+    };
+    let (name, provider, external_id) = (
+        series.name().to_string(),
+        series.provider(),
+        entry.external_id.clone(),
+    );
+    let now = convert_system_time_to_unix_time(now);
+    let merged = Arc::clone(db)
+        .transact(move |conn| merge_unless_matched(conn, &series, &entry, cover.as_deref(), now))
+        .await;
+    // Released only after the commit: until then, a scan would take the new cover for an orphan.
+    drop(naming);
+    if !merged? {
+        return Ok(SeriesOutcome::Skipped);
+    }
+    tracing::info!(
+        "Series {series_id} ({name:?}) was matched automatically to {} entry {external_id}",
+        provider.as_str()
+    );
+    Ok(SeriesOutcome::Matched)
+}
+
+/// Merges `entry` into the series in fill mode as an automatic match, unless the series was matched
+/// since the pass listed it: an admin's confirm meanwhile wins. Answers whether it merged. Meant
+/// for one transaction.
+fn merge_unless_matched(
+    conn: &Connection,
+    series: &ClearedSeries,
+    entry: &Candidate,
+    cover: Option<&str>,
+    now: i64,
+) -> Result<bool, AppErrors> {
+    if db_metadata::is_matched(conn, series.series_id())? {
+        return Ok(false);
+    }
+    merge(conn, series, entry, cover, MatchedBy::Auto, now)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    use axum::{
+        http::StatusCode,
+        response::{IntoResponse, Response},
+    };
+    use rusqlite::params;
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::{
+        data_models::metadata_model::FinishedBulkPass,
+        metadata::MetadataProvider,
+        models::UNKNOWN_AUTHOR,
+        test_support::{
+            capture_logs_of, encoded_image, memory_connection, ProviderStub, TempDatabase,
+        },
+    };
+
+    fn library(conn: &Connection, library_type: &str, sensitive: bool) -> i64 {
+        conn.execute(
+            "INSERT INTO library (library_name, library_type, is_sensitive) VALUES (?1, ?1, ?2)",
+            params![library_type, sensitive],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn series(conn: &Connection, name: &str, sensitive: bool, libraries: &[i64]) -> i64 {
+        conn.execute(
+            "INSERT INTO series (name, match_key, is_sensitive) VALUES (?1, lower(?1), ?2)",
+            params![name, sensitive],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        for library_id in libraries {
+            conn.execute(
+                "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                [library_id, &id],
+            )
+            .unwrap();
+        }
+        id
+    }
+
+    fn book(conn: &Connection, series: i64, author: &str, cover: Option<&str>) -> i64 {
+        conn.execute(
+            "INSERT INTO books (title, author, format, language, tags, file_path, series, cover_image) \
+             VALUES ('Vol 1', ?1, 'cbz', 'ja', '', ?2, ?3, ?4)",
+            params![author, format!("/manga/{series}/Vol 1.cbz"), series, cover],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// AniList's answer to a search that finds these entries, each described and dated 1989.
+    fn found(entries: &[(i64, &str)], cover_url: Option<&str>) -> String {
+        let media: Vec<Value> = entries
+            .iter()
+            .map(|(id, title)| {
+                json!({
+                    "id": id,
+                    "title": { "romaji": title },
+                    "description": format!("The story of {title}."),
+                    "startDate": { "year": 1989 },
+                    "coverImage": { "extraLarge": cover_url },
+                })
+            })
+            .collect();
+        json!({ "data": { "Page": { "media": media } } }).to_string()
+    }
+
+    fn searched_for(request: &Value) -> String {
+        request["variables"]["search"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// AniList's stand-in: each search is answered from `answers` by what it searches for, and
+    /// finds nothing else.
+    async fn anilist(answers: Vec<(&'static str, String)>) -> ProviderStub {
+        ProviderStub::replying(move |request| {
+            let search = searched_for(request);
+            let body = answers
+                .iter()
+                .find(|(query, _)| *query == search)
+                .map_or_else(|| found(&[], None), |(_, body)| body.clone());
+            (StatusCode::OK, body).into_response()
+        })
+        .await
+    }
+
+    fn providers_at(stub: &ProviderStub) -> MetadataProviders {
+        MetadataProviders::at(&stub.url, Duration::from_secs(5))
+    }
+
+    /// Runs a pass over `scope` to its end, and answers how it ended.
+    async fn pass(
+        temp: &TempDatabase,
+        providers: MetadataProviders,
+        scope: BulkPassScope,
+    ) -> FinishedBulkPass {
+        let jobs = MetadataJobs::new();
+        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        start(&jobs, Arc::clone(&temp.db), providers, covers, scope).unwrap();
+        jobs.idle().await;
+        jobs.status().last.unwrap()
+    }
+
+    fn searches(stub: &ProviderStub) -> Vec<String> {
+        stub.requests().iter().map(searched_for).collect()
+    }
+
+    /// A series' match: provider, external id, matched by.
+    type Match = (String, String, String);
+
+    /// The series' description, start year, own cover and match.
+    fn stored(
+        temp: &TempDatabase,
+        series: i64,
+    ) -> (Option<String>, Option<i64>, Option<String>, Option<Match>) {
+        temp.db
+            .read_now(move |conn| {
+                let (description, start, cover) = conn
+                    .query_row(
+                        "SELECT description, start_release_year, cover_image FROM series \
+                         WHERE id = ?1",
+                        [series],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .unwrap();
+                let source = conn
+                    .query_row(
+                        "SELECT provider, external_id, matched_by FROM series_metadata_sources \
+                         WHERE series_id = ?1",
+                        [series],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .ok();
+                Ok((description, start, cover, source))
+            })
+            .unwrap()
+    }
+
+    fn auto(external_id: &str) -> Option<Match> {
+        Some((
+            "anilist".to_string(),
+            external_id.to_string(),
+            "auto".to_string(),
+        ))
+    }
+
+    fn counted(
+        series: usize,
+        matched: usize,
+        unmatched: usize,
+        sensitive: usize,
+        no_provider: usize,
+        failed: usize,
+    ) -> BulkPassProgress {
+        BulkPassProgress {
+            series,
+            matched,
+            unmatched,
+            sensitive,
+            no_provider,
+            failed,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_single_exact_match_is_merged_and_only_into_what_the_series_lacks() {
+        let temp = TempDatabase::open();
+        let (berserk, monster, pluto, volume) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let berserk = series(conn, "Berserk", false, &[manga]);
+                conn.execute(
+                    "UPDATE series SET description = 'Mine' WHERE id = ?1",
+                    [berserk],
+                )
+                .unwrap();
+                let volume = book(conn, berserk, UNKNOWN_AUTHOR, None);
+                let monster = series(conn, "Monster", false, &[manga]);
+                let pluto = series(conn, "Pluto", false, &[manga]);
+                Ok((berserk, monster, pluto, volume))
+            })
+            .unwrap();
+        let stub = anilist(vec![
+            (
+                "Berserk",
+                found(
+                    &[(30002, "Berserk"), (36408, "Berserk: The Prototype")],
+                    None,
+                ),
+            ),
+            ("Monster", found(&[(1, "Monster"), (2, "MONSTER")], None)),
+            ("Pluto", found(&[(3, "Pluto Kids")], None)),
+        ])
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::Completed);
+        assert_eq!(last.progress, counted(3, 1, 2, 0, 0, 0));
+        assert_eq!(
+            stored(&temp, berserk),
+            (Some("Mine".to_string()), Some(1989), None, auto("30002")),
+            "the description it had stays, the missing year is filled"
+        );
+        let author: String = temp
+            .db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row("SELECT author FROM books WHERE id = ?1", [volume], |row| {
+                        row.get(0)
+                    })
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(author, UNKNOWN_AUTHOR, "the entry names no author");
+        for (series, why) in [(monster, "two exact matches"), (pluto, "none")] {
+            assert_eq!(stored(&temp, series), (None, None, None, None), "{why}");
+        }
+        assert_eq!(
+            searches(&stub),
+            ["Berserk", "Monster", "Pluto"],
+            "one search each: the match is merged from the search's answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_automatic_match_is_logged() {
+        let temp = TempDatabase::open();
+        let berserk = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                Ok(series(conn, "Berserk", false, &[manga]))
+            })
+            .unwrap();
+        let stub = anilist(vec![("Berserk", found(&[(30002, "Berserk")], None))]).await;
+        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+
+        let (outcome, logs) = capture_logs_of(look_up(
+            &temp.db,
+            &providers_at(&stub),
+            &covers,
+            berserk,
+            SystemTime::now(),
+        ))
+        .await;
+
+        assert_eq!(outcome, SeriesOutcome::Matched);
+        assert!(
+            logs.contains(&format!(
+                "Series {berserk} (\"Berserk\") was matched automatically to anilist entry 30002"
+            )),
+            "{logs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_series_or_one_without_a_provider_is_counted_and_never_asked_and_a_matched_one_is_left_out(
+    ) {
+        let temp = TempDatabase::open();
+        temp.db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let private = library(conn, "manga", true);
+                let books = library(conn, "books", false);
+                series(conn, "Marked", true, &[manga]);
+                series(conn, "In a sensitive library", false, &[manga, private]);
+                series(conn, "A novel", false, &[books]);
+                let matched = series(conn, "Matched", false, &[manga]);
+                db_metadata::set_source(
+                    conn,
+                    matched,
+                    MetadataProvider::AniList,
+                    "30002",
+                    MatchedBy::Admin,
+                    1,
+                )?;
+                series(conn, "Pluto", false, &[manga]);
+                Ok(())
+            })
+            .unwrap();
+        let stub = anilist(vec![]).await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(4, 0, 1, 2, 1, 0));
+        assert_eq!(searches(&stub), ["Pluto"]);
+    }
+
+    #[tokio::test]
+    async fn a_library_pass_looks_up_only_that_librarys_series() {
+        let temp = TempDatabase::open();
+        let (manga, berserk, other) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let more = library(conn, "manga", false);
+                let berserk = series(conn, "Berserk", false, &[manga]);
+                let other = series(conn, "Monster", false, &[more]);
+                Ok((manga, berserk, other))
+            })
+            .unwrap();
+        let stub = anilist(vec![
+            ("Berserk", found(&[(30002, "Berserk")], None)),
+            ("Monster", found(&[(1, "Monster")], None)),
+        ])
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::Library(manga)).await;
+
+        assert_eq!(last.scope, BulkPassScope::Library(manga));
+        assert_eq!(last.progress, counted(1, 1, 0, 0, 0, 0));
+        assert_eq!(searches(&stub), ["Berserk"]);
+        assert_eq!(stored(&temp, berserk).3, auto("30002"));
+        assert_eq!(stored(&temp, other).3, None);
+    }
+
+    #[test]
+    fn a_library_pass_is_refused_for_a_sensitive_library_or_one_no_provider_covers() {
+        let conn = memory_connection();
+        let manga = library(&conn, "manga", false);
+        let private = library(&conn, "manga", true);
+        let books = library(&conn, "books", false);
+
+        assert_eq!(
+            library_scope(&conn, manga).unwrap(),
+            BulkPassScope::Library(manga)
+        );
+        assert!(matches!(
+            library_scope(&conn, private),
+            Err(AppErrors::Metadata(MetadataError::SensitiveItem))
+        ));
+        assert!(matches!(
+            library_scope(&conn, books),
+            Err(AppErrors::Metadata(MetadataError::NoProvider))
+        ));
+        assert!(matches!(
+            library_scope(&conn, 999),
+            Err(AppErrors::Database(DatabaseError::EntryNotFound))
+        ));
+    }
+
+    /// Series `S1` to `S<count>` in a manga library.
+    fn numbered_series(temp: &TempDatabase, count: usize) {
+        temp.db
+            .setup_new_transaction(move |conn| {
+                let manga = library(conn, "manga", false);
+                for number in 1..=count {
+                    series(conn, &format!("S{number}"), false, &[manga]);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn failing() -> Response {
+        (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response()
+    }
+
+    #[tokio::test]
+    async fn five_failed_lookups_in_a_row_stop_the_pass() {
+        let temp = TempDatabase::open();
+        numbered_series(&temp, 7);
+        let stub = ProviderStub::replying(|_| failing()).await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::ProviderUnavailable);
+        assert_eq!(last.progress, counted(7, 0, 0, 0, 0, 5));
+        assert_eq!(searches(&stub), ["S1", "S2", "S3", "S4", "S5"]);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_the_provider_answers_ends_a_run_of_failures() {
+        let temp = TempDatabase::open();
+        numbered_series(&temp, 9);
+        let stub = ProviderStub::replying(|request| match searched_for(request).as_str() {
+            "S5" => (StatusCode::OK, found(&[], None)).into_response(),
+            _ => failing(),
+        })
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::Completed);
+        assert_eq!(last.progress, counted(9, 0, 1, 0, 0, 8));
+    }
+
+    /// AniList's stand-in that answers its first `limited` requests 429 with no wait, and every
+    /// one after that with Berserk.
+    async fn limiting(limited: usize) -> ProviderStub {
+        let answered = AtomicUsize::new(0);
+        ProviderStub::replying(move |_| {
+            if answered.fetch_add(1, Ordering::SeqCst) < limited {
+                (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]).into_response()
+            } else {
+                (StatusCode::OK, found(&[(30002, "Berserk")], None)).into_response()
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_429_is_waited_out_and_asked_once_more_and_a_second_one_is_a_failure() {
+        for (limited, expected) in [
+            (1, counted(1, 1, 0, 0, 0, 0)),
+            (2, counted(1, 0, 0, 0, 0, 1)),
+        ] {
+            let temp = TempDatabase::open();
+            let berserk = temp
+                .db
+                .setup_new_transaction(|conn| {
+                    let manga = library(conn, "manga", false);
+                    Ok(series(conn, "Berserk", false, &[manga]))
+                })
+                .unwrap();
+            let stub = limiting(limited).await;
+
+            let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+            assert_eq!(last.outcome, BulkPassOutcome::Completed, "{limited}");
+            assert_eq!(last.progress, expected, "{limited}");
+            assert_eq!(stub.requests().len(), 2, "{limited}");
+            let matched = stored(&temp, berserk).3;
+            assert_eq!(matched.is_some(), limited == 1, "{limited}");
+        }
+    }
+
+    #[test]
+    fn an_admins_match_made_while_the_provider_was_asked_wins() {
+        let conn = memory_connection();
+        let manga = library(&conn, "manga", false);
+        let confirmed = series(&conn, "Berserk", false, &[manga]);
+        let open = series(&conn, "Pluto", false, &[manga]);
+        let entry = Candidate {
+            external_id: "30002".to_string(),
+            title: "Berserk".to_string(),
+            alternative_titles: vec![],
+            start_year: Some(1989),
+            end_year: None,
+            description: Some("His name is Guts.".to_string()),
+            cover_url: None,
+            authors: vec![],
+            tags: vec![],
+        };
+        let cleared = clear(&conn, confirmed).unwrap();
+        db_metadata::set_source(
+            &conn,
+            confirmed,
+            MetadataProvider::AniList,
+            "36408",
+            MatchedBy::Admin,
+            1,
+        )
+        .unwrap();
+
+        assert!(!merge_unless_matched(&conn, &cleared, &entry, None, 2).unwrap());
+        let (description, matched): (Option<String>, String) = conn
+            .query_row(
+                "SELECT description, external_id || ':' || matched_by FROM series \
+                 JOIN series_metadata_sources ON series_id = series.id WHERE series.id = ?1",
+                [confirmed],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((description, matched), (None, "36408:admin".to_string()));
+
+        let cleared = clear(&conn, open).unwrap();
+        assert!(merge_unless_matched(&conn, &cleared, &entry, None, 2).unwrap());
+        assert!(db_metadata::is_matched(&conn, open).unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_cached_answers_no_longer_fresh_are_deleted_as_a_pass_starts() {
+        let temp = TempDatabase::open();
+        let now = convert_system_time_to_unix_time(SystemTime::now());
+        temp.db
+            .setup_new_transaction(move |conn| {
+                for (key, fetched_at) in [("expired", 1), ("fresh", now)] {
+                    db_metadata::keep(conn, MetadataProvider::AniList, key, "[]", fetched_at)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let stub = anilist(vec![]).await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(0, 0, 0, 0, 0, 0));
+        let keys: Vec<String> = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .prepare("SELECT request_key FROM metadata_cache")
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(keys, ["fresh"]);
+    }
+
+    #[tokio::test]
+    async fn a_cover_is_fetched_only_for_a_series_that_shows_none() {
+        let temp = TempDatabase::open();
+        let (with_volume_cover, bare) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let berserk = series(conn, "Berserk", false, &[manga]);
+                book(conn, berserk, "Kentarou Miura", Some("volume.png"));
+                let pluto = series(conn, "Pluto", false, &[manga]);
+                Ok((berserk, pluto))
+            })
+            .unwrap();
+        let png = encoded_image(image::ImageFormat::Png, 2, 3);
+        let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
+        let cover_url = format!("{}/cover.png", images.url);
+        let api = anilist(vec![
+            ("Berserk", found(&[(30002, "Berserk")], Some(&cover_url))),
+            ("Pluto", found(&[(30651, "Pluto")], Some(&cover_url))),
+        ])
+        .await;
+        let providers =
+            MetadataProviders::at_with_covers(&api.url, &images.url, Duration::from_secs(5));
+
+        let last = pass(&temp, providers, BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(2, 2, 0, 0, 0, 0));
+        assert_eq!(images.requests().len(), 1, "only the bare series' cover");
+        assert_eq!(stored(&temp, with_volume_cover).2, None);
+        let own = stored(&temp, bare).2.unwrap();
+        assert_eq!(
+            own,
+            format!("{}.png", blake3::hash(&png).to_hex()),
+            "named by the hash of its bytes"
+        );
+        assert_eq!(std::fs::read(temp.covers.path().join(&own)).unwrap(), png);
+    }
+}

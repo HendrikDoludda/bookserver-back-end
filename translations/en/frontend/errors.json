@@ -34,6 +34,8 @@
   "invalid_username": "This username can't be used.",
   "last_admin": "The last admin can't become a member.",
   "@last_admin": "The server always keeps at least one admin.",
+  "metadata_scan_in_progress": "Metadata is already being fetched. Try again once that has finished.",
+  "@metadata_scan_in_progress": "The server fetches metadata for one library, or all of them, at a time.",
   "method_not_allowed": "The server doesn't support this here.",
   "@method_not_allowed": "The app called the server in a way it doesn't offer, usually because the app is outdated.",
   "no_metadata_provider": "No online source covers the library type of this series.",

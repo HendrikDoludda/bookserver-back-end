@@ -29,7 +29,10 @@ use crate::{
             update_series,
         },
         locales::{get_translations, list_locales},
-        metadata::{choose_metadata_source, get_metadata_candidates},
+        metadata::{
+            choose_metadata_source, get_metadata_candidates, metadata_scan_status,
+            scan_all_metadata, scan_library_metadata,
+        },
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
         totp::{
@@ -74,6 +77,7 @@ pub fn set_up_routes() -> Router<AppState> {
             "/libraries/{id}/cover",
             put(choose_library_cover).delete(reset_library_cover),
         )
+        .route("/libraries/{id}/metadata/scan", post(scan_library_metadata))
         .route("/series", get(list_series))
         .route("/series/{id}", patch(update_series).delete(delete_series))
         .route("/series/{id}/books", get(get_series_children))
@@ -103,7 +107,8 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/directories", get(list_directories).post(add_directory))
         .route("/directories/{id}", delete(remove_directory))
         .route("/directories/{id}/scan", post(scan_directory))
-        .route("/metadata/scan", post(not_implemented))
+        .route("/metadata/scan", post(scan_all_metadata))
+        .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/search", get(not_implemented))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
@@ -322,7 +327,7 @@ mod tests {
         let member = logged_in(&temp, "bob", "member");
         let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
 
-        for (method, uri) in [("POST", "/api/v1/metadata/scan"), ("GET", "/api/v1/search")] {
+        for (method, uri) in [("GET", "/api/v1/search")] {
             let (status, _, body) = call(&app, authorized(method, uri, &member, None)).await;
             assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
             assert_eq!(
@@ -3122,6 +3127,7 @@ mod tests {
         ("DELETE", "/api/v1/libraries/1/series/1"),
         ("PUT", "/api/v1/libraries/1/cover"),
         ("DELETE", "/api/v1/libraries/1/cover"),
+        ("POST", "/api/v1/libraries/1/metadata/scan"),
         ("GET", "/api/v1/series"),
         ("PATCH", "/api/v1/series/1"),
         ("DELETE", "/api/v1/series/1"),
@@ -3147,6 +3153,7 @@ mod tests {
         ("DELETE", "/api/v1/directories/1"),
         ("POST", "/api/v1/directories/1/scan"),
         ("POST", "/api/v1/metadata/scan"),
+        ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/search"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
@@ -4767,5 +4774,182 @@ mod tests {
         for series in json(&listed).as_array().unwrap() {
             assert_eq!(series["description"], serde_json::Value::Null, "{series}");
         }
+    }
+
+    /// The library `series` is in.
+    fn library_holding(temp: &TempDatabase, series: i64) -> i64 {
+        temp.db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT library_id FROM library_elements WHERE series_id = ?1",
+                        [series],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admins_library_pass_runs_in_the_background_and_the_status_shows_how_it_ended() {
+        let temp = TempDatabase::open();
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let manga = library_holding(&temp, berserk);
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
+        let admin = logged_in(&temp, "alice", "admin");
+        let state = asking(&temp, &stub);
+        let jobs = state.metadata_jobs.clone();
+        let app = set_up_routes().with_state(state);
+        let status_uri = "/api/v1/metadata/scan/status";
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &format!("/api/v1/libraries/{manga}/metadata/scan"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let shown = json(&body);
+        assert_eq!(
+            shown["current"]["scope"],
+            serde_json::json!({ "library": manga })
+        );
+        assert_eq!(shown["last"], serde_json::Value::Null);
+        jobs.idle().await;
+        let (status, _, body) = call(&app, authorized("GET", status_uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = json(&body);
+        assert_eq!(answer["current"], serde_json::Value::Null);
+        let mut last = answer["last"].clone();
+        let times = last.as_object_mut().unwrap();
+        let started = times.remove("started_at").unwrap().as_i64().unwrap();
+        let finished = times.remove("finished_at").unwrap().as_i64().unwrap();
+        assert!(finished >= started);
+        assert_eq!(
+            last,
+            serde_json::json!({
+                "scope": { "library": manga },
+                "outcome": "completed",
+                "series": 1,
+                "matched": 1,
+                "unmatched": 0,
+                "sensitive": 0,
+                "no_provider": 0,
+                "failed": 0,
+            })
+        );
+        assert_eq!(
+            metadata_sources(&temp),
+            [(
+                berserk,
+                "anilist".to_string(),
+                "30002".to_string(),
+                "auto".to_string()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bulk_pass_is_refused_while_one_runs() {
+        let temp = TempDatabase::open();
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let manga = library_holding(&temp, berserk);
+        let silent = ProviderStub::silent().await;
+        let admin = logged_in(&temp, "alice", "admin");
+        // The pass waits on the silent provider for longer than the test runs.
+        let app = set_up_routes().with_state(AppState {
+            metadata: MetadataProviders::at(&silent.url, Duration::from_secs(60)),
+            ..temp.state(Mailer::Disabled)
+        });
+        let post = |uri: &str| authorized("POST", uri, &admin, None);
+
+        let (status, _, body) = call(&app, post("/api/v1/metadata/scan")).await;
+
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(json(&body)["current"]["scope"], "all");
+        for uri in [
+            "/api/v1/metadata/scan".to_string(),
+            format!("/api/v1/libraries/{manga}/metadata/scan"),
+        ] {
+            let (status, _, body) = call(&app, post(&uri)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "metadata_scan_in_progress" }),
+                "{uri}"
+            );
+        }
+        let (_, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/metadata/scan/status", &admin, None),
+        )
+        .await;
+        assert_eq!(json(&body)["current"]["scope"], "all");
+    }
+
+    #[tokio::test]
+    async fn a_bulk_pass_is_only_for_admins_and_a_library_pass_only_for_a_library_a_provider_may_look_up(
+    ) {
+        let temp = TempDatabase::open();
+        let manga = library_holding(&temp, series_in_library(&temp, "Berserk", "manga", false));
+        let private = library_holding(&temp, series_in_library(&temp, "Diary", "manga", false));
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute(
+                    "UPDATE library SET is_sensitive = 1 WHERE id = ?1",
+                    [private],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let books = library_holding(&temp, series_in_library(&temp, "Novel", "books", false));
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let library_pass = |library: i64| format!("/api/v1/libraries/{library}/metadata/scan");
+
+        for (method, uri) in [
+            ("POST", "/api/v1/metadata/scan".to_string()),
+            ("POST", library_pass(manga)),
+            ("GET", "/api/v1/metadata/scan/status".to_string()),
+        ] {
+            let (status, _, body) = call(&app, authorized(method, &uri, &member, None)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "forbidden" }),
+                "{method} {uri}"
+            );
+        }
+        for (library, expected, key) in [
+            (999, StatusCode::NOT_FOUND, "not_found"),
+            (private, StatusCode::CONFLICT, "sensitive_item"),
+            (books, StatusCode::CONFLICT, "no_metadata_provider"),
+        ] {
+            let uri = library_pass(library);
+            let (status, _, body) = call(&app, authorized("POST", &uri, &admin, None)).await;
+            assert_eq!(status, expected, "{uri}");
+            assert_eq!(json(&body), serde_json::json!({ "error": key }), "{uri}");
+        }
+
+        let (_, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/metadata/scan/status", &admin, None),
+        )
+        .await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "current": null, "last": null }),
+            "no pass started"
+        );
+        assert!(stub.requests().is_empty());
     }
 }

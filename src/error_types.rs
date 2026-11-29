@@ -456,6 +456,8 @@ pub enum MetadataError {
     RateLimited { retry_after: Duration },
     #[error("The provider could not be reached, or its answer could not be read")]
     ProviderUnavailable,
+    #[error("A bulk pass runs already")]
+    BulkPassInProgress,
 }
 
 impl MetadataError {
@@ -470,6 +472,9 @@ impl MetadataError {
                 (StatusCode::SERVICE_UNAVAILABLE, "provider_rate_limited")
             }
             MetadataError::ProviderUnavailable => (StatusCode::BAD_GATEWAY, "provider_unavailable"),
+            MetadataError::BulkPassInProgress => {
+                (StatusCode::CONFLICT, "metadata_scan_in_progress")
+            }
         }
     }
 }
@@ -858,6 +863,11 @@ mod tests {
                 MetadataError::ProviderUnavailable.into(),
                 StatusCode::BAD_GATEWAY,
                 "provider_unavailable",
+            ),
+            (
+                MetadataError::BulkPassInProgress.into(),
+                StatusCode::CONFLICT,
+                "metadata_scan_in_progress",
             ),
             (
                 DatabaseError::EntryNotFound.into(),

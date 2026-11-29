@@ -1,7 +1,7 @@
 //! The state every handler can reach. A handler asks for just the part it needs —
 //! `State<Arc<Database>>`, `State<Mailer>`, `State<SetupCode>`, `State<TotpCipher>`,
-//! `State<Covers>`, `State<ScanJobs>`, `State<FolderWatch>` or `State<MetadataProviders>` — and
-//! the `FromRef` impls hand it over.
+//! `State<Covers>`, `State<ScanJobs>`, `State<FolderWatch>`, `State<MetadataProviders>` or
+//! `State<MetadataJobs>` — and the `FromRef` impls hand it over.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use axum::extract::FromRef;
 
 use crate::{
     db::Database,
-    metadata::MetadataProviders,
+    metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
     routes::{email_helper::Mailer, registration::SetupCode, totp_cipher::TotpCipher},
     scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
@@ -24,6 +24,7 @@ pub struct AppState {
     pub scans: ScanJobs,
     pub watch: FolderWatch,
     pub metadata: MetadataProviders,
+    pub metadata_jobs: MetadataJobs,
 }
 
 impl FromRef<AppState> for Arc<Database> {
@@ -71,5 +72,11 @@ impl FromRef<AppState> for FolderWatch {
 impl FromRef<AppState> for MetadataProviders {
     fn from_ref(state: &AppState) -> Self {
         state.metadata.clone()
+    }
+}
+
+impl FromRef<AppState> for MetadataJobs {
+    fn from_ref(state: &AppState) -> Self {
+        state.metadata_jobs.clone()
     }
 }

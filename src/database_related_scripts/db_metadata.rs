@@ -1,5 +1,6 @@
-//! The `metadata_cache` table: the providers' answers, kept so a lookup isn't sent twice. Its key
-//! is two columns (provider and request), so it gets these dedicated functions instead of the
+//! The metadata tables: `metadata_cache`, the providers' answers kept so a lookup isn't sent twice,
+//! whose key is two columns (provider and request), and `series_metadata_sources`, the entry each
+//! series is matched to. Both are queried through these dedicated functions instead of the
 //! generic `Extract` / `Update` traits.
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -95,6 +96,48 @@ pub fn set_source(
         "series_metadata_sources",
         DatabaseError::InsertionFailure,
     ))
+}
+
+/// Whether the series is matched to a provider's entry.
+pub fn is_matched(conn: &Connection, series_id: i64) -> Result<bool, DatabaseError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM series_metadata_sources WHERE series_id = ?1)",
+        [series_id],
+        |row| row.get(0),
+    )
+    .map_err(logged(
+        "reading",
+        "series_metadata_sources",
+        DatabaseError::QueryFailure,
+    ))
+}
+
+/// The series of `library_id`, or of any library when `None`, that were never matched to a
+/// provider's entry, by id.
+pub fn unmatched_series(
+    conn: &Connection,
+    library_id: Option<i64>,
+) -> Result<Vec<i64>, DatabaseError> {
+    let failed = || {
+        logged(
+            "reading",
+            "series_metadata_sources",
+            DatabaseError::QueryFailure,
+        )
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT DISTINCT library_elements.series_id FROM library_elements \
+             WHERE (?1 IS NULL OR library_elements.library_id = ?1) \
+             AND NOT EXISTS (SELECT 1 FROM series_metadata_sources \
+             WHERE series_metadata_sources.series_id = library_elements.series_id) \
+             ORDER BY library_elements.series_id",
+        )
+        .map_err(failed())?;
+    let rows = statement
+        .query_map([library_id], |row| row.get(0))
+        .map_err(failed())?;
+    rows.collect::<Result<_, _>>().map_err(failed())
 }
 
 /// Deletes every answer that is no longer fresh at `now`; answers how many.
@@ -199,6 +242,67 @@ mod tests {
         assert_eq!(left, ["fresh", "fresh for a second"]);
         for key in left {
             assert!(fresh(&conn, ANILIST, &key, NOW).unwrap().is_some(), "{key}");
+        }
+    }
+
+    fn library(conn: &Connection) -> i64 {
+        conn.execute(
+            "INSERT INTO library (library_name, library_type) VALUES ('Manga', 'manga')",
+            [],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn series(conn: &Connection, name: &str, libraries: &[i64]) -> i64 {
+        conn.execute(
+            "INSERT INTO series (name, match_key) VALUES (?1, lower(?1))",
+            [name],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        for library_id in libraries {
+            conn.execute(
+                "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                [library_id, &id],
+            )
+            .unwrap();
+        }
+        id
+    }
+
+    #[test]
+    fn the_series_never_matched_are_listed_once_each_by_library_or_from_every_one() {
+        let conn = memory_connection();
+        let manga = library(&conn);
+        let favourites = library(&conn);
+        let pluto = series(&conn, "Pluto", &[manga, favourites]);
+        let berserk = series(&conn, "Berserk", &[manga]);
+        let matched = series(&conn, "Monster", &[manga, favourites]);
+        let only_favourite = series(&conn, "Akira", &[favourites]);
+        series(&conn, "In no library", &[]);
+        set_source(&conn, matched, ANILIST, "30001", MatchedBy::Admin, NOW).unwrap();
+
+        assert_eq!(
+            unmatched_series(&conn, None).unwrap(),
+            [pluto, berserk, only_favourite],
+            "by id, once whatever its libraries, and only from a library"
+        );
+        assert_eq!(
+            unmatched_series(&conn, Some(manga)).unwrap(),
+            [pluto, berserk]
+        );
+        assert_eq!(
+            unmatched_series(&conn, Some(favourites)).unwrap(),
+            [pluto, only_favourite]
+        );
+        assert_eq!(
+            unmatched_series(&conn, Some(999)).unwrap(),
+            Vec::<i64>::new()
+        );
+        assert!(is_matched(&conn, matched).unwrap());
+        for series in [pluto, berserk, 999] {
+            assert!(!is_matched(&conn, series).unwrap(), "{series}");
         }
     }
 }

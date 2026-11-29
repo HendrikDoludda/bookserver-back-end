@@ -23,6 +23,7 @@
   "invalid_setup_code": "Der Einrichtungscode ist falsch. Du findest ihn im Server-Log.",
   "invalid_username": "Dieser Benutzername kann nicht verwendet werden.",
   "last_admin": "Das letzte Admin-Konto muss Admin bleiben.",
+  "metadata_scan_in_progress": "Metadaten werden schon abgerufen. Versuche es noch einmal, wenn das fertig ist.",
   "method_not_allowed": "Das unterstützt der Server hier nicht.",
   "no_metadata_provider": "Für den Bibliothekstyp dieser Serie gibt es keine Online-Quelle.",
   "not_implemented": "Das ist noch nicht verfügbar.",
