@@ -39,7 +39,7 @@
   "method_not_allowed": "The server doesn't support this here.",
   "@method_not_allowed": "The app called the server in a way it doesn't offer, usually because the app is outdated.",
   "no_metadata_provider": "No online source covers this type of library yet.",
-  "@no_metadata_provider": "So far only manga libraries have one; a series in no library has no type.",
+  "@no_metadata_provider": "So far manga and books libraries have one; a series in no library has no type.",
   "not_found": "This doesn't exist (any more).",
   "not_implemented": "This isn't available yet.",
   "@not_implemented": "The server knows this feature but doesn't have it yet.",
