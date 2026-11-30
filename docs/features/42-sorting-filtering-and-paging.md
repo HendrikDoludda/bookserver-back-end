@@ -17,7 +17,7 @@ to its Manage form.
 - [x] 2 h · `tag=` on a library's series: series with a book that has that whole tag, case-insensitive, split from the stored text by the rule `FromRow` reads it with [BE]
 - [x] 1 h · `author=` on a library's series: series with a book by that author — several names in one field split at commas, `Unknown Author` never matching [BE]
 - [x] 1 h · `GET /libraries/{id}/tags` and `GET /libraries/{id}/authors`: its books' tags and authors, each once regardless of case, in folded order [BE]
-- [ ] 0.5 h · Texts for the sort and filter controls and the A–Z bar, in English and German; the German browse texts say "Serie", as Manage's and the errors' do [BE]
+- [x] 0.5 h · Texts for the sort and filter controls and the A–Z bar, in English and German; the German browse texts say "Serie", as Manage's and the errors' do [BE]
 - [ ] 1.5 h · `GET /series/{id}` answers one series as a library's list does — name, description, years, book count, the caller's finished count, score — and `GET /libraries/{id}/series` leaves descriptions out [BE]
 - [ ] 2 h · Sorting controls on the series and books screens; the chosen order kept on the device, one for series lists and one for book lists [FE]
 - [ ] 2 h · Filter controls: finished or not on both screens, tag and author on the series screen, offered from the library's tags and authors; they last while the screen is open [FE]

@@ -14,3 +14,10 @@
 - [ ] Its books you haven't finished, one per line as id and volume — exactly those without a check in the app: `curl -s 'http://localhost:8080/api/v1/series/PASTE_SERIES_ID/books?finished=false' -H 'Authorization: Bearer PASTE_SESSION_TOKEN' | jq -c '.[] | [.id, .volume_number]'`
 - [ ] Filters combine — the tag's series from above, without the ones you finished: `curl -s -G http://localhost:8080/api/v1/libraries/PASTE_LIBRARY_ID/series --data-urlencode 'tag=PASTE_TAG' --data-urlencode 'finished=false' -H 'Authorization: Bearer PASTE_SESSION_TOKEN' | jq -c '.[] | [.id, .name]'`
 - [ ] A filter value the server can't read answers `{"error":"invalid_request"} 400`: `curl -s 'http://localhost:8080/api/v1/libraries/PASTE_LIBRARY_ID/series?finished=maybe' -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w ' %{http_code}\n'`
+
+## Step 3 — texts
+
+- [ ] Stop the server and start it again with `cargo run`, so it hands out this step's texts.
+- [ ] No German text the app gets says "Reihe" any more — this counts them, and prints `0`: `curl -s http://localhost:8080/api/v1/locales/de/translations | grep -o Reihe | wc -l`
+- [ ] The German browse texts, one per line: "Serie" and "Serien" where "Reihe" stood, and the new ones from `author` to `tag` — the sort and filter sheet's and the A–Z bar's: `curl -s http://localhost:8080/api/v1/locales/de/translations | jq '.browse'`
+- [ ] With the app's language set to German in Settings, close the app and open it again: a library's card says "… Serien" under its name.
