@@ -2,8 +2,9 @@
 
 State: in progress
 
-Book libraries get their metadata from Open Library, and later perhaps from Google Books, through
-the [metadata enrichment](09-metadata-enrichment.md) flow.
+Book libraries get their metadata from Open Library or Wikidata, through the
+[metadata enrichment](09-metadata-enrichment.md) flow; Wikidata serves comic and manga libraries
+too.
 
 ## Build
 - [x] 1 h · `OPENLIBRARY_CONTACT`: a contact for Open Library's User-Agent — absent or blank means none; over 200 characters or outside printable ASCII stops the server at start [BE]
@@ -12,8 +13,8 @@ the [metadata enrichment](09-metadata-enrichment.md) flow.
 - [x] 0.5 h · Open Library's Markdown descriptions as plain text: cut at the first `---` rule, a link as its text, `\` escapes dropped [BE]
 - [x] 0.5 h · No fetched covers from Open Library — they redirect to archive.org, and the server follows no redirect — while its candidates carry their `covers.openlibrary.org` address for the app [BE]
 - [x] 1 h · The bulk pass fetches a single match's entry before merging it when its provider's search lacks the description (Open Library's does) [BE]
-- [ ] 4 h · Google Books adapter for `MetadataProvider` [BE]
-- [ ] 2 h · Provider API keys in the database, encrypted with XChaCha20-Poly1305 under a key BLAKE3-derived from the signing key in `secrets.toml` (own context string, the provider's name as associated data, as `TotpCipher` does); write-only — an admin endpoint sets or replaces a key and answers only whether one is set; a key is never logged. Built with the first adapter that needs a key — this feature's Google Books or [65](65-comic-metadata.md)'s Comic Vine [DB] [BE]
+- [ ] 1 h · `METADATA_CONTACT`, read before `OPENLIBRARY_CONTACT` and checked the same way; Open Library's and Wikimedia's requests carry it, and Open Library's faster pace follows it [BE]
+- [ ] 5.5 h · Wikidata adapter for `MetadataProvider`, for books, comics and manga libraries: `wbsearchentities`, its hits kept when an instance-of (P31) is one of the type's classes; an id is `Q<digits>`; label, aliases, years, authors and genres (P136) by their labels; the search's description is Wikidata's own line, the entry's the English Wikipedia summary, none without an article; no covers, no score; one request a second on each of `www.wikidata.org` and `en.wikipedia.org` [BE]
 
-## Open decisions
-- [ ] Which of Google Books and Open Library a books library asks: one after the other, or a setting per library — blocks: the Google Books adapter
+## Missing information
+- [ ] Wikidata's classes for each library type, and how many series they miss — answered by: live searches at the Wikidata task

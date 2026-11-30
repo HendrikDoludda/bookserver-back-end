@@ -1,10 +1,12 @@
 # Metadata enrichment
 
-State: completed
+State: in progress
 
 Fill in what filenames can't tell — descriptions, covers, tags, release years, authors — from
-online databases. Each library type has one provider; a title search returns candidates, and only
-an admin's confirmed candidate or a single exact match is merged into the series. The adapters are
+online databases. Each library type has providers to choose from — per library, and per lookup —
+and the series screen credits the one a series was matched with; a title search returns
+candidates, and only an admin's confirmed candidate or a single exact match is merged into the
+series. The adapters are
 [63](63-book-metadata.md) books, [64](64-manga-metadata.md) manga and [65](65-comic-metadata.md)
 comics. A sensitive item ([10](10-sensitive-content-controls.md)) never goes online and nothing
 overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing.md)).
@@ -41,3 +43,13 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [x] 0.5 h · The series screen shows the score [FE]
 - [x] 1 h · `Candidate::title_match`: `Exact` when a title equals the name as `match_key` normalises both, `Loose` when they are equal with only letters and digits kept — no spaces, punctuation or symbols; accents stay — and an empty loose key never matches; the candidates answer's `exact_match` is true for both [BE]
 - [x] 1 h · The bulk pass counts loose matches only when no candidate is an exact one; the author tie-break and the single-match rule then apply as before [BE]
+- [ ] 1.5 h · Migration 0015: `library.metadata_provider` (text, NULL = the type's default, no `CHECK` — the list lives in Rust) in the model's field, `Extract::COLUMNS`, `FromRow` and `Insert`; an unknown stored name counts as none [DB]
+- [ ] 1 h · `providers_for`: a library type's providers, its default first — manga AniList, MangaDex, MangaUpdates, Wikidata; books Open Library, Wikidata; comics Wikidata, Metron, Comic Vine — each listed once its adapter is built; `clear` takes each library's chosen provider, else its type's default, then the most specialised (manga's, comics', Open Library, Wikidata last) [BE]
+- [ ] 1 h · `PATCH /libraries/{id}` `metadata_provider`: left out unchanged, `null` back to the default, one the library's type lacks 400 `invalid_metadata_provider`; a type change drops a choice the new type lacks; every library answer sends the provider in effect, null for a type none covers [BE]
+- [ ] 0.5 h · `GET /metadata/providers`, admin only: each provider's name, library types, whether it needs a key and whether one is set [BE]
+- [ ] 1.5 h · A lookup may name its provider — `GET /series/{id}/metadata/candidates?provider=` and `PUT /series/{id}/metadata_source` `{"provider"}`, left out the series' own; one no library of the series has → 400 `invalid_metadata_provider`, after the sensitive check; the candidates answer lists `providers`, every one the series may use, its own first [BE]
+- [ ] 0.5 h · `GET /series/{id}` sends `metadata_provider`: its match's provider, or null [BE]
+- [ ] 0.5 h · Texts for the provider pickers, the provider names and the credit line, English and German [BE]
+- [ ] 1.5 h · Provider picker on the admin's library form: the chosen type's providers from `GET /metadata/providers`, saved with the form; a type change resets it [FE]
+- [ ] 1.5 h · Provider picker on the candidates screen, from the answer's `providers`: a change searches again, and the confirm names it [FE]
+- [ ] 1 h · The series screen credits its match's provider — "Details from {provider}", linking to the provider's site; Wikidata's adds Wikipedia's CC BY-SA 4.0, Metron's its CC BY-SA 4.0 [FE]

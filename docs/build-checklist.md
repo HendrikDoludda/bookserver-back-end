@@ -4,15 +4,16 @@
 |---|---|---|---|
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
-| Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
+| Metadata enrichment | 3 | in progress | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | not started | [11-search](features/11-search.md) |
 | Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
 | Sorting, filtering, paging & A–Z bar | 3 | completed | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
 | Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | in progress | [64-manga-metadata](features/64-manga-metadata.md) |
-| Comic metadata | 3 | not started | [65-comic-metadata](features/65-comic-metadata.md) |
+| Comic metadata | 3 | in progress | [65-comic-metadata](features/65-comic-metadata.md) |
 | Manual metadata editing | 3 | not started | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
 | Downloadable builds | 3 | in progress | [85-downloadable-builds](features/85-downloadable-builds.md) |
+| Volume descriptions | 3 | not started | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |
 | Merge series | 3 | completed | [97-merge-series](features/97-merge-series.md) |
 | Authors from files | 3 | completed | [98-authors-from-files](features/98-authors-from-files.md) |
