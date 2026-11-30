@@ -209,6 +209,22 @@ pub fn scores_in_library(
     rows.collect::<Result<_, _>>().map_err(failed())
 }
 
+/// The score of the series' match; none without a match, or for a match without one.
+pub fn score_of(conn: &Connection, series_id: i64) -> Result<Option<i64>, DatabaseError> {
+    conn.query_row(
+        "SELECT score FROM series_metadata_sources WHERE series_id = ?1",
+        [series_id],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(logged(
+        "reading",
+        "series_metadata_sources",
+        DatabaseError::QueryFailure,
+    ))
+}
+
 /// Deletes every answer that is no longer fresh at `now`; answers how many.
 pub fn delete_expired(conn: &Connection, now: i64) -> Result<usize, DatabaseError> {
     Database::remove_entries_where_with_connection::<CachedAnswer>(

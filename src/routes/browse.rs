@@ -1,5 +1,6 @@
 //! What the browse lists show — a library's series, a series' books — filtered, ordered and cut to
-//! the page a request asks for; and the tags and authors a library's series can be filtered by.
+//! the page a request asks for; the tags and authors a library's series can be filtered by; and
+//! what is known about one series.
 
 use std::{
     cmp::Reverse,
@@ -11,8 +12,8 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::{
     data_models::books_model::{
-        BookListQuery, BookOrder, BookSummary, LibrarySeries, SeriesBook, SeriesListQuery,
-        SeriesOrder, SeriesSummary,
+        BookListQuery, BookOrder, BookSummary, LibrarySeries, SeriesBook, SeriesDetails,
+        SeriesListQuery, SeriesOrder, SeriesSummary,
     },
     database_related_scripts::{db_metadata, db_reading_progress},
     db::Database,
@@ -75,12 +76,12 @@ pub async fn series_of_library(
                     id: one.id,
                     data: LibrarySeries {
                         initial: initial(&one.data.name),
+                        name: one.data.name,
+                        start_release_year: one.data.start_release_year,
+                        end_release_year: one.data.end_release_year,
+                        book_count: book_counts.get(&one.id).copied().unwrap_or(0),
                         finished_count: finished_counts.get(&one.id).copied().unwrap_or(0),
                         score: scores.get(&one.id).copied(),
-                        series: SeriesSummary::new(
-                            one.data,
-                            book_counts.get(&one.id).copied().unwrap_or(0),
-                        ),
                     },
                 })
                 .collect::<Vec<_>>();
@@ -147,6 +148,35 @@ pub async fn books_of_series(
         .collect();
     order_books(&mut books, sort);
     Ok(page.cut(books))
+}
+
+/// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
+/// finished, its score, and its books' authors and tags, each once in the order the books in
+/// reading order first name them; 404 `not_found` for one that doesn't exist.
+pub async fn series_details(
+    db: Arc<Database>,
+    user_id: i64,
+    series_id: i64,
+) -> Result<SeriesDetails, AppErrors> {
+    db.read(move |conn| {
+        let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+        let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+        let books = Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
+        let progress = db_reading_progress::of_series(conn, user_id, series_id)?;
+        Ok(SeriesDetails {
+            finished_count: progress.values().filter(|one| one.finished).count() as i64,
+            score: db_metadata::score_of(conn, series_id)?,
+            authors: first_of_each(
+                books
+                    .iter()
+                    .flat_map(|book| author_names(&book.data.author))
+                    .map(String::from),
+            ),
+            tags: first_of_each(books.iter().flat_map(|book| book.data.tags.iter().cloned())),
+            series: SeriesSummary::new(series, books.len() as i64),
+        })
+    })
+    .await
 }
 
 /// The tags of a library's books, each once whatever its case, in folded order.
@@ -251,7 +281,7 @@ fn order_series(
 ) {
     match order {
         SeriesOrder::Name => {
-            series.sort_by_cached_key(|one| name_order(&one.data.series.name, one.id));
+            series.sort_by_cached_key(|one| name_order(&one.data.name, one.id));
         }
         // Ids run in the order books were added: a book keeps its row through every change
         // (`folder_scanner.rs`), and AUTOINCREMENT never hands an id out twice.
@@ -280,7 +310,7 @@ fn given(value: Option<String>) -> Option<String> {
 
 /// Whether the user finished every book of a series that has any.
 fn is_finished(series: &LibrarySeries) -> bool {
-    series.series.book_count > 0 && series.finished_count >= series.series.book_count
+    series.book_count > 0 && series.finished_count >= series.book_count
 }
 
 /// The ids of the series with a book that `matches`.
@@ -316,11 +346,16 @@ fn distinct(values: impl IntoIterator<Item = String>) -> Vec<String> {
         .map(|value| (folded(&value), value))
         .collect();
     sorted.sort();
+    first_of_each(sorted.into_iter().map(|(_, value)| value))
+}
+
+/// `values` each once whatever its case, in the order they come; of two spellings, the one that
+/// comes first stays.
+fn first_of_each(values: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
-    sorted
+    values
         .into_iter()
-        .filter(|(_, value)| seen.insert(value.to_lowercase()))
-        .map(|(_, value)| value)
+        .filter(|value| seen.insert(value.to_lowercase()))
         .collect()
 }
 
@@ -333,13 +368,10 @@ mod tests {
         WithId {
             id,
             data: LibrarySeries {
-                series: SeriesSummary {
-                    name: name.to_string(),
-                    description: None,
-                    start_release_year: None,
-                    end_release_year: None,
-                    book_count: 0,
-                },
+                name: name.to_string(),
+                start_release_year: None,
+                end_release_year: None,
+                book_count: 0,
                 finished_count: 0,
                 score: None,
                 initial: initial(name),
@@ -348,10 +380,7 @@ mod tests {
     }
 
     fn names(series: &[WithId<LibrarySeries>]) -> Vec<&str> {
-        series
-            .iter()
-            .map(|one| one.data.series.name.as_str())
-            .collect()
+        series.iter().map(|one| one.data.name.as_str()).collect()
     }
 
     fn book(id: i64, title: &str) -> WithId<SeriesBook> {
@@ -518,7 +547,7 @@ mod tests {
     fn a_series_is_finished_once_the_user_finished_each_of_its_books() {
         let with = |book_count, finished_count| {
             let mut one = listed(1, "Berserk").data;
-            one.series.book_count = book_count;
+            one.book_count = book_count;
             one.finished_count = finished_count;
             is_finished(&one)
         };
@@ -565,6 +594,16 @@ mod tests {
         assert_eq!(
             distinct(values.map(String::from)),
             ["Action", "Ästhetik", "Dark Fantasy", "Drama"]
+        );
+    }
+
+    #[test]
+    fn the_first_of_each_value_stays_in_the_order_they_come_whatever_their_case() {
+        let values = ["Seinen", "Action", "seinen", "Drama", "ACTION"];
+
+        assert_eq!(
+            first_of_each(values.map(String::from)),
+            ["Seinen", "Action", "Drama"]
         );
     }
 }

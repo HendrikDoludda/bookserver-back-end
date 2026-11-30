@@ -18,7 +18,7 @@ use crate::{
         BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
         LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange,
         ReadingModeChange, ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice,
-        SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
+        SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
     },
     database_related_scripts::db_reading_progress,
     db::{convert_system_time_to_unix_time, Database},
@@ -84,6 +84,20 @@ pub async fn get_series_in_library(
     Ok(Json(
         browse::series_of_library(db, session.0.user_id, library_id, query).await?,
     ))
+}
+
+/// `GET /api/v1/series/{id}`: the series, how many of its books the calling user finished, its
+/// matched entry's score, and its books' authors and tags; 404 `not_found` for an unknown id.
+pub async fn get_series(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(series_id): PathParams<i64>,
+) -> Result<Json<WithId<SeriesDetails>>, AppErrors> {
+    let details = browse::series_details(db, session.0.user_id, series_id).await?;
+    Ok(Json(WithId {
+        id: series_id,
+        data: details,
+    }))
 }
 
 /// `GET /api/v1/libraries/{id}/tags`: the tags of the library's books, each once whatever its case,

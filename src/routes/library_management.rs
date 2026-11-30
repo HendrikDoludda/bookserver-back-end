@@ -451,7 +451,7 @@ fn existing(conn: &Connection, library_id: i64, series_id: i64) -> Result<(), Da
     Ok(())
 }
 
-/// The series as a library's series list sends it.
+/// The series and its number of books, as an admin's change to it answers.
 fn series_summary(conn: &Connection, series_id: i64) -> Result<WithId<SeriesSummary>, AppErrors> {
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
     let book_count = Database::get_books_in_series_with_connection(conn, series_id)?.len() as i64;

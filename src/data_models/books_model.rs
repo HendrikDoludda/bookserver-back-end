@@ -227,17 +227,35 @@ pub struct StartedBook {
     pub progress: ReadingProgress,
 }
 
-/// One series as `GET /libraries/{id}/series` lists it: its summary, how many of its books the
-/// calling user finished, its matched entry's score, and the letter it is listed under.
+/// One series as `GET /libraries/{id}/series` lists it: its name, years and number of books, how
+/// many of them the calling user finished, its matched entry's score, and the letter it is listed
+/// under — never its description, which `GET /series/{id}` sends.
 #[derive(Debug, Serialize)]
 pub struct LibrarySeries {
-    #[serde(flatten)]
-    pub series: SeriesSummary,
+    pub name: String,
+    pub start_release_year: Option<i64>,
+    pub end_release_year: Option<i64>,
+    pub book_count: i64,
     pub finished_count: i64,
     /// 0 to 100, from its metadata provider's users; none without a match or a score.
     pub score: Option<i64>,
     /// `A` to `Z`, or `#`, as `browse::initial` files its name.
     pub initial: char,
+}
+
+/// One series as `GET /series/{id}` answers it: its summary, how many of its books the calling user
+/// finished, its matched entry's score, and its books' authors and tags.
+#[derive(Debug, Serialize)]
+pub struct SeriesDetails {
+    #[serde(flatten)]
+    pub series: SeriesSummary,
+    pub finished_count: i64,
+    /// 0 to 100, from its metadata provider's users; none without a match or a score.
+    pub score: Option<i64>,
+    /// Each name once, in the order its books first name it; never `Unknown Author`.
+    pub authors: Vec<String>,
+    /// Each tag once, in the order its books first carry it.
+    pub tags: Vec<String>,
 }
 
 /// How `GET /libraries/{id}/series` orders a library's series, as its `sort` names it.
