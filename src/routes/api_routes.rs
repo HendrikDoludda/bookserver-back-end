@@ -1820,6 +1820,7 @@ mod tests {
                 "end_release_year": 2009,
                 "book_count": 3,
                 "finished_count": 2,
+                "metadata_provider": "anilist",
                 "score": 87,
                 "authors": ["Naoki Urasawa", "Takashi Nagasaki"],
                 "tags": ["Sci-Fi", "Mystery", "Drama"],
@@ -1861,6 +1862,7 @@ mod tests {
                 "end_release_year": null,
                 "book_count": 0,
                 "finished_count": 0,
+                "metadata_provider": null,
                 "score": null,
                 "authors": [],
                 "tags": [],
@@ -4929,6 +4931,7 @@ mod tests {
             json(&body),
             serde_json::json!({
                 "provider": "anilist",
+                "providers": ["anilist"],
                 "query": "Berserk",
                 "candidates": [
                     {
@@ -5725,6 +5728,107 @@ mod tests {
     const OPEN_LIBRARY_WORK: &str = r#"{"key":"/works/OL468431W","title":"The Great Gatsby",
       "description":{"type":"/type/text","value":"A novel of the Jazz Age.\r\n\r\n----------\r\nAlso contained in:\r\n- [The Fitzgerald Reader](https://openlibrary.org/works/OL468551W)"},
       "subjects":["Fiction","Jazz Age","Long Island (N.Y.)"]}"#;
+
+    #[tokio::test]
+    async fn an_admin_asks_another_provider_of_the_series_types_and_the_series_credits_it() {
+        use axum::response::IntoResponse;
+
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let mixed = series_in_library(&temp, "The Great Gatsby", "manga", false);
+        let unrelated = series_in_library(&temp, "Unrelated", "books", false);
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute(
+                    "INSERT INTO library_elements (library_id, series_id) \
+                     SELECT library_id, ?1 FROM library_elements WHERE series_id = ?2",
+                    [mixed, unrelated],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let gatsby = series_in_library(&temp, "Gatsby alone", "books", false);
+        let stub = ProviderStub::routing(|uri| {
+            let body = if uri.starts_with("/works/") {
+                OPEN_LIBRARY_WORK
+            } else {
+                OPEN_LIBRARY_SEARCH
+            };
+            (StatusCode::OK, body).into_response()
+        })
+        .await;
+        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let candidates = |series: i64, provider: &str| {
+            format!("/api/v1/series/{series}/metadata/candidates?provider={provider}")
+        };
+
+        let (status, _, body) = call(
+            &app,
+            authorized("GET", &candidates(mixed, "openlibrary"), &admin, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let found = json(&body);
+        assert_eq!(found["provider"], "openlibrary");
+        assert_eq!(
+            found["providers"],
+            serde_json::json!(["anilist", "openlibrary"]),
+            "its own first"
+        );
+        assert_eq!(found["candidates"][0]["external_id"], "OL468431W");
+        assert!(
+            stub.seen()[0].uri.starts_with("/search.json"),
+            "Open Library was asked, not AniList"
+        );
+
+        for (uri, key) in [
+            (candidates(gatsby, "anilist"), "invalid_metadata_provider"),
+            (candidates(gatsby, "goodreads"), "invalid_request"),
+        ] {
+            let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(json(&body), serde_json::json!({ "error": key }), "{uri}");
+        }
+        let refused = call(
+            &app,
+            authorized(
+                "PUT",
+                &format!("/api/v1/series/{gatsby}/metadata_source"),
+                &admin,
+                Some(serde_json::json!({ "external_id": "30002", "provider": "anilist" })),
+            ),
+        )
+        .await;
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&refused.2),
+            serde_json::json!({ "error": "invalid_metadata_provider" })
+        );
+
+        let series = format!("/api/v1/series/{mixed}");
+        let (_, _, before) = call(&app, authorized("GET", &series, &admin, None)).await;
+        assert_eq!(json(&before)["metadata_provider"], serde_json::Value::Null);
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                &format!("/api/v1/series/{mixed}/metadata_source"),
+                &admin,
+                Some(serde_json::json!({ "external_id": "OL468431W", "provider": "openlibrary" })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            metadata_sources(&temp)[0].1,
+            "openlibrary",
+            "the match records the provider asked"
+        );
+        let (_, _, after) = call(&app, authorized("GET", &series, &admin, None)).await;
+        assert_eq!(json(&after)["metadata_provider"], "openlibrary");
+        assert_eq!(json(&after)["description"], "A novel of the Jazz Age.");
+    }
 
     #[tokio::test]
     async fn a_books_series_is_looked_up_on_open_library_and_takes_its_details_but_no_cover() {

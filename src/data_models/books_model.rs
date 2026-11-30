@@ -251,12 +251,14 @@ pub struct LibrarySeries {
 }
 
 /// One series as `GET /series/{id}` answers it: its summary, how many of its books the calling user
-/// finished, its matched entry's score, and its books' authors and tags.
+/// finished, its match's provider and score, and its books' authors and tags.
 #[derive(Debug, Serialize)]
 pub struct SeriesDetails {
     #[serde(flatten)]
     pub series: SeriesSummary,
     pub finished_count: i64,
+    /// The provider its details came from, which the app credits; none without a match.
+    pub metadata_provider: Option<MetadataProvider>,
     /// 0 to 100, from its metadata provider's users; none without a match or a score.
     pub score: Option<i64>,
     /// Each name once, in the order its books first name it; never `Unknown Author`.

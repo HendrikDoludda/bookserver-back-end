@@ -20,19 +20,25 @@ pub struct ProviderSummary {
 pub struct CandidatesQuery {
     /// What to search for; absent means the series' name.
     pub query: Option<String>,
+    /// Whom to ask; absent means the series' own provider.
+    pub provider: Option<MetadataProvider>,
 }
 
-/// `PUT /api/v1/series/{id}/metadata_source`: the entry of the series' provider it is.
+/// `PUT /api/v1/series/{id}/metadata_source`: the entry it is, of `provider` — absent, or `null`,
+/// for the series' own.
 #[derive(Debug, Deserialize)]
 pub struct MetadataSourceChoice {
     pub external_id: String,
+    #[serde(default)]
+    pub provider: Option<MetadataProvider>,
 }
 
-/// `GET /api/v1/series/{id}/metadata/candidates`: the provider asked, what it was asked for, and
-/// what it found, best first.
+/// `GET /api/v1/series/{id}/metadata/candidates`: the provider asked, the providers the series may
+/// be looked up through — its own first — what it was asked for, and what it found, best first.
 #[derive(Debug, Serialize)]
 pub struct MetadataCandidates {
-    pub provider: &'static str,
+    pub provider: MetadataProvider,
+    pub providers: Vec<MetadataProvider>,
     pub query: String,
     pub candidates: Vec<CandidateMatch>,
 }

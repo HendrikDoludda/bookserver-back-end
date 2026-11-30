@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, ToSql};
 
-use super::{clear, Candidate, ClearedSeries};
+use super::{clear_with_provider, Candidate, ClearedSeries};
 use crate::{
     database_related_scripts::db_metadata,
     db::Database,
@@ -59,8 +59,8 @@ pub fn merge(
     now: i64,
 ) -> Result<(), AppErrors> {
     // Cleared again in the transaction: while the provider was asked, the series may have been
-    // deleted, or marked sensitive.
-    let series = clear(conn, cleared.series_id())?;
+    // deleted, or marked sensitive. Through the same provider, which the match then records.
+    let series = clear_with_provider(conn, cleared.series_id(), Some(cleared.provider()))?;
     let series_id = series.series_id();
     let replace = mode != MergeMode::FillGaps;
 
@@ -188,6 +188,7 @@ mod tests {
     use super::*;
     use crate::{
         error_types::{DatabaseError, MetadataError},
+        metadata::{clear, MetadataProvider},
         test_support::memory_connection,
     };
     use rusqlite::params;
@@ -311,6 +312,42 @@ mod tests {
 
     fn texts(row: (&str, &str, &str)) -> (String, String, String) {
         (row.0.to_string(), row.1.to_string(), row.2.to_string())
+    }
+
+    #[test]
+    fn a_match_records_the_provider_its_lookup_asked_not_the_series_own() {
+        let conn = memory_connection();
+        let series = manga_series(&conn, None, (None, None));
+        conn.execute(
+            "INSERT INTO library (library_name, library_type) VALUES ('Favourites', 'books')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+            [conn.last_insert_rowid(), series],
+        )
+        .unwrap();
+        let asked =
+            clear_with_provider(&conn, series, Some(MetadataProvider::OpenLibrary)).unwrap();
+        assert_eq!(
+            clear(&conn, series).unwrap().provider(),
+            MetadataProvider::AniList,
+            "its own"
+        );
+
+        merge(
+            &conn,
+            &asked,
+            &berserk(),
+            None,
+            MatchedBy::Admin,
+            MergeMode::ReplaceAll,
+            NOW,
+        )
+        .unwrap();
+
+        assert_eq!(source(&conn, series).unwrap().0, "openlibrary");
     }
 
     #[test]

@@ -8,9 +8,9 @@ use crate::{
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, MetadataError},
     metadata::{
-        clear,
+        clear_with_provider,
         merge::{merge, MatchedBy, MergeMode},
-        Caller, Kept, MetadataProviders, TitleMatch,
+        Caller, Kept, MetadataProvider, MetadataProviders, TitleMatch,
     },
     scanner::cover_image_retriever::Covers,
 };
@@ -18,25 +18,28 @@ use crate::{
 /// As long as a series' name may be (`checked_name`), so a name is always a search.
 const MAX_QUERY_CHARS: usize = 200;
 
-/// What the series' provider finds for `query` — by default the series' name — each candidate
-/// marked when one of its titles is the query, exactly or but for spaces and punctuation, and with
-/// its cover address only when that lies on the provider's image host. Changes no series; the answer is kept for the next lookup.
+/// What `provider` — by default the series' own — finds for `query` — by default the series'
+/// name — each candidate marked when one of its titles is the query, exactly or but for spaces and
+/// punctuation, and with its cover address only when that lies on the provider's image host.
+/// Changes no series; the answer is kept for the next lookup.
 pub async fn candidates(
     db: Arc<Database>,
     providers: &MetadataProviders,
     series_id: i64,
     query: Option<String>,
+    provider: Option<MetadataProvider>,
     now: SystemTime,
 ) -> Result<MetadataCandidates, AppErrors> {
     let series = Arc::clone(&db)
-        .read(move |conn| clear(conn, series_id))
+        .read(move |conn| clear_with_provider(conn, series_id, provider))
         .await?;
     let query = checked_query(query.as_deref().unwrap_or(series.name()))?;
     let found = providers
         .search(&db, &series, &query, Caller::Admin, Kept::Use, now)
         .await?;
     Ok(MetadataCandidates {
-        provider: series.provider().as_str(),
+        provider: series.provider(),
+        providers: series.providers().to_vec(),
         candidates: found
             .into_iter()
             .map(|mut candidate| {
@@ -55,19 +58,21 @@ pub async fn candidates(
     })
 }
 
-/// Matches the series to its provider's entry `external_id`, as an admin confirms a candidate:
-/// every field the entry has replaces the series' and its books', and its cover, fetched into
-/// `covers`, the series' own. A cover that can't be fetched is logged and left out.
+/// Matches the series to the entry `external_id` of `provider` — by default its own — as an admin
+/// confirms a candidate: every field the entry has replaces the series' and its books', and its
+/// cover, fetched into `covers`, the series' own. A cover that can't be fetched is logged and left
+/// out.
 pub async fn confirm(
     db: Arc<Database>,
     providers: &MetadataProviders,
     covers: &Covers,
     series_id: i64,
     external_id: String,
+    provider: Option<MetadataProvider>,
     now: SystemTime,
 ) -> Result<(), AppErrors> {
     let series = Arc::clone(&db)
-        .read(move |conn| clear(conn, series_id))
+        .read(move |conn| clear_with_provider(conn, series_id, provider))
         .await?;
     let entry = providers
         .fetch(&db, &series, &external_id, Caller::Admin, Kept::Use, now)

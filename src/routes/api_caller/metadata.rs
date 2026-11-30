@@ -32,12 +32,13 @@ pub async fn list_metadata_providers(_admin: AdminSession) -> Json<Vec<ProviderS
     )
 }
 
-/// `GET /api/v1/series/{id}/metadata/candidates?query=`: the candidates the series' provider finds
-/// for `query` — by default the series' name — each marked `exact_match` when one of its titles is
-/// the query, exactly or but for spaces and punctuation, its `cover_url` null unless it lies on
-/// the provider's image host. 409
-/// `sensitive_item` or `no_metadata_provider`, 400 `invalid_query`, 503 `provider_rate_limited`
-/// with `Retry-After`, 502 `provider_unavailable`.
+/// `GET /api/v1/series/{id}/metadata/candidates?query=&provider=`: the candidates `provider` — by
+/// default the series' own — finds for `query` — by default the series' name — each marked
+/// `exact_match` when one of its titles is the query, exactly or but for spaces and punctuation,
+/// its `cover_url` null unless it lies on the provider's image host; with the providers the series
+/// may be looked up through, its own first. 409 `sensitive_item` or `no_metadata_provider`, 400
+/// `invalid_query` or `invalid_metadata_provider`, 503 `provider_rate_limited` with
+/// `Retry-After`, 502 `provider_unavailable`.
 pub async fn get_metadata_candidates(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
@@ -46,16 +47,24 @@ pub async fn get_metadata_candidates(
     QueryParams(query): QueryParams<CandidatesQuery>,
 ) -> Result<Json<MetadataCandidates>, AppErrors> {
     Ok(Json(
-        metadata_lookup::candidates(db, &providers, series_id, query.query, SystemTime::now())
-            .await?,
+        metadata_lookup::candidates(
+            db,
+            &providers,
+            series_id,
+            query.query,
+            query.provider,
+            SystemTime::now(),
+        )
+        .await?,
     ))
 }
 
-/// `PUT /api/v1/series/{id}/metadata_source` with `{"external_id"}`: the series is that entry of
-/// its provider, which is fetched and merged — every field it has replaces the series' and its
-/// books', and its cover becomes the series' own. 204, also when the cover can't be fetched; 409 `sensitive_item` or `no_metadata_provider`, 400 `invalid_external_id`, 404
-/// `candidate_not_found`, 503 `provider_rate_limited` with `Retry-After`, 502
-/// `provider_unavailable`.
+/// `PUT /api/v1/series/{id}/metadata_source` with `{"external_id", "provider"?}`: the series is
+/// that entry of `provider` — by default its own — which is fetched and merged: every field it has
+/// replaces the series' and its books', and its cover becomes the series' own. 204, also when the
+/// cover can't be fetched; 409 `sensitive_item` or `no_metadata_provider`, 400
+/// `invalid_external_id` or `invalid_metadata_provider`, 404 `candidate_not_found`, 503
+/// `provider_rate_limited` with `Retry-After`, 502 `provider_unavailable`.
 pub async fn choose_metadata_source(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
@@ -70,6 +79,7 @@ pub async fn choose_metadata_source(
         &covers,
         series_id,
         choice.external_id,
+        choice.provider,
         SystemTime::now(),
     )
     .await?;

@@ -151,8 +151,8 @@ pub async fn books_of_series(
 }
 
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
-/// finished, its score, and its books' authors and tags, each once in the order the books in
-/// reading order first name them; 404 `not_found` for one that doesn't exist.
+/// finished, its match's provider and score, and its books' authors and tags, each once in the
+/// order the books in reading order first name them; 404 `not_found` for one that doesn't exist.
 pub async fn series_details(
     db: Arc<Database>,
     user_id: i64,
@@ -163,9 +163,11 @@ pub async fn series_details(
         let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
         let books = Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
         let progress = db_reading_progress::of_series(conn, user_id, series_id)?;
+        let (metadata_provider, score) = db_metadata::match_of(conn, series_id)?;
         Ok(SeriesDetails {
             finished_count: progress.values().filter(|one| one.finished).count() as i64,
-            score: db_metadata::score_of(conn, series_id)?,
+            metadata_provider,
+            score,
             authors: first_of_each(
                 books
                     .iter()

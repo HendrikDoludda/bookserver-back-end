@@ -209,15 +209,22 @@ pub fn scores_in_library(
     rows.collect::<Result<_, _>>().map_err(failed())
 }
 
-/// The score of the series' match; none without a match, or for a match without one.
-pub fn score_of(conn: &Connection, series_id: i64) -> Result<Option<i64>, DatabaseError> {
+/// The provider of the series' match and its score; both none without a match — the provider for
+/// a name no provider has, the score for a match without one.
+pub fn match_of(
+    conn: &Connection,
+    series_id: i64,
+) -> Result<(Option<MetadataProvider>, Option<i64>), DatabaseError> {
     conn.query_row(
-        "SELECT score FROM series_metadata_sources WHERE series_id = ?1",
+        "SELECT provider, score FROM series_metadata_sources WHERE series_id = ?1",
         [series_id],
-        |row| row.get::<_, Option<i64>>(0),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
     )
     .optional()
-    .map(Option::flatten)
+    .map(|found| match found {
+        Some((provider, score)) => (MetadataProvider::from_name(&provider), score),
+        None => (None, None),
+    })
     .map_err(logged(
         "reading",
         "series_metadata_sources",

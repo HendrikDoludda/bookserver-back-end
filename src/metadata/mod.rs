@@ -122,13 +122,14 @@ fn preferred(providers: impl Iterator<Item = MetadataProvider>) -> Option<Metada
     })
 }
 
-/// A series that may be looked up online, and the provider that describes it. Only [`clear`]
-/// makes one, so a lookup that takes it can't skip its checks.
+/// A series that may be looked up online, and the provider that describes it. Only
+/// [`clear_with_provider`] makes one, so a lookup that takes it can't skip its checks.
 #[derive(Debug, Clone)]
 pub struct ClearedSeries {
     series_id: i64,
     name: String,
     provider: MetadataProvider,
+    providers: Vec<MetadataProvider>,
     includes_adult: bool,
 }
 
@@ -142,8 +143,16 @@ impl ClearedSeries {
         &self.name
     }
 
+    /// The provider this lookup asks.
     pub fn provider(&self) -> MetadataProvider {
         self.provider
+    }
+
+    /// Every provider the series may be looked up through: its own first — the one it is looked up
+    /// through when none is asked for — then the others its libraries' types have, most
+    /// specialised first.
+    pub fn providers(&self) -> &[MetadataProvider] {
+        &self.providers
     }
 
     /// Whether a lookup may answer entries its provider marks adult: one of the series' libraries
@@ -153,27 +162,49 @@ impl ClearedSeries {
     }
 }
 
-/// The series `series_id`, cleared for an online lookup through the provider its libraries look
-/// their series up through — the `preferred` one when they name several. Refused when it is
-/// sensitive — by its own flag or that of a library it is in, and nothing overrides that — or when
-/// none of its libraries is of a type a provider covers.
+/// The series `series_id`, cleared for an online lookup through its own provider, as
+/// [`clear_with_provider`] clears it when none is asked for.
 pub fn clear(conn: &Connection, series_id: i64) -> Result<ClearedSeries, AppErrors> {
+    clear_with_provider(conn, series_id, None)
+}
+
+/// The series `series_id`, cleared for an online lookup through `asked`, which one of its
+/// libraries' types must have; else through its own provider — its libraries' own, the
+/// `preferred` one when they name several. Refused when it is sensitive — by its own flag or that
+/// of a library it is in, and nothing overrides that, checked first — when none of its libraries
+/// is of a type a provider covers, and when `asked` is a provider none of their types has.
+pub fn clear_with_provider(
+    conn: &Connection,
+    series_id: i64,
+    asked: Option<MetadataProvider>,
+) -> Result<ClearedSeries, AppErrors> {
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
     if Database::series_is_sensitive_with_connection(conn, series_id)? {
         return Err(MetadataError::SensitiveItem.into());
     }
-    let provider = preferred(
-        Database::libraries_of_series_with_connection(conn, series_id)?
-            .into_iter()
-            .filter_map(|library| {
-                provider_of_library(library.library_type, library.metadata_provider)
-            }),
-    )
-    .ok_or(MetadataError::NoProvider)?;
+    let libraries = Database::libraries_of_series_with_connection(conn, series_id)?;
+    let own = preferred(libraries.iter().filter_map(|library| {
+        provider_of_library(library.library_type, library.metadata_provider)
+    }));
+    let mut providers: Vec<MetadataProvider> = own.into_iter().collect();
+    for provider in MetadataProvider::ALL {
+        let described = libraries
+            .iter()
+            .any(|library| providers_for(library.library_type).contains(&provider));
+        if described && !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
+    let provider = match asked {
+        Some(asked) if providers.contains(&asked) => asked,
+        Some(_) => return Err(MetadataError::InvalidProvider.into()),
+        None => own.ok_or(MetadataError::NoProvider)?,
+    };
     Ok(ClearedSeries {
         series_id,
         name: series.name,
         provider,
+        providers,
         includes_adult: Database::series_adult_metadata_with_connection(conn, series_id)?,
     })
 }
@@ -597,6 +628,61 @@ mod tests {
                 (MetadataProvider::AniList, vec![LibraryType::Manga]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
             ]
+        );
+    }
+
+    #[test]
+    fn a_series_may_be_asked_for_by_any_provider_its_libraries_types_have_its_own_listed_first() {
+        let conn = memory_connection();
+        let favourites = library(&conn, "books", false);
+        let manga = library(&conn, "manga", false);
+        let vinland = series(&conn, "Vinland Saga", false, &[favourites, manga]);
+        let both = [MetadataProvider::AniList, MetadataProvider::OpenLibrary];
+
+        let own = clear(&conn, vinland).unwrap();
+        assert_eq!(own.provider(), MetadataProvider::AniList);
+        assert_eq!(own.providers(), both);
+
+        let asked =
+            clear_with_provider(&conn, vinland, Some(MetadataProvider::OpenLibrary)).unwrap();
+        assert_eq!(asked.provider(), MetadataProvider::OpenLibrary);
+        assert_eq!(asked.providers(), both, "its own still first");
+        assert_eq!(asked.name(), "Vinland Saga");
+    }
+
+    #[test]
+    fn a_provider_none_of_the_series_libraries_types_has_is_refused_but_only_after_sensitivity() {
+        let conn = memory_connection();
+        let books = library(&conn, "books", false);
+        let documents = library(&conn, "documents", false);
+        let gatsby = series(&conn, "The Great Gatsby", false, &[books]);
+        let letters = series(&conn, "Letters", false, &[documents]);
+        let tax = series(&conn, "Tax forms", true, &[books]);
+
+        for id in [gatsby, letters] {
+            assert!(matches!(
+                refusal(clear_with_provider(
+                    &conn,
+                    id,
+                    Some(MetadataProvider::AniList)
+                )),
+                AppErrors::Metadata(MetadataError::InvalidProvider)
+            ));
+        }
+        assert_eq!(
+            clear(&conn, gatsby).unwrap().providers(),
+            [MetadataProvider::OpenLibrary]
+        );
+        assert!(
+            matches!(
+                refusal(clear_with_provider(
+                    &conn,
+                    tax,
+                    Some(MetadataProvider::AniList)
+                )),
+                AppErrors::Metadata(MetadataError::SensitiveItem)
+            ),
+            "never tells which providers a sensitive series has"
         );
     }
 
