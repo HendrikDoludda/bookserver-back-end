@@ -88,7 +88,8 @@ pub struct RunningBulkPass {
 pub enum BulkPassOutcome {
     /// It looked up every series in its scope.
     Completed,
-    /// The provider failed five lookups in a row, so it stopped.
+    /// It looked up every series in its scope, but a provider failed five lookups in a row, so the
+    /// pass asked it no more.
     ProviderUnavailable,
     /// It stopped early — the database couldn't be read, or it panicked.
     Failed,

@@ -35,7 +35,7 @@ use http::Endpoint;
 const ADMIN_WAIT: Duration = Duration::from_secs(10);
 
 /// An online source of series metadata.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MetadataProvider {
     AniList,
     OpenLibrary,

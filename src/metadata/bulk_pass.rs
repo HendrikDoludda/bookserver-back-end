@@ -3,7 +3,12 @@
 //! books' authors. A fill looks up the series never matched and fills only what they lack; a
 //! re-match looks up every series an admin didn't match, asks afresh, and replaces their details.
 
-use std::{collections::BTreeSet, future::Future, sync::Arc, time::SystemTime};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    future::Future,
+    sync::Arc,
+    time::SystemTime,
+};
 
 use rusqlite::Connection;
 
@@ -11,7 +16,8 @@ use super::{
     clear,
     merge::{merge, MatchedBy, MergeMode},
     metadata_jobs::{MetadataJobs, ProgressReporter},
-    provider_for, Caller, Candidate, ClearedSeries, Kept, MetadataProviders, TitleMatch,
+    provider_for, Caller, Candidate, ClearedSeries, Kept, MetadataProvider, MetadataProviders,
+    TitleMatch,
 };
 use crate::{
     data_models::metadata_model::{
@@ -25,8 +31,8 @@ use crate::{
     scanner::{cover_image_retriever::Covers, folder_scanner::match_key},
 };
 
-/// A provider that failed this many lookups in a row is taken to be down: the pass stops rather
-/// than wait out a timeout for every series left.
+/// A provider that failed this many lookups in a row is taken to be down: the pass asks it no more
+/// rather than wait out a timeout for each of its series left.
 const FAILURES_IN_A_ROW: usize = 5;
 
 /// The scope of a pass over the library `library_id`. Refused for a sensitive library, and for
@@ -74,8 +80,9 @@ fn merge_mode(mode: BulkPassMode) -> MergeMode {
 }
 
 /// Deletes the cached answers no longer fresh, then looks up each series in `scope` that `mode`
-/// picks — never matched, or not matched by an admin — one after another at the provider's pace,
-/// and reports after each.
+/// picks — never matched, or not matched by an admin — one after another at its provider's pace,
+/// and reports after each. A provider that failed `FAILURES_IN_A_ROW` lookups in a row is asked no
+/// more: its series left count as failed, and the others' are looked up as before.
 async fn run(
     db: Arc<Database>,
     providers: MetadataProviders,
@@ -108,31 +115,50 @@ async fn run(
         ..BulkPassProgress::default()
     };
     reporter.report(progress);
-    let mut failures_in_a_row = 0;
+    let mut failures_in_a_row: HashMap<MetadataProvider, usize> = HashMap::new();
+    let mut given_up: HashSet<MetadataProvider> = HashSet::new();
     for series_id in series_ids {
-        let outcome = look_up(&db, &providers, &covers, series_id, mode, SystemTime::now()).await;
+        let (outcome, provider) = look_up(
+            &db,
+            &providers,
+            &covers,
+            series_id,
+            mode,
+            &given_up,
+            SystemTime::now(),
+        )
+        .await;
         match outcome {
             SeriesOutcome::Matched => progress.matched += 1,
             SeriesOutcome::Unmatched => progress.unmatched += 1,
             SeriesOutcome::Sensitive => progress.sensitive += 1,
             SeriesOutcome::NoProvider => progress.no_provider += 1,
             SeriesOutcome::Skipped => {}
-            SeriesOutcome::ProviderFailed | SeriesOutcome::Failed => progress.failed += 1,
+            SeriesOutcome::ProviderFailed
+            | SeriesOutcome::ProviderGivenUp
+            | SeriesOutcome::Failed => progress.failed += 1,
         }
-        failures_in_a_row = match outcome {
-            SeriesOutcome::Matched | SeriesOutcome::Unmatched => 0,
-            SeriesOutcome::ProviderFailed => failures_in_a_row + 1,
-            _ => failures_in_a_row,
-        };
+        if let Some(provider) = provider {
+            let failures = failures_in_a_row.entry(provider).or_default();
+            match outcome {
+                SeriesOutcome::Matched | SeriesOutcome::Unmatched => *failures = 0,
+                SeriesOutcome::ProviderFailed => *failures += 1,
+                _ => {}
+            }
+            if *failures == FAILURES_IN_A_ROW && given_up.insert(provider) {
+                tracing::warn!(
+                    "The bulk pass asks {} no more: it failed {FAILURES_IN_A_ROW} lookups in a row",
+                    provider.as_str()
+                );
+            }
+        }
         reporter.report(progress);
-        if failures_in_a_row == FAILURES_IN_A_ROW {
-            tracing::warn!(
-                "The bulk pass stopped: the provider failed {FAILURES_IN_A_ROW} lookups in a row"
-            );
-            return BulkPassOutcome::ProviderUnavailable;
-        }
     }
-    BulkPassOutcome::Completed
+    if given_up.is_empty() {
+        BulkPassOutcome::Completed
+    } else {
+        BulkPassOutcome::ProviderUnavailable
+    }
 }
 
 /// What looking up one series came to.
@@ -146,29 +172,52 @@ enum SeriesOutcome {
     Skipped,
     /// The provider failed — for a 429, a second time.
     ProviderFailed,
+    /// Not asked: its provider is one the pass gave up on.
+    ProviderGivenUp,
     /// Something else failed: the database, mostly.
     Failed,
 }
 
-/// Looks the series up and merges its single best match, as `look_up_and_merge` does, and says
-/// what that came to.
+/// Clears the series, then looks it up and merges its single best match, as `look_up_and_merge`
+/// does — unless its provider is one of `given_up`. Says what that came to, and through which
+/// provider once the series was cleared.
 async fn look_up(
     db: &Arc<Database>,
     providers: &MetadataProviders,
     covers: &Covers,
     series_id: i64,
     mode: BulkPassMode,
+    given_up: &HashSet<MetadataProvider>,
     now: SystemTime,
-) -> SeriesOutcome {
-    match look_up_and_merge(db, providers, covers, series_id, mode, now).await {
+) -> (SeriesOutcome, Option<MetadataProvider>) {
+    let series = match Arc::clone(db)
+        .read(move |conn| clear(conn, series_id))
+        .await
+    {
+        Ok(series) => series,
+        Err(err) => return (outcome_of(err), None),
+    };
+    let provider = series.provider();
+    if given_up.contains(&provider) {
+        return (SeriesOutcome::ProviderGivenUp, Some(provider));
+    }
+    let outcome = match look_up_and_merge(db, providers, covers, series, mode, now).await {
         Ok(outcome) => outcome,
-        Err(AppErrors::Metadata(MetadataError::SensitiveItem)) => SeriesOutcome::Sensitive,
-        Err(AppErrors::Metadata(MetadataError::NoProvider)) => SeriesOutcome::NoProvider,
-        Err(AppErrors::Database(DatabaseError::EntryNotFound)) => SeriesOutcome::Skipped,
-        Err(AppErrors::Metadata(
+        Err(err) => outcome_of(err),
+    };
+    (outcome, Some(provider))
+}
+
+/// What a lookup that failed with `err` came to.
+fn outcome_of(err: AppErrors) -> SeriesOutcome {
+    match err {
+        AppErrors::Metadata(MetadataError::SensitiveItem) => SeriesOutcome::Sensitive,
+        AppErrors::Metadata(MetadataError::NoProvider) => SeriesOutcome::NoProvider,
+        AppErrors::Database(DatabaseError::EntryNotFound) => SeriesOutcome::Skipped,
+        AppErrors::Metadata(
             MetadataError::RateLimited { .. } | MetadataError::ProviderUnavailable,
-        )) => SeriesOutcome::ProviderFailed,
-        Err(_) => SeriesOutcome::Failed,
+        ) => SeriesOutcome::ProviderFailed,
+        _ => SeriesOutcome::Failed,
     }
 }
 
@@ -184,7 +233,7 @@ where
     }
 }
 
-/// Searches the series' provider for the series' name and, when exactly one of the [`best_matches`]
+/// Searches the cleared series' provider for its name and, when exactly one of the [`best_matches`]
 /// remains — or, of several, exactly one is by an author of one of the series' books — merges it
 /// as `mode` merges, as an automatic match, which is logged; fetched whole first from a provider
 /// whose search lacks fields. Its cover is fetched only for a series that shows none. With no
@@ -193,13 +242,11 @@ async fn look_up_and_merge(
     db: &Arc<Database>,
     providers: &MetadataProviders,
     covers: &Covers,
-    series_id: i64,
+    series: ClearedSeries,
     mode: BulkPassMode,
     now: SystemTime,
 ) -> Result<SeriesOutcome, AppErrors> {
-    let series = Arc::clone(db)
-        .read(move |conn| clear(conn, series_id))
-        .await?;
+    let series_id = series.series_id();
     let kept = kept_answers(mode);
     let found = once_more_if_limited(|| {
         providers.search(db, &series, series.name(), Caller::BulkPass, kept, now)
@@ -719,11 +766,15 @@ mod tests {
             &covers,
             berserk,
             BulkPassMode::FillGaps,
+            &HashSet::new(),
             SystemTime::now(),
         ))
         .await;
 
-        assert_eq!(outcome, SeriesOutcome::Matched);
+        assert_eq!(
+            outcome,
+            (SeriesOutcome::Matched, Some(MetadataProvider::AniList))
+        );
         assert!(
             logs.contains(&format!(
                 "Series {berserk} (\"Berserk\") was matched automatically to anilist entry 30002"
@@ -837,7 +888,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn five_failed_lookups_in_a_row_stop_the_pass() {
+    async fn a_provider_that_failed_five_lookups_in_a_row_is_asked_no_more() {
         let temp = TempDatabase::open();
         numbered_series(&temp, 7);
         let stub = ProviderStub::replying(|_| failing()).await;
@@ -845,8 +896,48 @@ mod tests {
         let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
 
         assert_eq!(last.outcome, BulkPassOutcome::ProviderUnavailable);
-        assert_eq!(last.progress, counted(7, 0, 0, 0, 0, 5));
+        assert_eq!(
+            last.progress,
+            counted(7, 0, 0, 0, 0, 7),
+            "the two never asked count as failed too"
+        );
         assert_eq!(searches(&stub), ["S1", "S2", "S3", "S4", "S5"]);
+    }
+
+    #[tokio::test]
+    async fn a_provider_given_up_on_leaves_the_others_asked_and_their_answers_leave_its_count() {
+        let temp = TempDatabase::open();
+        // In turns, so each AniList failure but the first follows an answer from Open Library.
+        temp.db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let books = library(conn, "books", false);
+                for number in 1..=7 {
+                    series(conn, &format!("Manga {number}"), false, &[manga]);
+                    series(conn, &format!("Book {number}"), false, &[books]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let stub = ProviderStub::routing(|uri| {
+            if uri.starts_with("/search.json") {
+                (StatusCode::OK, json!({ "docs": [] }).to_string()).into_response()
+            } else {
+                failing()
+            }
+        })
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::ProviderUnavailable);
+        assert_eq!(last.progress, counted(14, 0, 7, 0, 0, 7));
+        let (open_library, anilist): (Vec<_>, Vec<_>) = stub
+            .seen()
+            .into_iter()
+            .partition(|request| request.uri.starts_with("/search.json"));
+        assert_eq!(anilist.len(), 5, "asked no more after its fifth failure");
+        assert_eq!(open_library.len(), 7, "asked for every books series");
     }
 
     #[tokio::test]
