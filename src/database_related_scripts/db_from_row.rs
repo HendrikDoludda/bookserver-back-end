@@ -27,16 +27,7 @@ impl FromRow for BookMetadata {
             .map(|size| size as u64);
 
         let time = read_optional_time(row, "last_modified")?;
-
-        // `"".split(',')` yields one empty piece, so empty pieces are dropped: no tags reads
-        // back as none.
-        let tags: Vec<String> = row
-            .get::<_, String>("tags")?
-            .split(',')
-            .map(str::trim)
-            .filter(|tag| !tag.is_empty())
-            .map(String::from)
-            .collect();
+        let tags = read_tags(&row.get::<_, String>("tags")?);
 
         Ok(Self {
             title: row.get("title")?,
@@ -60,6 +51,18 @@ impl FromRow for BookMetadata {
             fingerprint: row.get("fingerprint")?,
         })
     }
+}
+
+/// The tags `books.tags` stores, joined by commas: each trimmed.
+pub(crate) fn read_tags(stored: &str) -> Vec<String> {
+    // `"".split(',')` yields one empty piece, so empty pieces are dropped: no tags reads back as
+    // none.
+    stored
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 impl FromRow for Directory {

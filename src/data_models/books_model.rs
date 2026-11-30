@@ -264,24 +264,32 @@ pub enum BookOrder {
     Added,
 }
 
-/// `GET /libraries/{id}/series`'s query string: a field left out takes its default — by name, the
-/// whole list.
+/// `GET /libraries/{id}/series`'s query string: a field left out takes its default — by name, no
+/// filter, the whole list.
 // Each list names `limit` and `offset` itself: through `#[serde(flatten)]` a query string's values
 // arrive as text, and a number then no longer parses.
 #[derive(Debug, Default, Deserialize)]
 pub struct SeriesListQuery {
     #[serde(default)]
     pub sort: SeriesOrder,
+    /// Only the series the calling user finished, or only the others.
+    pub finished: Option<bool>,
+    /// Only the series with a book that has this tag; empty counts as left out.
+    pub tag: Option<String>,
+    /// Only the series with a book by this author; empty counts as left out.
+    pub author: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
 
 /// `GET /series/{id}/books`'s query string: a field left out takes its default — reading order,
-/// the whole list.
+/// no filter, the whole list.
 #[derive(Debug, Default, Deserialize)]
 pub struct BookListQuery {
     #[serde(default)]
     pub sort: BookOrder,
+    /// Only the books the calling user finished, or only the others.
+    pub finished: Option<bool>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }

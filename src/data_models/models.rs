@@ -325,6 +325,15 @@ pub struct BookMetadata {
     pub fingerprint: Option<String>,
 }
 
+/// A book's author and tags, with the series it is in: what the browse filters match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthorAndTags {
+    pub series_id: i64,
+    /// As stored: several names joined by ", ".
+    pub author: String,
+    pub tags: Vec<String>,
+}
+
 pub enum BookDatabaseColumns {
     Title,
     Author,

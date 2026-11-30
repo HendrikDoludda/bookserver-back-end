@@ -22,11 +22,11 @@ use crate::{
         helpers::{method_not_allowed, not_found, not_implemented, ping_server},
         library::{
             add_library, add_series_to_library, choose_library_cover, choose_series_cover,
-            delete_library, delete_series, get_cover, get_libraries, get_page, get_pages,
-            get_progress, get_series_children, get_series_in_library, list_series, merge_series,
-            remove_series_from_library, request_file, reset_library_cover, reset_series_cover,
-            retrieve_metadata, save_progress, set_reading_mode, started_books, update_library,
-            update_series,
+            delete_library, delete_series, get_cover, get_libraries, get_library_authors,
+            get_library_tags, get_page, get_pages, get_progress, get_series_children,
+            get_series_in_library, list_series, merge_series, remove_series_from_library,
+            request_file, reset_library_cover, reset_series_cover, retrieve_metadata,
+            save_progress, set_reading_mode, started_books, update_library, update_series,
         },
         locales::{get_translations, list_locales},
         metadata::{
@@ -69,6 +69,8 @@ pub fn set_up_routes() -> Router<AppState> {
             delete(delete_library).patch(update_library),
         )
         .route("/libraries/{id}/series", get(get_series_in_library))
+        .route("/libraries/{id}/tags", get(get_library_tags))
+        .route("/libraries/{id}/authors", get(get_library_authors))
         .route(
             "/libraries/{id}/series/{series_id}",
             put(add_series_to_library).delete(remove_series_from_library),
@@ -1420,7 +1422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_browse_list_refuses_an_order_or_a_page_it_does_not_know() {
+    async fn a_browse_list_refuses_an_order_a_filter_or_a_page_it_does_not_know() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
         let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
@@ -1434,8 +1436,12 @@ mod tests {
             "/api/v1/libraries/1/series?limit=-1",
             "/api/v1/libraries/1/series?offset=first",
             "/api/v1/libraries/1/series?limit=1&limit=2",
+            "/api/v1/libraries/1/series?finished=maybe",
+            "/api/v1/libraries/1/series?finished=1",
+            "/api/v1/libraries/1/series?tag=a&tag=b",
             "/api/v1/series/1/books?sort=name",
             "/api/v1/series/1/books?limit=0",
+            "/api/v1/series/1/books?finished=yes",
         ] {
             let (status, _, body) = call(&app, authorized("GET", uri, &member, None)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
@@ -1455,6 +1461,258 @@ mod tests {
             StatusCode::UNAUTHORIZED,
             "the session is checked first"
         );
+    }
+
+    #[tokio::test]
+    async fn a_library_s_series_filter_by_what_the_user_finished_by_tag_and_by_author() {
+        let temp = TempDatabase::open();
+        let (library, [berserk_1, berserk_2, _monster, pluto, _haikyu]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('/manga', 'books')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                for name in ["Berserk", "Monster", "Pluto", "Haikyu", "Empty"] {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                        .unwrap();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, conn.last_insert_rowid()],
+                    )
+                    .unwrap();
+                }
+                let book = |series: &str, volume: i64, author: &str, tags: &str| {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         volume_number, series) VALUES (?1, ?2, 'cbz', 'Unknown', ?3, ?4, ?5, \
+                         (SELECT id FROM series WHERE name = ?1))",
+                        rusqlite::params![
+                            series,
+                            author,
+                            tags,
+                            format!("/manga/{series} v{volume}.cbz"),
+                            volume
+                        ],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                let books = [
+                    book("Berserk", 1, "Kentarou Miura", "Action,Dark Fantasy"),
+                    book("Berserk", 2, "Kentarou Miura", "Action,Dark Fantasy"),
+                    book("Monster", 1, "Naoki Urasawa", "Mystery"),
+                    book(
+                        "Pluto",
+                        1,
+                        "Naoki Urasawa, Takashi Nagasaki",
+                        "Mystery,Sci-Fi",
+                    ),
+                    book("Haikyu", 1, "Unknown Author", "Action Comedy,Sports"),
+                ];
+                Ok((library, books))
+            })
+            .unwrap();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        for book in [berserk_1, berserk_2, pluto] {
+            let uri = format!("/api/v1/books/{book}/progress");
+            let body = serde_json::json!({ "finished": true });
+            let (status, _, _) = call(&app, authorized("PATCH", &uri, &alice, Some(body))).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let names = |query: &str, token: &str| {
+            let uri = format!("/api/v1/libraries/{library}/series{query}");
+            let (app, token) = (app.clone(), token.to_string());
+            async move { field_of_each(&app, &uri, &token, "name").await }
+        };
+
+        assert_eq!(names("?finished=true", &alice).await, ["Berserk", "Pluto"]);
+        assert_eq!(
+            names("?finished=false", &alice).await,
+            ["Empty", "Haikyu", "Monster"]
+        );
+        assert!(
+            names("?finished=true", &bob).await.is_empty(),
+            "what alice finished isn't bob's"
+        );
+        assert_eq!(names("?finished=false", &bob).await.len(), 5);
+
+        assert_eq!(
+            names("?tag=action", &bob).await,
+            ["Berserk"],
+            "a whole tag, in any case"
+        );
+        assert_eq!(names("?tag=Dark%20Fantasy", &bob).await, ["Berserk"]);
+        assert_eq!(names("?tag=MYSTERY", &bob).await, ["Monster", "Pluto"]);
+        assert_eq!(
+            names("?tag=", &bob).await.len(),
+            5,
+            "an empty tag is no filter"
+        );
+
+        assert_eq!(
+            names("?author=naoki%20urasawa", &bob).await,
+            ["Monster", "Pluto"]
+        );
+        assert_eq!(names("?author=Takashi%20Nagasaki", &bob).await, ["Pluto"]);
+        assert!(names("?author=Unknown%20Author", &bob).await.is_empty());
+
+        assert_eq!(
+            names("?finished=false&tag=mystery", &alice).await,
+            ["Monster"]
+        );
+        assert_eq!(
+            names("?tag=mystery&author=takashi%20nagasaki", &bob).await,
+            ["Pluto"]
+        );
+        assert_eq!(
+            names("?tag=mystery&sort=added&limit=1", &bob).await,
+            ["Pluto"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_series_books_filter_by_what_the_user_finished() {
+        let temp = TempDatabase::open();
+        let (series, [first, second, third]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('Berserk')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                let book = |volume: i64| {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         volume_number, series) \
+                         VALUES ('Berserk', 'Unknown Author', 'cbz', 'Unknown', '', ?1, ?2, ?3)",
+                        rusqlite::params![format!("/manga/Berserk v{volume}.cbz"), volume, series],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                Ok((series, [book(1), book(2), book(3)]))
+            })
+            .unwrap();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/books/{second}/progress");
+        let body = serde_json::json!({ "finished": true });
+        let (status, _, _) = call(&app, authorized("PATCH", &uri, &alice, Some(body))).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids = |query: &str, token: &str| {
+            let uri = format!("/api/v1/series/{series}/books{query}");
+            let (app, token) = (app.clone(), token.to_string());
+            async move { field_of_each(&app, &uri, &token, "id").await }
+        };
+
+        assert_eq!(ids("?finished=true", &alice).await, [second]);
+        assert_eq!(ids("?finished=false", &alice).await, [first, third]);
+        assert!(ids("?finished=true", &bob).await.is_empty());
+        assert_eq!(
+            ids("?finished=false&sort=added&limit=1", &alice).await,
+            [third]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_library_s_tags_and_authors_come_once_each_in_folded_order() {
+        let temp = TempDatabase::open();
+        let (manga, other) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let library = |name: &str| {
+                    conn.execute(
+                        "INSERT INTO library (library_name, library_type) VALUES (?1, 'books')",
+                        [name],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                let (manga, other) = (library("/manga"), library("/other"));
+                let book = |library: i64, series: &str, author: &str, tags: &str| {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [series])
+                        .unwrap();
+                    let series_id = conn.last_insert_rowid();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, series_id],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         series) VALUES (?1, ?2, 'cbz', 'Unknown', ?3, ?4, ?5)",
+                        rusqlite::params![
+                            series,
+                            author,
+                            tags,
+                            format!("/books/{series}.cbz"),
+                            series_id
+                        ],
+                    )
+                    .unwrap();
+                };
+                book(manga, "Berserk", "Kentarou Miura", "Action,Dark Fantasy");
+                book(
+                    manga,
+                    "Pluto",
+                    "Naoki Urasawa, Takashi Nagasaki",
+                    "action,Drama",
+                );
+                book(manga, "Monster", "naoki urasawa", "Ästhetik");
+                book(manga, "Haikyu", "Unknown Author", "");
+                book(manga, "La Parenthèse", "Élodie Durand", "");
+                book(other, "Emma", "Jane Austen", "Romance");
+                Ok((manga, other))
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let answer = |path: String| {
+            let (app, member) = (app.clone(), member.clone());
+            async move {
+                let (status, _, body) = call(&app, authorized("GET", &path, &member, None)).await;
+                assert_eq!(status, StatusCode::OK, "{path}");
+                json(&body)
+            }
+        };
+
+        assert_eq!(
+            answer(format!("/api/v1/libraries/{manga}/tags")).await,
+            serde_json::json!(["Action", "Ästhetik", "Dark Fantasy", "Drama"])
+        );
+        assert_eq!(
+            answer(format!("/api/v1/libraries/{manga}/authors")).await,
+            serde_json::json!([
+                "Élodie Durand",
+                "Kentarou Miura",
+                "Naoki Urasawa",
+                "Takashi Nagasaki"
+            ])
+        );
+        assert_eq!(
+            answer(format!("/api/v1/libraries/{other}/tags")).await,
+            serde_json::json!(["Romance"])
+        );
+        assert_eq!(
+            answer(format!("/api/v1/libraries/{other}/authors")).await,
+            serde_json::json!(["Jane Austen"])
+        );
+        let unknown = other + 100;
+        assert_eq!(
+            answer(format!("/api/v1/libraries/{unknown}/tags")).await,
+            serde_json::json!([])
+        );
+
+        let unsigned = Request::get(format!("/api/v1/libraries/{manga}/authors"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, _) = call(&app, unsigned).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -86,6 +86,26 @@ pub async fn get_series_in_library(
     ))
 }
 
+/// `GET /api/v1/libraries/{id}/tags`: the tags of the library's books, each once whatever its case,
+/// for filtering its series by.
+pub async fn get_library_tags(
+    _session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(library_id): PathParams<i64>,
+) -> Result<Json<Vec<String>>, AppErrors> {
+    Ok(Json(browse::tags_of_library(db, library_id).await?))
+}
+
+/// `GET /api/v1/libraries/{id}/authors`: the authors of the library's books, one name each and
+/// once whatever its case, for filtering its series by.
+pub async fn get_library_authors(
+    _session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(library_id): PathParams<i64>,
+) -> Result<Json<Vec<String>>, AppErrors> {
+    Ok(Json(browse::authors_of_library(db, library_id).await?))
+}
+
 /// `GET /api/v1/series/{id}/books?sort=&limit=&offset=`: the series' books, with the calling user's
 /// progress in each, each with its row id — in reading order unless `sort` is `title` or `added`,
 /// every one unless `limit` asks for a page.

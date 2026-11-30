@@ -1,7 +1,11 @@
-//! What the browse lists show — a library's series, a series' books — in the order and the page a
-//! request asks for.
+//! What the browse lists show — a library's series, a series' books — filtered, ordered and cut to
+//! the page a request asks for; and the tags and authors a library's series can be filtered by.
 
-use std::{cmp::Reverse, collections::HashMap, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -13,7 +17,7 @@ use crate::{
     database_related_scripts::{db_metadata, db_reading_progress},
     db::Database,
     error_types::AppErrors,
-    models::{BookMetadata, BookSeriesMetadata, WithId},
+    models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, WithId, UNKNOWN_AUTHOR},
 };
 
 /// The most entries a page holds.
@@ -22,17 +26,26 @@ use crate::{
 const MAX_PAGE: u32 = 500;
 
 /// A library's series as `GET /libraries/{id}/series` lists them — each with its number of books,
-/// how many of them the user finished, its score and its initial — in the order and the page
-/// `query` asks for; 400 `invalid_request` for a page it can't hold.
+/// how many of them the user finished, its score and its initial — with the filters, in the order
+/// and the page `query` asks for; 400 `invalid_request` for a page it can't hold.
 pub async fn series_of_library(
     db: Arc<Database>,
     user_id: i64,
     library_id: i64,
     query: SeriesListQuery,
 ) -> Result<Vec<WithId<LibrarySeries>>, AppErrors> {
-    let page = Page::new(query.limit, query.offset)?;
-    let order = query.sort;
-    let (mut series, newest_books) = db
+    let SeriesListQuery {
+        sort,
+        finished,
+        tag,
+        author,
+        limit,
+        offset,
+    } = query;
+    let page = Page::new(limit, offset)?;
+    let (tag, author) = (given(tag), given(author));
+    let by_books = tag.is_some() || author.is_some();
+    let (series, newest_books, books) = db
         .read(move |conn| {
             let series_ids =
                 Database::get_series_entries_in_library_with_connection(conn, library_id)?;
@@ -45,11 +58,16 @@ pub async fn series_of_library(
             let finished_counts =
                 db_reading_progress::finished_per_series_in_library(conn, user_id, library_id)?;
             let scores = db_metadata::scores_in_library(conn, library_id)?;
-            let newest_books = match order {
+            let newest_books = match sort {
                 SeriesOrder::Name => HashMap::new(),
                 SeriesOrder::Added => {
                     Database::newest_book_per_series_in_library_with_connection(conn, library_id)?
                 }
+            };
+            let books = if by_books {
+                Database::authors_and_tags_in_library_with_connection(conn, library_id)?
+            } else {
+                Vec::new()
             };
             let series = series
                 .into_iter()
@@ -66,22 +84,47 @@ pub async fn series_of_library(
                     },
                 })
                 .collect::<Vec<_>>();
-            Ok((series, newest_books))
+            Ok((series, newest_books, books))
         })
         .await?;
-    order_series(&mut series, order, &newest_books);
+    let tagged = tag.map(|tag| {
+        series_with(&books, |book| {
+            book.tags.iter().any(|one| same_text(one, &tag))
+        })
+    });
+    let by_author = author.map(|author| {
+        series_with(&books, |book| {
+            author_names(&book.author).any(|name| same_text(name, &author))
+        })
+    });
+    let mut series: Vec<_> = series
+        .into_iter()
+        .filter(|one| {
+            finished.is_none_or(|finished| is_finished(&one.data) == finished)
+                && tagged.as_ref().is_none_or(|ids| ids.contains(&one.id))
+                && by_author.as_ref().is_none_or(|ids| ids.contains(&one.id))
+        })
+        .collect();
+    order_series(&mut series, sort, &newest_books);
     Ok(page.cut(series))
 }
 
 /// A series' books as `GET /series/{id}/books` lists them — each with the user's progress in it —
-/// in the order and the page `query` asks for; 400 `invalid_request` for a page it can't hold.
+/// with the filter, in the order and the page `query` asks for; 400 `invalid_request` for a page it
+/// can't hold.
 pub async fn books_of_series(
     db: Arc<Database>,
     user_id: i64,
     series_id: i64,
     query: BookListQuery,
 ) -> Result<Vec<WithId<SeriesBook>>, AppErrors> {
-    let page = Page::new(query.limit, query.offset)?;
+    let BookListQuery {
+        sort,
+        finished,
+        limit,
+        offset,
+    } = query;
+    let page = Page::new(limit, offset)?;
     let (books, progress) = db
         .read(move |conn| {
             let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
@@ -100,9 +143,43 @@ pub async fn books_of_series(
                 book: BookSummary::from(book.data),
             },
         })
+        .filter(|book| finished.is_none_or(|finished| book.data.progress.finished == finished))
         .collect();
-    order_books(&mut books, query.sort);
+    order_books(&mut books, sort);
     Ok(page.cut(books))
+}
+
+/// The tags of a library's books, each once whatever its case, in folded order.
+pub async fn tags_of_library(db: Arc<Database>, library_id: i64) -> Result<Vec<String>, AppErrors> {
+    let books = authors_and_tags(db, library_id).await?;
+    Ok(distinct(books.into_iter().flat_map(|book| book.tags)))
+}
+
+/// The authors of a library's books — one name each, never `Unknown Author` — each once whatever
+/// its case, in folded order.
+pub async fn authors_of_library(
+    db: Arc<Database>,
+    library_id: i64,
+) -> Result<Vec<String>, AppErrors> {
+    let books = authors_and_tags(db, library_id).await?;
+    Ok(distinct(
+        books
+            .iter()
+            .flat_map(|book| author_names(&book.author))
+            .map(String::from),
+    ))
+}
+
+async fn authors_and_tags(
+    db: Arc<Database>,
+    library_id: i64,
+) -> Result<Vec<AuthorAndTags>, AppErrors> {
+    db.read(move |conn| {
+        Ok(Database::authors_and_tags_in_library_with_connection(
+            conn, library_id,
+        )?)
+    })
+    .await
 }
 
 /// The part of a list a request asks for: from `offset` on, at most `limit` entries — every one
@@ -192,6 +269,59 @@ fn order_books(books: &mut [WithId<SeriesBook>], order: BookOrder) {
         BookOrder::Title => books.sort_by_cached_key(|book| folded(&book.data.book.title)),
         BookOrder::Added => books.sort_by_key(|book| Reverse(book.id)),
     }
+}
+
+/// A filter's value, trimmed; `None` when it was left out or is empty.
+fn given(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Whether the user finished every book of a series that has any.
+fn is_finished(series: &LibrarySeries) -> bool {
+    series.series.book_count > 0 && series.finished_count >= series.series.book_count
+}
+
+/// The ids of the series with a book that `matches`.
+fn series_with(books: &[AuthorAndTags], matches: impl Fn(&AuthorAndTags) -> bool) -> HashSet<i64> {
+    books
+        .iter()
+        .filter(|book| matches(book))
+        .map(|book| book.series_id)
+        .collect()
+}
+
+/// The names a book's `author` holds, one each, without `Unknown Author`.
+// The scan and a provider's merge both join several names with ", " (`authors.rs`, `merge.rs`).
+fn author_names(author: &str) -> impl Iterator<Item = &str> {
+    author
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != UNKNOWN_AUTHOR)
+}
+
+/// Whether `a` and `b` are the same text whatever their case.
+fn same_text(a: &str, b: &str) -> bool {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
+/// `values` each once whatever its case, in folded order; of two spellings, the one that sorts
+/// first stays.
+fn distinct(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut sorted: Vec<(String, String)> = values
+        .into_iter()
+        .map(|value| (folded(&value), value))
+        .collect();
+    sorted.sort();
+    let mut seen = HashSet::new();
+    sorted
+        .into_iter()
+        .filter(|(_, value)| seen.insert(value.to_lowercase()))
+        .map(|(_, value)| value)
+        .collect()
 }
 
 #[cfg(test)]
@@ -371,5 +501,70 @@ mod tests {
                 "{limit}"
             );
         }
+    }
+
+    #[test]
+    fn a_filter_left_out_or_empty_is_no_filter_and_one_given_is_trimmed() {
+        assert_eq!(given(None), None);
+        assert_eq!(given(Some(String::new())), None);
+        assert_eq!(given(Some("  ".to_string())), None);
+        assert_eq!(
+            given(Some(" Action ".to_string())).as_deref(),
+            Some("Action")
+        );
+    }
+
+    #[test]
+    fn a_series_is_finished_once_the_user_finished_each_of_its_books() {
+        let with = |book_count, finished_count| {
+            let mut one = listed(1, "Berserk").data;
+            one.series.book_count = book_count;
+            one.finished_count = finished_count;
+            is_finished(&one)
+        };
+
+        assert!(with(3, 3));
+        assert!(!with(3, 2));
+        assert!(!with(3, 0));
+        assert!(!with(0, 0), "a series without books is never finished");
+    }
+
+    #[test]
+    fn an_author_field_holds_each_name_between_its_commas_but_never_unknown_author() {
+        let names = |author| author_names(author).collect::<Vec<_>>();
+
+        assert_eq!(
+            names("Naoki Urasawa, Takashi Nagasaki"),
+            ["Naoki Urasawa", "Takashi Nagasaki"]
+        );
+        assert_eq!(names("Kentarou Miura"), ["Kentarou Miura"]);
+        assert_eq!(names(" A ,, B "), ["A", "B"]);
+        assert!(names("Unknown Author").is_empty());
+        assert!(names("").is_empty());
+    }
+
+    #[test]
+    fn the_same_text_differs_in_case_at_most() {
+        assert!(same_text("Action", "action"));
+        assert!(same_text("ÄRGER", "ärger"));
+        assert!(!same_text("Action", "Action Comedy"));
+        assert!(!same_text("Arger", "Ärger"), "case only, not accents");
+    }
+
+    #[test]
+    fn distinct_values_come_once_whatever_their_case_in_folded_order() {
+        let values = [
+            "drama",
+            "Action",
+            "action",
+            "Ästhetik",
+            "Drama",
+            "Dark Fantasy",
+        ];
+
+        assert_eq!(
+            distinct(values.map(String::from)),
+            ["Action", "Ästhetik", "Dark Fantasy", "Drama"]
+        );
     }
 }

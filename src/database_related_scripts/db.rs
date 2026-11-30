@@ -8,10 +8,12 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior};
 use serde::Serialize;
 
-use crate::data_models::models::{Comparison, DatabaseTypes, LibraryType, QuerySeparator, WithId};
+use crate::data_models::models::{
+    AuthorAndTags, Comparison, DatabaseTypes, LibraryType, QuerySeparator, WithId,
+};
 use crate::database_related_scripts::{
-    db_delete::Delete, db_search::Search, db_update::Update, extract::Extract, insert::Insert,
-    migrations, translation_seed,
+    db_delete::Delete, db_from_row::read_tags, db_search::Search, db_update::Update,
+    extract::Extract, insert::Insert, migrations, translation_seed,
 };
 use crate::error_types::{AppErrors, DatabaseError};
 
@@ -20,8 +22,6 @@ use crate::error_types::{AppErrors, DatabaseError};
 /// connection from the pool, and a `*_with_connection` variant that runs on a
 /// caller-supplied connection so several operations can share one transaction
 /// (see [`Database::setup_new_transaction`]).
-// TODO: decide whether filtering happens here or in the frontend. Leaning towards
-// the backend: pass filter options in with the request and apply them in the query.
 pub struct Database {
     pool: r2d2::Pool<SqliteConnectionManager>,
     folder: PathBuf,
@@ -579,6 +579,38 @@ impl Database {
             rusqlite::params![library_id],
             "books",
         )
+    }
+
+    /// The author and tags of each book of a library's series.
+    pub fn authors_and_tags_in_library_with_connection(
+        conn: &Connection,
+        library_id: i64,
+    ) -> Result<Vec<AuthorAndTags>, DatabaseError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT books.series, books.author, books.tags FROM books \
+                 JOIN library_elements ON library_elements.series_id = books.series \
+                 WHERE library_elements.library_id = ?1",
+            )
+            .map_err(logged(
+                "reading",
+                "books",
+                DatabaseError::TaskPreparationFailure,
+            ))?;
+        let rows = stmt
+            .query_map(rusqlite::params![library_id], |row| {
+                Ok(AuthorAndTags {
+                    series_id: row.get("series")?,
+                    author: row.get("author")?,
+                    tags: read_tags(&row.get::<_, String>("tags")?),
+                })
+            })
+            .map_err(logged("reading", "books", DatabaseError::QueryFailure))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(logged(
+            "reading",
+            "books",
+            DatabaseError::NextRowFailure,
+        ))
     }
 
     /// How many books each series holds, by series id; a series without books is absent.
