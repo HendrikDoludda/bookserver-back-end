@@ -526,7 +526,7 @@ mod tests {
                 "library_type": "comics",
                 "description": "Picked by hand",
                 "adult_metadata": false,
-                "metadata_provider": null,
+                "metadata_provider": "wikidata",
                 "series_count": 0,
             })
         );
@@ -1120,7 +1120,7 @@ mod tests {
                 "library_type": "comics",
                 "description": null,
                 "adult_metadata": false,
-                "metadata_provider": null,
+                "metadata_provider": "wikidata",
                 "series_count": 1,
                 "book_count": 1,
                 "finished_count": 0,
@@ -4931,7 +4931,7 @@ mod tests {
             json(&body),
             serde_json::json!({
                 "provider": "anilist",
-                "providers": ["anilist", "mangadex", "mangaupdates"],
+                "providers": ["anilist", "mangadex", "mangaupdates", "wikidata"],
                 "query": "Berserk",
                 "candidates": [
                     {
@@ -5056,7 +5056,7 @@ mod tests {
         assert_eq!(found["provider"], "mangadex");
         assert_eq!(
             found["providers"],
-            serde_json::json!(["mangadex", "anilist", "mangaupdates"])
+            serde_json::json!(["mangadex", "anilist", "mangaupdates", "wikidata"])
         );
         assert_eq!(found["candidates"][0]["title"], "Berserk");
         assert_eq!(found["candidates"][0]["exact_match"], true);
@@ -5704,6 +5704,7 @@ mod tests {
                 { "name": "mangadex", "library_types": ["manga"] },
                 { "name": "mangaupdates", "library_types": ["manga"] },
                 { "name": "openlibrary", "library_types": ["books"] },
+                { "name": "wikidata", "library_types": ["books", "comics", "manga"] },
             ])
         );
     }
@@ -5826,7 +5827,13 @@ mod tests {
         assert_eq!(found["provider"], "openlibrary");
         assert_eq!(
             found["providers"],
-            serde_json::json!(["anilist", "mangadex", "mangaupdates", "openlibrary"]),
+            serde_json::json!([
+                "anilist",
+                "mangadex",
+                "mangaupdates",
+                "openlibrary",
+                "wikidata"
+            ]),
             "its own first"
         );
         assert_eq!(found["candidates"][0]["external_id"], "OL468431W");

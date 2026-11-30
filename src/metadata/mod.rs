@@ -13,6 +13,7 @@ pub mod metadata_jobs;
 mod openlibrary;
 mod plain_text;
 mod rate_limit;
+mod wikidata;
 
 use std::{
     future::Future,
@@ -44,16 +45,18 @@ pub enum MetadataProvider {
     MangaDex,
     MangaUpdates,
     OpenLibrary,
+    Wikidata,
 }
 
 impl MetadataProvider {
     /// Every provider, the most specialised first: the order a series in libraries of several
     /// providers picks one by.
-    pub const ALL: [MetadataProvider; 4] = [
+    pub const ALL: [MetadataProvider; 5] = [
         MetadataProvider::AniList,
         MetadataProvider::MangaDex,
         MetadataProvider::MangaUpdates,
         MetadataProvider::OpenLibrary,
+        MetadataProvider::Wikidata,
     ];
 
     /// The name it is stored and sent under.
@@ -63,6 +66,7 @@ impl MetadataProvider {
             MetadataProvider::MangaDex => "mangadex",
             MetadataProvider::MangaUpdates => "mangaupdates",
             MetadataProvider::OpenLibrary => "openlibrary",
+            MetadataProvider::Wikidata => "wikidata",
         }
     }
 
@@ -80,7 +84,8 @@ impl MetadataProvider {
             MetadataProvider::AniList => true,
             MetadataProvider::MangaDex
             | MetadataProvider::MangaUpdates
-            | MetadataProvider::OpenLibrary => false,
+            | MetadataProvider::OpenLibrary
+            | MetadataProvider::Wikidata => false,
         }
     }
 
@@ -90,9 +95,16 @@ impl MetadataProvider {
         match self {
             MetadataProvider::AniList
             | MetadataProvider::MangaUpdates
-            | MetadataProvider::OpenLibrary => true,
+            | MetadataProvider::OpenLibrary
+            | MetadataProvider::Wikidata => true,
             MetadataProvider::MangaDex => false,
         }
+    }
+
+    /// Whether what it answers depends on the library types a series is looked up for: Wikidata
+    /// describes books, comics and manga alike, and finds only works of the types asked for.
+    fn answers_by_type(self) -> bool {
+        self == MetadataProvider::Wikidata
     }
 }
 
@@ -104,12 +116,11 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::AniList,
             MetadataProvider::MangaDex,
             MetadataProvider::MangaUpdates,
+            MetadataProvider::Wikidata,
         ],
-        LibraryType::Books => &[MetadataProvider::OpenLibrary],
-        LibraryType::Comics
-        | LibraryType::Magazines
-        | LibraryType::Documents
-        | LibraryType::Others => &[],
+        LibraryType::Books => &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata],
+        LibraryType::Comics => &[MetadataProvider::Wikidata],
+        LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
     }
 }
 
@@ -157,6 +168,7 @@ pub struct ClearedSeries {
     name: String,
     provider: MetadataProvider,
     providers: Vec<MetadataProvider>,
+    library_types: Vec<LibraryType>,
     includes_adult: bool,
 }
 
@@ -180,6 +192,12 @@ impl ClearedSeries {
     /// specialised first.
     pub fn providers(&self) -> &[MetadataProvider] {
         &self.providers
+    }
+
+    /// The types of its libraries that the provider this lookup asks describes, in
+    /// `LibraryType::ALL`'s order: what a provider that `answers_by_type` looks for.
+    pub fn library_types(&self) -> &[LibraryType] {
+        &self.library_types
     }
 
     /// Whether a lookup may answer entries its provider marks adult: one of the series' libraries
@@ -227,11 +245,21 @@ pub fn clear_with_provider(
         Some(_) => return Err(MetadataError::InvalidProvider.into()),
         None => own.ok_or(MetadataError::NoProvider)?,
     };
+    let library_types = LibraryType::ALL
+        .into_iter()
+        .filter(|library_type| {
+            providers_for(*library_type).contains(&provider)
+                && libraries
+                    .iter()
+                    .any(|library| library.library_type == *library_type)
+        })
+        .collect();
     Ok(ClearedSeries {
         series_id,
         name: series.name,
         provider,
         providers,
+        library_types,
         includes_adult: Database::series_adult_metadata_with_connection(conn, series_id)?,
     })
 }
@@ -325,6 +353,10 @@ pub struct MetadataProviders {
     mangaupdates_covers: CoverHost,
     openlibrary: Endpoint,
     openlibrary_covers: CoverHost,
+    wikidata: Endpoint,
+    /// English Wikipedia, where Wikidata's entries take their description from: Wikimedia counts
+    /// both sites' requests together, so it shares Wikidata's turns.
+    wikipedia: Endpoint,
 }
 
 impl MetadataProviders {
@@ -332,10 +364,20 @@ impl MetadataProviders {
     /// `contact` when there is one, Open Library's at the pace that allows.
     pub fn new(contact: Option<&str>) -> reqwest::Result<Self> {
         let client = http::client(http::TIMEOUT)?;
-        let openlibrary_interval = match contact {
-            Some(_) => openlibrary::INTERVAL_WITH_CONTACT,
-            None => openlibrary::INTERVAL,
+        let (openlibrary_interval, wikidata_interval) = match contact {
+            Some(_) => (
+                openlibrary::INTERVAL_WITH_CONTACT,
+                wikidata::INTERVAL_WITH_CONTACT,
+            ),
+            None => (openlibrary::INTERVAL, wikidata::INTERVAL),
         };
+        let wikidata = Endpoint::new(
+            MetadataProvider::Wikidata,
+            wikidata::URL,
+            client.clone(),
+            wikidata_interval,
+        )
+        .with_contact(contact);
         Ok(MetadataProviders {
             anilist: Endpoint::new(
                 MetadataProvider::AniList,
@@ -382,6 +424,8 @@ impl MetadataProviders {
                 openlibrary::COVER_ORIGIN,
                 client,
             ),
+            wikipedia: wikidata.sharing_turns(wikidata::WIKIPEDIA_URL),
+            wikidata,
         })
     }
 
@@ -393,6 +437,7 @@ impl MetadataProviders {
     }
 
     /// Every provider at `url` and its image host at `cover_origin` — a test's two stand-ins.
+    /// Wikipedia answers under `url`'s `/wikipedia`.
     #[cfg(test)]
     pub fn at_with_covers(url: &str, cover_origin: &str, timeout: Duration) -> Self {
         Self::at_with(url, cover_origin, None, timeout)
@@ -409,6 +454,7 @@ impl MetadataProviders {
         let client = http::client(timeout).expect("build the HTTP client");
         let endpoint = |provider| Endpoint::new(provider, url, client.clone(), Duration::ZERO);
         let covers = |provider| CoverHost::new(provider, cover_origin, client.clone());
+        let wikidata = endpoint(MetadataProvider::Wikidata).with_contact(contact);
         MetadataProviders {
             anilist: endpoint(MetadataProvider::AniList),
             anilist_covers: covers(MetadataProvider::AniList),
@@ -418,6 +464,8 @@ impl MetadataProviders {
             mangaupdates_covers: covers(MetadataProvider::MangaUpdates),
             openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(contact),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
+            wikidata: wikidata.clone(),
+            wikipedia: wikidata.sharing_turns(&format!("{url}/wikipedia")),
         }
     }
 
@@ -469,6 +517,8 @@ impl MetadataProviders {
             MetadataProvider::MangaUpdates => self.mangaupdates_covers.fetch(cover_url).await,
             // Each of its covers redirects to archive.org, and the server follows no redirect.
             MetadataProvider::OpenLibrary => None,
+            // It names none.
+            MetadataProvider::Wikidata => None,
         }
     }
 
@@ -479,6 +529,7 @@ impl MetadataProviders {
             MetadataProvider::MangaDex => self.mangadex_covers.hosts(cover_url),
             MetadataProvider::MangaUpdates => self.mangaupdates_covers.hosts(cover_url),
             MetadataProvider::OpenLibrary => self.openlibrary_covers.hosts(cover_url),
+            MetadataProvider::Wikidata => false,
         }
     }
 
@@ -500,6 +551,9 @@ impl MetadataProviders {
             }
             MetadataProvider::OpenLibrary => {
                 openlibrary::search(&self.openlibrary, query, caller).await
+            }
+            MetadataProvider::Wikidata => {
+                wikidata::search(&self.wikidata, series, query, caller).await
             }
         }
     }
@@ -523,6 +577,9 @@ impl MetadataProviders {
             MetadataProvider::OpenLibrary => {
                 openlibrary::fetch(&self.openlibrary, external_id, caller).await
             }
+            MetadataProvider::Wikidata => {
+                wikidata::fetch(&self.wikidata, &self.wikipedia, series, external_id, caller).await
+            }
         }
     }
 }
@@ -531,14 +588,24 @@ impl MetadataProviders {
 const ANSWER_VERSION: u32 = 2;
 
 /// The key a lookup's answer is kept under: what was asked — `kind` — and `detail`. A lookup that
-/// includes adult entries has keys of its own, as its answers differ.
+/// includes adult entries has keys of its own, as its answers differ, and so has one for other
+/// library types through a provider that `answers_by_type`.
 fn request_key(series: &ClearedSeries, kind: &str, detail: &str) -> String {
     let adult = if series.includes_adult() {
         "+adult"
     } else {
         ""
     };
-    format!("{kind}@{ANSWER_VERSION}{adult}:{detail}")
+    let types: String = if series.provider().answers_by_type() {
+        series
+            .library_types()
+            .iter()
+            .map(|library_type| format!("+{}", library_type.as_str()))
+            .collect()
+    } else {
+        String::new()
+    };
+    format!("{kind}@{ANSWER_VERSION}{adult}{types}:{detail}")
 }
 
 /// Whether a lookup may be answered from what its provider answered within the last 30 days.
@@ -638,16 +705,20 @@ mod tests {
     }
 
     #[test]
-    fn manga_has_anilist_mangadex_and_mangaupdates_books_open_library_and_no_other_type_yet() {
+    fn books_comics_and_manga_have_their_providers_wikidata_last_and_no_other_type_yet() {
         for (library_type, expected) in [
-            (LibraryType::Books, &[MetadataProvider::OpenLibrary][..]),
-            (LibraryType::Comics, &[]),
+            (
+                LibraryType::Books,
+                &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata][..],
+            ),
+            (LibraryType::Comics, &[MetadataProvider::Wikidata]),
             (
                 LibraryType::Manga,
                 &[
                     MetadataProvider::AniList,
                     MetadataProvider::MangaDex,
                     MetadataProvider::MangaUpdates,
+                    MetadataProvider::Wikidata,
                 ],
             ),
             (LibraryType::Magazines, &[]),
@@ -666,6 +737,10 @@ mod tests {
             "its authors are apart"
         );
         assert!(!MetadataProvider::OpenLibrary.search_is_whole());
+        assert!(
+            !MetadataProvider::Wikidata.search_is_whole(),
+            "its description is Wikipedia's"
+        );
     }
 
     #[test]
@@ -674,6 +749,7 @@ mod tests {
         assert_eq!(MetadataProvider::MangaDex.as_str(), "mangadex");
         assert_eq!(MetadataProvider::MangaUpdates.as_str(), "mangaupdates");
         assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
+        assert_eq!(MetadataProvider::Wikidata.as_str(), "wikidata");
         for provider in MetadataProvider::ALL {
             let sent = serde_json::to_value(provider).unwrap();
             assert_eq!(sent, provider.as_str(), "{provider:?}");
@@ -693,13 +769,16 @@ mod tests {
 
     #[test]
     fn a_librarys_provider_is_its_choice_while_its_type_has_it_else_the_types_default() {
-        use MetadataProvider::{AniList, OpenLibrary};
+        use MetadataProvider::{AniList, OpenLibrary, Wikidata};
         for (library_type, chosen, expected) in [
             (LibraryType::Manga, None, Some(AniList)),
             (LibraryType::Manga, Some(AniList), Some(AniList)),
+            (LibraryType::Manga, Some(Wikidata), Some(Wikidata)),
             (LibraryType::Books, None, Some(OpenLibrary)),
             (LibraryType::Books, Some(AniList), Some(OpenLibrary)),
-            (LibraryType::Comics, Some(AniList), None),
+            (LibraryType::Comics, None, Some(Wikidata)),
+            (LibraryType::Comics, Some(AniList), Some(Wikidata)),
+            (LibraryType::Magazines, Some(Wikidata), None),
             (LibraryType::Documents, None, None),
         ] {
             assert_eq!(
@@ -719,6 +798,10 @@ mod tests {
                 (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
+                (
+                    MetadataProvider::Wikidata,
+                    vec![LibraryType::Books, LibraryType::Comics, LibraryType::Manga]
+                ),
             ]
         );
     }
@@ -734,17 +817,28 @@ mod tests {
             MetadataProvider::MangaDex,
             MetadataProvider::MangaUpdates,
             MetadataProvider::OpenLibrary,
+            MetadataProvider::Wikidata,
         ];
 
         let own = clear(&conn, vinland).unwrap();
         assert_eq!(own.provider(), MetadataProvider::AniList);
         assert_eq!(own.providers(), both);
+        assert_eq!(own.library_types(), [LibraryType::Manga], "AniList's alone");
 
         let asked =
             clear_with_provider(&conn, vinland, Some(MetadataProvider::OpenLibrary)).unwrap();
         assert_eq!(asked.provider(), MetadataProvider::OpenLibrary);
         assert_eq!(asked.providers(), both, "its own still first");
         assert_eq!(asked.name(), "Vinland Saga");
+        assert_eq!(asked.library_types(), [LibraryType::Books]);
+
+        let wikidata =
+            clear_with_provider(&conn, vinland, Some(MetadataProvider::Wikidata)).unwrap();
+        assert_eq!(
+            wikidata.library_types(),
+            [LibraryType::Books, LibraryType::Manga],
+            "every type of its libraries that Wikidata describes"
+        );
     }
 
     #[test]
@@ -768,7 +862,7 @@ mod tests {
         }
         assert_eq!(
             clear(&conn, gatsby).unwrap().providers(),
-            [MetadataProvider::OpenLibrary]
+            [MetadataProvider::OpenLibrary, MetadataProvider::Wikidata]
         );
         assert!(
             matches!(
@@ -802,7 +896,8 @@ mod tests {
             [
                 MetadataProvider::MangaDex,
                 MetadataProvider::AniList,
-                MetadataProvider::MangaUpdates
+                MetadataProvider::MangaUpdates,
+                MetadataProvider::Wikidata,
             ],
             "its own first"
         );
@@ -955,9 +1050,9 @@ mod tests {
     fn a_series_in_no_library_or_only_in_libraries_without_a_provider_has_none() {
         let conn = memory_connection();
         let documents = library(&conn, "documents", false);
-        let comics = library(&conn, "comics", false);
+        let magazines = library(&conn, "magazines", false);
         let loose = series(&conn, "Loose", false, &[]);
-        let novel = series(&conn, "Novel", false, &[documents, comics]);
+        let novel = series(&conn, "Novel", false, &[documents, magazines]);
 
         for id in [loose, novel] {
             assert!(matches!(
@@ -1256,6 +1351,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_wikidata_search_keeps_answers_of_its_own_for_each_set_of_library_types() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(StatusCode::OK, &[], r#"{"batchcomplete":true}"#).await;
+        let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
+        let [novel, manga, omnibus] = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let books = library(conn, "books", false);
+                let manga = library(conn, "manga", false);
+                let wikidata = |id| clear_with_provider(conn, id, Some(MetadataProvider::Wikidata));
+                Ok([
+                    wikidata(series(conn, "Berserk (novel)", false, &[books]))?,
+                    wikidata(series(conn, "Berserk", false, &[manga]))?,
+                    wikidata(series(conn, "Berserk omnibus", false, &[books, manga]))?,
+                ])
+            })
+            .unwrap();
+
+        for series in [&novel, &manga, &omnibus, &manga] {
+            providers
+                .search(&temp.db, series, "Berserk", Caller::Admin, Kept::Use, at(T))
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            stub.requests().len(),
+            3,
+            "the manga's second came from the cache"
+        );
+        let keys: Vec<String> = kept(&temp).into_iter().map(|row| row.0).collect();
+        assert_eq!(
+            keys,
+            [
+                "search@2+books+manga:berserk",
+                "search@2+books:berserk",
+                "search@2+manga:berserk"
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_kept_answer_that_cannot_be_read_is_asked_again_and_replaced() {
         let temp = TempDatabase::open();
         let stub = ProviderStub::answering(StatusCode::OK, &[], SEARCH_ANSWER).await;
@@ -1411,17 +1548,23 @@ mod tests {
     }
 
     #[test]
-    fn with_a_contact_open_library_names_it_and_goes_three_times_as_often_and_anilist_neither() {
+    fn with_a_contact_open_library_and_wikimedia_name_it_and_go_faster_and_anilist_neither() {
         let anonymous = MetadataProviders::new(None).unwrap();
         let named = MetadataProviders::new(Some("admin@example.org")).unwrap();
+        let contact = format!("{} (admin@example.org)", http::USER_AGENT_NAME);
 
         assert_eq!(anonymous.openlibrary.interval(), Duration::from_secs(1));
         assert_eq!(anonymous.openlibrary.own_user_agent(), None);
         assert_eq!(named.openlibrary.interval(), Duration::from_millis(334));
-        assert_eq!(
-            named.openlibrary.own_user_agent(),
-            Some(format!("{} (admin@example.org)", http::USER_AGENT_NAME).as_str())
-        );
+        assert_eq!(named.openlibrary.own_user_agent(), Some(contact.as_str()));
+        for wikimedia in [&anonymous.wikidata, &anonymous.wikipedia] {
+            assert_eq!(wikimedia.interval(), Duration::from_secs(7));
+            assert_eq!(wikimedia.own_user_agent(), None);
+        }
+        for wikimedia in [&named.wikidata, &named.wikipedia] {
+            assert_eq!(wikimedia.interval(), Duration::from_secs(1));
+            assert_eq!(wikimedia.own_user_agent(), Some(contact.as_str()));
+        }
         for providers in [&anonymous, &named] {
             assert_eq!(providers.anilist.interval(), Duration::from_secs(2));
             assert_eq!(providers.anilist.own_user_agent(), None);

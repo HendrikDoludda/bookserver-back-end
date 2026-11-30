@@ -9,7 +9,7 @@ pub fn plain_text(text: &str) -> Option<String> {
 
 /// `text` trimmed, each line's end trimmed and at most one empty line in a row; `None` when
 /// nothing is left.
-fn tidy(decoded: &str) -> Option<String> {
+pub fn tidy(decoded: &str) -> Option<String> {
     let mut lines: Vec<&str> = Vec::new();
     for line in decoded.lines().map(str::trim_end) {
         let follows_empty = lines.last().is_none_or(|last| last.is_empty());

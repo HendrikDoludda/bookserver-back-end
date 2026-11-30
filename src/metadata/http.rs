@@ -70,6 +70,15 @@ impl Endpoint {
         self
     }
 
+    /// The same provider at `url`, sharing this endpoint's turns and User-Agent: for a provider
+    /// that answers on several hosts but counts their requests together.
+    pub fn sharing_turns(&self, url: &str) -> Self {
+        Endpoint {
+            url: url.to_string(),
+            ..self.clone()
+        }
+    }
+
     /// Posts `body` as JSON to `path` under the provider's address once the provider's turn comes,
     /// and answers the status and the body. A 429 moves the provider's next turn to the time it
     /// names and answers `RateLimited`; a request that fails or times out, or an answer over
@@ -211,6 +220,28 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(RETRY_AFTER, HeaderValue::from_static(value));
         headers
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_endpoint_sharing_turns_waits_for_the_others_turns_and_names_the_same_contact() {
+        let client = client(TIMEOUT).unwrap();
+        let first = Endpoint::new(
+            MetadataProvider::OpenLibrary,
+            "https://one.example",
+            client,
+            Duration::from_secs(2),
+        )
+        .with_contact(Some("admin@example.org"));
+        let second = first.sharing_turns("https://two.example");
+        let start = tokio::time::Instant::now();
+
+        first.rate.take_turn(None).await.unwrap();
+        second.rate.take_turn(None).await.unwrap();
+        first.rate.take_turn(None).await.unwrap();
+
+        assert_eq!(start.elapsed(), Duration::from_secs(4));
+        assert_eq!(second.url, "https://two.example");
+        assert_eq!(second.own_user_agent(), first.own_user_agent());
     }
 
     #[test]
