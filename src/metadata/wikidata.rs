@@ -328,7 +328,7 @@ async fn lead(
         .query
         .and_then(|query| query.pages.into_iter().next())
         .and_then(|page| page.extract)
-        .and_then(|extract| tidy(&extract)))
+        .and_then(|extract| tidy(&without_empty_brackets(&extract))))
 }
 
 #[derive(Deserialize)]
@@ -568,6 +568,38 @@ fn unique<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
         push_new(&mut unique, id.to_string());
     }
     unique
+}
+
+/// `text` without the brackets Wikipedia's plain text leaves where it drops a pronunciation —
+/// holding only spaces, commas or semicolons: "( )", "(; )" — each with the space before it, or
+/// at a line's start the space after it.
+fn without_empty_brackets(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let inside = &rest[open + 1..];
+        let empty = inside.find(')').filter(|&close| {
+            inside[..close]
+                .chars()
+                .all(|character| character.is_whitespace() || matches!(character, ',' | ';'))
+        });
+        match empty {
+            Some(close) => {
+                let before = &rest[..open];
+                kept.push_str(before.strip_suffix(' ').unwrap_or(before));
+                rest = &inside[close + 1..];
+                if kept.is_empty() || kept.ends_with('\n') {
+                    rest = rest.strip_prefix(' ').unwrap_or(rest);
+                }
+            }
+            None => {
+                kept.push_str(&rest[..=open]);
+                rest = inside;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
 }
 
 /// `name` starting with a capital, as other providers' tags do: Wikidata writes a genre's name in
@@ -1132,6 +1164,47 @@ mod tests {
         ] {
             assert_eq!(year(&value), expected, "{value}");
         }
+    }
+
+    #[test]
+    fn a_wikipedia_lead_loses_the_brackets_a_dropped_pronunciation_left_and_keeps_the_others() {
+        for (extract, expected) in [
+            (
+                "The Great Gatsby ( ) is a 1925 tragedy novel by American writer F. Scott Fitzgerald.",
+                "The Great Gatsby is a 1925 tragedy novel by American writer F. Scott Fitzgerald.",
+            ),
+            ("Saga (; ) is a comic.", "Saga is a comic."),
+            ("Saga (, ;  ) is a comic.", "Saga is a comic."),
+            ("Saga() is a comic.", "Saga is a comic."),
+            (
+                "Berserk (Japanese: ベルセルク, Hepburn: Beruseruku) is a manga.",
+                "Berserk (Japanese: ベルセルク, Hepburn: Beruseruku) is a manga.",
+            ),
+            ("A quote (...) goes on.", "A quote (...) goes on."),
+            ("Nested (a ( ) b) stays.", "Nested (a b) stays."),
+            ("An open ( bracket", "An open ( bracket"),
+            ("( ) First.\nSecond ( ).", "First.\nSecond."),
+        ] {
+            assert_eq!(without_empty_brackets(extract), expected, "{extract:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_entrys_description_has_no_empty_brackets() {
+        let lead = r#"{"query":{"pages":[{"title":"Berserk (manga)","extract":"Berserk ( ) is a manga."}]}}"#;
+        let stub = ProviderStub::routing(move |uri| match parameter(uri, "props").as_deref() {
+            Some("labels") => json_answer(NAMES_ANSWER),
+            _ if uri.starts_with("/wikipedia/") => json_answer(lead),
+            _ => json_answer(ENTRY_ANSWER),
+        })
+        .await;
+
+        let entry = providers_at(&stub)
+            .fetch_online(&manga(), "Q18558978", Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(entry.description.as_deref(), Some("Berserk is a manga."));
     }
 
     #[test]
