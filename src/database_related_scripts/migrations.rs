@@ -105,6 +105,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0014_read_authors.sql"),
         step: None,
     },
+    Migration {
+        version: 15,
+        name: "metadata_provider_choice",
+        sql: include_str!("../../migrations/0015_metadata_provider_choice.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -406,6 +412,7 @@ mod tests {
             ("books", "fingerprint"),
             ("library", "cover_image"),
             ("library", "description"),
+            ("library", "metadata_provider"),
             ("series", "description"),
             ("series", "cover_image"),
             ("series", "start_release_year"),
@@ -1545,6 +1552,42 @@ mod tests {
             )
             .unwrap();
         assert_eq!(library, ("Manga".to_string(), "manga".to_string(), 1, 0));
+    }
+
+    #[test]
+    fn a_database_of_the_fourteenth_schema_keeps_its_libraries_each_with_its_types_default() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the fourteenth schema left it.
+        for migration in &MIGRATIONS[..14] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL); \
+             INSERT INTO schema_migrations (version, applied_at) \
+             VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), \
+             (10, 0), (11, 0), (12, 0), (13, 0), (14, 0); \
+             INSERT INTO library (library_name, library_type, adult_metadata) \
+             VALUES ('Manga', 'manga', 1);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 15));
+        let library: (String, String, i64, Option<String>) = conn
+            .query_row(
+                "SELECT library_name, library_type, adult_metadata, metadata_provider FROM library",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            library,
+            ("Manga".to_string(), "manga".to_string(), 1, None),
+            "kept, with no provider chosen"
+        );
     }
 
     #[test]

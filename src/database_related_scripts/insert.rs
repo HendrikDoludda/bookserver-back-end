@@ -103,7 +103,7 @@ impl Insert for BookSeriesMetadata {
 impl Insert for LibraryMetadata {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO library (library_name, library_type, cover_image, description, \
-            is_sensitive, adult_metadata) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+            is_sensitive, adult_metadata, metadata_provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
         let params = params![
             self.name.clone(),
@@ -111,7 +111,8 @@ impl Insert for LibraryMetadata {
             self.cover_image.clone(),
             self.description.clone(),
             self.is_sensitive,
-            self.adult_metadata
+            self.adult_metadata,
+            self.metadata_provider.map(|provider| provider.as_str())
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -279,6 +280,7 @@ mod tests {
     use super::*;
     use crate::{
         database_related_scripts::db::Database,
+        metadata::MetadataProvider,
         models::{
             BookFormat, BookLanguage, DatabaseTypes, LibraryType, QuerySeparator, ReadingDirection,
             RecoveryCodesColumns, Role, SessionsDatabaseColumns, TOTPDatabaseColumns,
@@ -525,6 +527,7 @@ mod tests {
             description: None,
             is_sensitive: false,
             adult_metadata: false,
+            metadata_provider: None,
         };
         let curated = LibraryMetadata {
             name: "Favourites".to_string(),
@@ -533,6 +536,7 @@ mod tests {
             description: Some("The best ones".to_string()),
             is_sensitive: true,
             adult_metadata: true,
+            metadata_provider: Some(MetadataProvider::OpenLibrary),
         };
         let scanned_id = Database::insert_with_connection(&conn, &scanned).unwrap();
         let curated_id = Database::insert_with_connection(&conn, &curated).unwrap();
@@ -545,6 +549,7 @@ mod tests {
         assert_eq!(stored.description, None);
         assert!(!stored.is_sensitive);
         assert!(!stored.adult_metadata);
+        assert_eq!(stored.metadata_provider, None);
 
         // The list endpoint's path: every row in one query, each with its id.
         let listed = Database::get_entries_batch_with_connection::<LibraryMetadata>(
@@ -567,6 +572,10 @@ mod tests {
         assert_eq!(stored.description.as_deref(), Some("The best ones"));
         assert!(stored.is_sensitive);
         assert!(stored.adult_metadata);
+        assert_eq!(
+            stored.metadata_provider,
+            Some(MetadataProvider::OpenLibrary)
+        );
     }
 
     #[test]

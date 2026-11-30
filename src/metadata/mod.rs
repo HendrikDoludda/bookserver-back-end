@@ -34,20 +34,33 @@ use http::Endpoint;
 /// An admin's request answers within this, waited or not; an app gives up not much later.
 const ADMIN_WAIT: Duration = Duration::from_secs(10);
 
-/// An online source of series metadata.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// An online source of series metadata, stored and sent under its name (`as_str`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MetadataProvider {
     AniList,
     OpenLibrary,
 }
 
 impl MetadataProvider {
+    /// Every provider, the most specialised first: the order a series in libraries of several
+    /// providers picks one by.
+    pub const ALL: [MetadataProvider; 2] =
+        [MetadataProvider::AniList, MetadataProvider::OpenLibrary];
+
     /// The name it is stored and sent under.
     pub fn as_str(&self) -> &'static str {
         match self {
             MetadataProvider::AniList => "anilist",
             MetadataProvider::OpenLibrary => "openlibrary",
         }
+    }
+
+    /// The provider stored under `name`; `None` for a name no provider has.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == name)
     }
 
     /// Whether its search answers every field its entry has, so a match found by a search needs
@@ -60,24 +73,52 @@ impl MetadataProvider {
     }
 }
 
-/// The provider that describes the series of a library type; `None` for a type none covers yet.
-pub fn provider_for(library_type: LibraryType) -> Option<MetadataProvider> {
+/// The providers that may describe the series of a library type, its default first; none for a
+/// type none covers yet.
+pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
     match library_type {
-        LibraryType::Manga => Some(MetadataProvider::AniList),
-        LibraryType::Books => Some(MetadataProvider::OpenLibrary),
+        LibraryType::Manga => &[MetadataProvider::AniList],
+        LibraryType::Books => &[MetadataProvider::OpenLibrary],
         LibraryType::Comics
         | LibraryType::Magazines
         | LibraryType::Documents
-        | LibraryType::Others => None,
+        | LibraryType::Others => &[],
     }
 }
 
-/// The provider a series in libraries of several types is looked up through: the most
-/// specialised one, AniList before Open Library.
+/// The provider a library of `library_type` looks its series up through: `chosen` while its type
+/// has it, else the type's default; `None` for a type none covers.
+pub fn provider_of_library(
+    library_type: LibraryType,
+    chosen: Option<MetadataProvider>,
+) -> Option<MetadataProvider> {
+    let providers = providers_for(library_type);
+    chosen
+        .filter(|chosen| providers.contains(chosen))
+        .or_else(|| providers.first().copied())
+}
+
+/// Every provider, each with the library types it may describe.
+pub fn provider_list() -> Vec<(MetadataProvider, Vec<LibraryType>)> {
+    MetadataProvider::ALL
+        .into_iter()
+        .map(|provider| {
+            let types = LibraryType::ALL
+                .into_iter()
+                .filter(|library_type| providers_for(*library_type).contains(&provider))
+                .collect();
+            (provider, types)
+        })
+        .collect()
+}
+
+/// The provider a series in libraries of several providers is looked up through: the most
+/// specialised one, as `MetadataProvider::ALL` orders them.
 fn preferred(providers: impl Iterator<Item = MetadataProvider>) -> Option<MetadataProvider> {
-    providers.min_by_key(|provider| match provider {
-        MetadataProvider::AniList => 0,
-        MetadataProvider::OpenLibrary => 1,
+    providers.min_by_key(|provider| {
+        MetadataProvider::ALL
+            .iter()
+            .position(|listed| listed == provider)
     })
 }
 
@@ -112,19 +153,21 @@ impl ClearedSeries {
     }
 }
 
-/// The series `series_id`, cleared for an online lookup through the provider its libraries'
-/// types name — the `preferred` one when they name several. Refused when it is sensitive — by its
-/// own flag or that of a library it is in, and nothing overrides that — or when none of its
-/// libraries is of a type a provider covers.
+/// The series `series_id`, cleared for an online lookup through the provider its libraries look
+/// their series up through — the `preferred` one when they name several. Refused when it is
+/// sensitive — by its own flag or that of a library it is in, and nothing overrides that — or when
+/// none of its libraries is of a type a provider covers.
 pub fn clear(conn: &Connection, series_id: i64) -> Result<ClearedSeries, AppErrors> {
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
     if Database::series_is_sensitive_with_connection(conn, series_id)? {
         return Err(MetadataError::SensitiveItem.into());
     }
     let provider = preferred(
-        Database::library_types_of_series_with_connection(conn, series_id)?
+        Database::libraries_of_series_with_connection(conn, series_id)?
             .into_iter()
-            .filter_map(provider_for),
+            .filter_map(|library| {
+                provider_of_library(library.library_type, library.metadata_provider)
+            }),
     )
     .ok_or(MetadataError::NoProvider)?;
     Ok(ClearedSeries {
@@ -493,19 +536,89 @@ mod tests {
     #[test]
     fn manga_has_anilist_books_open_library_and_no_other_type_a_provider_so_far() {
         for (library_type, expected) in [
-            (LibraryType::Books, Some(MetadataProvider::OpenLibrary)),
-            (LibraryType::Comics, None),
-            (LibraryType::Manga, Some(MetadataProvider::AniList)),
-            (LibraryType::Magazines, None),
-            (LibraryType::Documents, None),
-            (LibraryType::Others, None),
+            (LibraryType::Books, &[MetadataProvider::OpenLibrary][..]),
+            (LibraryType::Comics, &[]),
+            (LibraryType::Manga, &[MetadataProvider::AniList]),
+            (LibraryType::Magazines, &[]),
+            (LibraryType::Documents, &[]),
+            (LibraryType::Others, &[]),
         ] {
-            assert_eq!(provider_for(library_type), expected, "{library_type:?}");
+            assert_eq!(providers_for(library_type), expected, "{library_type:?}");
         }
-        assert_eq!(MetadataProvider::AniList.as_str(), "anilist");
-        assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
         assert!(MetadataProvider::AniList.search_is_whole());
         assert!(!MetadataProvider::OpenLibrary.search_is_whole());
+    }
+
+    #[test]
+    fn a_provider_is_stored_sent_and_read_back_under_one_name() {
+        assert_eq!(MetadataProvider::AniList.as_str(), "anilist");
+        assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
+        for provider in MetadataProvider::ALL {
+            let sent = serde_json::to_value(provider).unwrap();
+            assert_eq!(sent, provider.as_str(), "{provider:?}");
+            assert_eq!(
+                serde_json::from_value::<MetadataProvider>(sent).unwrap(),
+                provider
+            );
+            assert_eq!(
+                MetadataProvider::from_name(provider.as_str()),
+                Some(provider)
+            );
+        }
+        for unknown in ["goodreads", "AniList", "", " anilist"] {
+            assert_eq!(MetadataProvider::from_name(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn a_librarys_provider_is_its_choice_while_its_type_has_it_else_the_types_default() {
+        use MetadataProvider::{AniList, OpenLibrary};
+        for (library_type, chosen, expected) in [
+            (LibraryType::Manga, None, Some(AniList)),
+            (LibraryType::Manga, Some(AniList), Some(AniList)),
+            (LibraryType::Books, None, Some(OpenLibrary)),
+            (LibraryType::Books, Some(AniList), Some(OpenLibrary)),
+            (LibraryType::Comics, Some(AniList), None),
+            (LibraryType::Documents, None, None),
+        ] {
+            assert_eq!(
+                provider_of_library(library_type, chosen),
+                expected,
+                "{library_type:?} {chosen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_provider_list_names_each_provider_once_with_the_types_it_describes() {
+        assert_eq!(
+            provider_list(),
+            [
+                (MetadataProvider::AniList, vec![LibraryType::Manga]),
+                (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stored_choice_the_librarys_type_lacks_or_no_provider_has_leaves_the_types_default() {
+        let conn = memory_connection();
+        let books = library(&conn, "books", false);
+        let gatsby = series(&conn, "The Great Gatsby", false, &[books]);
+
+        for stored in ["anilist", "goodreads"] {
+            conn.execute(
+                "UPDATE library SET metadata_provider = ?1 WHERE id = ?2",
+                params![stored, books],
+            )
+            .unwrap();
+
+            assert_eq!(
+                clear(&conn, gatsby).unwrap().provider(),
+                MetadataProvider::OpenLibrary,
+                "{stored}"
+            );
+        }
     }
 
     #[test]

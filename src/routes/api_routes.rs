@@ -30,8 +30,9 @@ use crate::{
         },
         locales::{get_translations, list_locales},
         metadata::{
-            choose_metadata_source, get_metadata_candidates, metadata_scan_status,
-            rematch_library_metadata, scan_all_metadata, scan_library_metadata,
+            choose_metadata_source, get_metadata_candidates, list_metadata_providers,
+            metadata_scan_status, rematch_library_metadata, scan_all_metadata,
+            scan_library_metadata,
         },
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -118,6 +119,7 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/directories/{id}/scan", post(scan_directory))
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
+        .route("/metadata/providers", get(list_metadata_providers))
         .route("/search", get(not_implemented))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
@@ -419,6 +421,7 @@ mod tests {
                 "library_type": "books",
                 "description": null,
                 "adult_metadata": false,
+                "metadata_provider": "openlibrary",
                 "series_count": 1,
                 "book_count": 0,
                 "finished_count": 0,
@@ -523,6 +526,7 @@ mod tests {
                 "library_type": "comics",
                 "description": "Picked by hand",
                 "adult_metadata": false,
+                "metadata_provider": null,
                 "series_count": 0,
             })
         );
@@ -539,6 +543,7 @@ mod tests {
                 "library_type": "books",
                 "description": null,
                 "adult_metadata": false,
+                "metadata_provider": "openlibrary",
                 "series_count": 0,
             })
         );
@@ -569,6 +574,36 @@ mod tests {
             true,
             "a refused change left it on"
         );
+
+        for (provider, expected, answered) in [
+            (
+                serde_json::json!("openlibrary"),
+                StatusCode::OK,
+                "openlibrary",
+            ),
+            (serde_json::json!(null), StatusCode::OK, "openlibrary"),
+            (
+                serde_json::json!("anilist"),
+                StatusCode::BAD_REQUEST,
+                "invalid_metadata_provider",
+            ),
+            (
+                serde_json::json!("goodreads"),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+        ] {
+            let body = serde_json::json!({ "metadata_provider": provider });
+            let (status, _, answer) =
+                call(&app, authorized("PATCH", &uri, &admin, Some(body))).await;
+            assert_eq!(status, expected, "{provider}");
+            let field = if status == StatusCode::OK {
+                "metadata_provider"
+            } else {
+                "error"
+            };
+            assert_eq!(json(&answer)[field], answered, "{provider}");
+        }
 
         let membership = format!("/api/v1/libraries/{library}/series/{berserk}");
         for _ in 0..2 {
@@ -1085,6 +1120,7 @@ mod tests {
                 "library_type": "comics",
                 "description": null,
                 "adult_metadata": false,
+                "metadata_provider": null,
                 "series_count": 1,
                 "book_count": 1,
                 "finished_count": 0,
@@ -3705,6 +3741,7 @@ mod tests {
         ("POST", "/api/v1/directories/1/scan"),
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
+        ("GET", "/api/v1/metadata/providers"),
         ("GET", "/api/v1/search"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
@@ -5590,6 +5627,29 @@ mod tests {
         )
         .await;
         assert_eq!(json(&body)["current"]["scope"], "all");
+    }
+
+    #[tokio::test]
+    async fn an_admin_lists_every_provider_with_the_library_types_it_describes() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = "/api/v1/metadata/providers";
+
+        let (status, _, body) = call(&app, authorized("GET", uri, &member, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json(&body), serde_json::json!({ "error": "forbidden" }));
+
+        let (status, _, body) = call(&app, authorized("GET", uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!([
+                { "name": "anilist", "library_types": ["manga"] },
+                { "name": "openlibrary", "library_types": ["books"] },
+            ])
+        );
     }
 
     #[tokio::test]

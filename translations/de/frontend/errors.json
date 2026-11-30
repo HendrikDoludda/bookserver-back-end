@@ -14,6 +14,7 @@
   "invalid_email": "Das sieht nicht nach einer E-Mail-Adresse aus.",
   "invalid_external_id": "Diese Eintragsnummer verwendet die Online-Quelle nicht.",
   "invalid_locale": "Diese Sprache ist nicht verfügbar.",
+  "invalid_metadata_provider": "Diese Online-Quelle beschreibt diese Art von Bibliothek nicht.",
   "invalid_name": "Ein Name braucht 1 bis 200 Zeichen.",
   "invalid_or_expired_code": "Dieser Code ist falsch oder abgelaufen.",
   "invalid_query": "Eine Suche braucht 1 bis 200 Zeichen.",

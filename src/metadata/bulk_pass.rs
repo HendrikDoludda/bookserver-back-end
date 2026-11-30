@@ -16,8 +16,8 @@ use super::{
     clear,
     merge::{merge, MatchedBy, MergeMode},
     metadata_jobs::{MetadataJobs, ProgressReporter},
-    provider_for, Caller, Candidate, ClearedSeries, Kept, MetadataProvider, MetadataProviders,
-    TitleMatch,
+    provider_of_library, Caller, Candidate, ClearedSeries, Kept, MetadataProvider,
+    MetadataProviders, TitleMatch,
 };
 use crate::{
     data_models::metadata_model::{
@@ -36,13 +36,13 @@ use crate::{
 const FAILURES_IN_A_ROW: usize = 5;
 
 /// The scope of a pass over the library `library_id`. Refused for a sensitive library, and for
-/// one of a type no provider covers.
+/// one with no provider to look its series up through.
 pub fn library_scope(conn: &Connection, library_id: i64) -> Result<BulkPassScope, AppErrors> {
     let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
     if library.is_sensitive {
         return Err(MetadataError::SensitiveItem.into());
     }
-    if provider_for(library.library_type).is_none() {
+    if provider_of_library(library.library_type, library.metadata_provider).is_none() {
         return Err(MetadataError::NoProvider.into());
     }
     Ok(BulkPassScope::Library(library_id))

@@ -193,6 +193,7 @@ fn store(
                 description: None,
                 is_sensitive: false,
                 adult_metadata: false,
+                metadata_provider: None,
             };
             Some(Database::insert_with_connection(conn, &library)?)
         }

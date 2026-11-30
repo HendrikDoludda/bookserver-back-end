@@ -9,11 +9,16 @@ use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior
 use serde::Serialize;
 
 use crate::data_models::models::{
-    AuthorAndTags, Comparison, DatabaseTypes, LibraryType, QuerySeparator, WithId,
+    AuthorAndTags, Comparison, DatabaseTypes, LibraryMetadata, QuerySeparator, WithId,
 };
 use crate::database_related_scripts::{
-    db_delete::Delete, db_from_row::read_tags, db_search::Search, db_update::Update,
-    extract::Extract, insert::Insert, migrations, translation_seed,
+    db_delete::Delete,
+    db_from_row::{read_tags, FromRow},
+    db_search::Search,
+    db_update::Update,
+    extract::Extract,
+    insert::Insert,
+    migrations, translation_seed,
 };
 use crate::error_types::{AppErrors, DatabaseError};
 
@@ -903,38 +908,27 @@ impl Database {
         .map_err(logged("reading", "library", DatabaseError::QueryFailure))
     }
 
-    /// The type of each library the series is in, by library id; empty for a series in none.
-    pub fn library_types_of_series_with_connection(
+    /// Each library the series is in, by id; empty for a series in none.
+    pub fn libraries_of_series_with_connection(
         conn: &Connection,
         series_id: i64,
-    ) -> Result<Vec<LibraryType>, DatabaseError> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT library.library_type FROM library_elements \
-                 JOIN library ON library.id = library_elements.library_id \
-                 WHERE library_elements.series_id = ?1 ORDER BY library.id",
-            )
-            .map_err(logged(
-                "reading",
-                "library_elements",
-                DatabaseError::TaskPreparationFailure,
-            ))?;
-        let types = stmt
-            .query_map([series_id], |row| row.get::<_, String>(0))
-            .map_err(logged(
-                "reading",
-                "library_elements",
-                DatabaseError::QueryFailure,
-            ))?;
-        types
-            .map(|stored| {
-                stored
-                    .map(|name| LibraryType::from_str(&name))
-                    .map_err(logged(
-                        "reading",
-                        "library_elements",
-                        DatabaseError::NextRowFailure,
-                    ))
+    ) -> Result<Vec<LibraryMetadata>, DatabaseError> {
+        let query = format!(
+            "SELECT {} FROM library WHERE id IN \
+             (SELECT library_id FROM library_elements WHERE series_id = ?1) ORDER BY id",
+            LibraryMetadata::COLUMNS
+        );
+        let mut stmt = conn.prepare(&query).map_err(logged(
+            "reading",
+            "library",
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+        let libraries = stmt
+            .query_map([series_id], LibraryMetadata::from_row)
+            .map_err(logged("reading", "library", DatabaseError::QueryFailure))?;
+        libraries
+            .map(|library| {
+                library.map_err(logged("reading", "library", DatabaseError::NextRowFailure))
             })
             .collect()
     }

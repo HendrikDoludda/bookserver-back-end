@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
+use crate::metadata::MetadataProvider;
+
 // === Row id + metadata wrapper ===============================================
 // Metadata structs don't store their own row id, but list endpoints need it so
 // the client can drill down (e.g. fetch a library's series). This pairs the id
@@ -103,6 +105,15 @@ pub enum LibraryType {
 }
 
 impl LibraryType {
+    pub const ALL: [LibraryType; 6] = [
+        LibraryType::Books,
+        LibraryType::Comics,
+        LibraryType::Manga,
+        LibraryType::Magazines,
+        LibraryType::Documents,
+        LibraryType::Others,
+    ];
+
     #[allow(
         clippy::should_implement_trait,
         reason = "infallible: unknown values map to `Others`, so `FromStr` doesn't fit"
@@ -484,6 +495,9 @@ pub struct LibraryMetadata {
     pub is_sensitive: bool,
     /// Online lookups of its series include entries a provider marks adult.
     pub adult_metadata: bool,
+    /// The provider its series are looked up through, chosen by an admin; `None` for its type's
+    /// default (`provider_of_library`).
+    pub metadata_provider: Option<MetadataProvider>,
 }
 
 pub enum LibraryDatabaseColumns {
@@ -492,6 +506,7 @@ pub enum LibraryDatabaseColumns {
     CoverImage,
     Description,
     AdultMetadata,
+    MetadataProvider,
 }
 
 impl AsRef<str> for LibraryDatabaseColumns {
@@ -502,6 +517,7 @@ impl AsRef<str> for LibraryDatabaseColumns {
             LibraryDatabaseColumns::CoverImage => "cover_image",
             LibraryDatabaseColumns::Description => "description",
             LibraryDatabaseColumns::AdultMetadata => "adult_metadata",
+            LibraryDatabaseColumns::MetadataProvider => "metadata_provider",
         }
     }
 }

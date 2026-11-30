@@ -6,10 +6,13 @@ use rusqlite::{
     Row,
 };
 
-use crate::models::{
-    BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer, Directory, EmailCode,
-    LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes, Sessions, UserMetadata,
-    UserSettings, TOTP,
+use crate::{
+    metadata::MetadataProvider,
+    models::{
+        BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer, Directory,
+        EmailCode, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes, Sessions,
+        UserMetadata, UserSettings, TOTP,
+    },
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -110,6 +113,9 @@ impl FromRow for LibraryMetadata {
             description: row.get("description")?,
             is_sensitive: row.get("is_sensitive")?,
             adult_metadata: row.get("adult_metadata")?,
+            metadata_provider: row
+                .get::<_, Option<String>>("metadata_provider")?
+                .and_then(|name| MetadataProvider::from_name(&name)),
         })
     }
 }

@@ -11,7 +11,8 @@ use crate::{
     },
     database_related_scripts::db_reading_modes,
     db::Database,
-    error_types::{AppErrors, DatabaseError, LibraryError},
+    error_types::{AppErrors, DatabaseError, LibraryError, MetadataError},
+    metadata::providers_for,
     models::{
         BookDatabaseColumns, BookMetadata, BookSeriesMetadata, DatabaseTypes,
         LibraryDatabaseColumns, LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection,
@@ -48,6 +49,7 @@ pub async fn create_library(
         description: new.description,
         is_sensitive: false,
         adult_metadata: false,
+        metadata_provider: None,
     };
     db.transact(move |conn| {
         let id = Database::insert_with_connection(conn, &library)?;
@@ -60,7 +62,8 @@ pub async fn create_library(
 }
 
 /// Applies an admin's changes to a library and answers it as it is now. A body that changes
-/// nothing is refused.
+/// nothing is refused, and so is a provider the library's type — the new one, when it changes —
+/// lacks. A type change drops a chosen provider the new type lacks.
 pub async fn change_library(
     db: Arc<Database>,
     library_id: i64,
@@ -71,17 +74,36 @@ pub async fn change_library(
         library_type,
         description,
         adult_metadata,
+        metadata_provider,
     } = changes;
-    if name.is_none() && library_type.is_none() && description.is_none() && adult_metadata.is_none()
+    if name.is_none()
+        && library_type.is_none()
+        && description.is_none()
+        && adult_metadata.is_none()
+        && metadata_provider.is_none()
     {
         return Err(AppErrors::InvalidRequest);
     }
     let name = name.as_deref().map(checked_name).transpose()?;
-    let library_type = library_type.map(|library_type| library_type.as_str());
 
     db.transact(move |conn| {
         // Read first: an unknown id answers 404 instead of quietly changing nothing.
-        Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+        let stored = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+        let providers = providers_for(library_type.unwrap_or(stored.library_type));
+        let provider = match metadata_provider {
+            Some(Some(asked)) if !providers.contains(&asked) => {
+                return Err(MetadataError::InvalidProvider.into());
+            }
+            Some(asked) => Some(asked.map(|provider| provider.as_str())),
+            None if stored
+                .metadata_provider
+                .is_some_and(|chosen| !providers.contains(&chosen)) =>
+            {
+                Some(None)
+            }
+            None => None,
+        };
+        let library_type = library_type.map(|library_type| library_type.as_str());
         let mut columns = Vec::new();
         let mut values: Vec<&dyn ToSql> = Vec::new();
         if let Some(name) = &name {
@@ -99,6 +121,10 @@ pub async fn change_library(
         if let Some(adult_metadata) = &adult_metadata {
             columns.push(LibraryDatabaseColumns::AdultMetadata);
             values.push(adult_metadata);
+        }
+        if let Some(provider) = &provider {
+            columns.push(LibraryDatabaseColumns::MetadataProvider);
+            values.push(provider);
         }
         Database::update_multiple_values_with_connection::<LibraryMetadata>(
             conn, &columns, &values, library_id,
@@ -478,7 +504,7 @@ fn library_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{models::LibraryType, test_support::TempDatabase};
+    use crate::{metadata::MetadataProvider, models::LibraryType, test_support::TempDatabase};
 
     fn new_library(name: &str) -> NewLibrary {
         NewLibrary {
@@ -498,6 +524,7 @@ mod tests {
             library_type,
             description: description.map(|text| text.map(String::from)),
             adult_metadata: None,
+            metadata_provider: None,
         }
     }
 
@@ -637,6 +664,156 @@ mod tests {
                 .unwrap()
                 .adult_metadata
         );
+    }
+
+    /// Changes only the library's provider: `Some(None)` back to its type's default.
+    fn provider_change(provider: Option<MetadataProvider>) -> LibraryChanges {
+        LibraryChanges {
+            metadata_provider: Some(provider),
+            ..changes(None, None, None)
+        }
+    }
+
+    fn stored_provider(temp: &TempDatabase, id: i64) -> Option<MetadataProvider> {
+        temp.db
+            .get_entry::<LibraryMetadata>(id)
+            .unwrap()
+            .metadata_provider
+    }
+
+    #[tokio::test]
+    async fn a_provider_is_chosen_from_the_types_own_and_null_goes_back_to_the_default() {
+        let temp = TempDatabase::open();
+        let created = create_library(
+            temp.db.clone(),
+            NewLibrary {
+                library_type: LibraryType::Manga,
+                ..new_library("Manga")
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            created.data.metadata_provider,
+            Some(MetadataProvider::AniList),
+            "its type's default"
+        );
+        assert_eq!(stored_provider(&temp, created.id), None, "none chosen");
+        let change =
+            |provider| change_library(temp.db.clone(), created.id, provider_change(provider));
+
+        let chosen = change(Some(MetadataProvider::AniList)).await.unwrap();
+        assert_eq!(
+            chosen.data.metadata_provider,
+            Some(MetadataProvider::AniList)
+        );
+        assert_eq!(chosen.data.name, "Manga", "nothing else changes");
+        assert_eq!(
+            stored_provider(&temp, created.id),
+            Some(MetadataProvider::AniList)
+        );
+
+        let refused = change(Some(MetadataProvider::OpenLibrary)).await;
+        assert!(
+            matches!(
+                refused,
+                Err(AppErrors::Metadata(MetadataError::InvalidProvider))
+            ),
+            "a manga library has no Open Library"
+        );
+        assert_eq!(
+            stored_provider(&temp, created.id),
+            Some(MetadataProvider::AniList),
+            "a refused change stores nothing"
+        );
+
+        let reset = change(None).await.unwrap();
+        assert_eq!(
+            reset.data.metadata_provider,
+            Some(MetadataProvider::AniList)
+        );
+        assert_eq!(stored_provider(&temp, created.id), None);
+    }
+
+    #[tokio::test]
+    async fn a_type_change_drops_a_chosen_provider_the_new_type_lacks_and_checks_a_new_one() {
+        let temp = TempDatabase::open();
+        let id = create_library(
+            temp.db.clone(),
+            NewLibrary {
+                library_type: LibraryType::Manga,
+                ..new_library("Mixed")
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        change_library(
+            temp.db.clone(),
+            id,
+            provider_change(Some(MetadataProvider::AniList)),
+        )
+        .await
+        .unwrap();
+
+        let retyped = change_library(
+            temp.db.clone(),
+            id,
+            changes(None, Some(LibraryType::Books), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            retyped.data.metadata_provider,
+            Some(MetadataProvider::OpenLibrary)
+        );
+        assert_eq!(stored_provider(&temp, id), None, "AniList dropped");
+
+        let both = change_library(
+            temp.db.clone(),
+            id,
+            LibraryChanges {
+                metadata_provider: Some(Some(MetadataProvider::AniList)),
+                ..changes(None, Some(LibraryType::Manga), None)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(both.data.library_type, LibraryType::Manga);
+        assert_eq!(
+            stored_provider(&temp, id),
+            Some(MetadataProvider::AniList),
+            "checked against the new type, not the old"
+        );
+
+        let refused = change_library(
+            temp.db.clone(),
+            id,
+            LibraryChanges {
+                metadata_provider: Some(Some(MetadataProvider::AniList)),
+                ..changes(None, Some(LibraryType::Documents), None)
+            },
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            Err(AppErrors::Metadata(MetadataError::InvalidProvider))
+        ));
+        let stored = temp.db.get_entry::<LibraryMetadata>(id).unwrap();
+        assert_eq!(stored.library_type, LibraryType::Manga, "nothing stored");
+
+        let documents = change_library(
+            temp.db.clone(),
+            id,
+            changes(None, Some(LibraryType::Documents), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            documents.data.metadata_provider, None,
+            "no provider covers it"
+        );
+        assert_eq!(stored_provider(&temp, id), None);
     }
 
     #[tokio::test]

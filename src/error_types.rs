@@ -458,6 +458,8 @@ pub enum MetadataError {
     ProviderUnavailable,
     #[error("A bulk pass runs already")]
     BulkPassInProgress,
+    #[error("The provider doesn't describe series of this library type")]
+    InvalidProvider,
 }
 
 impl MetadataError {
@@ -474,6 +476,9 @@ impl MetadataError {
             MetadataError::ProviderUnavailable => (StatusCode::BAD_GATEWAY, "provider_unavailable"),
             MetadataError::BulkPassInProgress => {
                 (StatusCode::CONFLICT, "metadata_scan_in_progress")
+            }
+            MetadataError::InvalidProvider => {
+                (StatusCode::BAD_REQUEST, "invalid_metadata_provider")
             }
         }
     }
@@ -868,6 +873,11 @@ mod tests {
                 MetadataError::BulkPassInProgress.into(),
                 StatusCode::CONFLICT,
                 "metadata_scan_in_progress",
+            ),
+            (
+                MetadataError::InvalidProvider.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_metadata_provider",
             ),
             (
                 DatabaseError::EntryNotFound.into(),

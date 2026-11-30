@@ -2,6 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     db::checked_unix_time,
+    metadata::{provider_of_library, MetadataProvider},
     models::{
         BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, LibraryType, ReadingMode,
         ReadingProgress,
@@ -16,6 +17,9 @@ pub struct LibrarySummary {
     pub library_type: LibraryType,
     pub description: Option<String>,
     pub adult_metadata: bool,
+    /// The provider its series are looked up through — the admin's choice, else its type's
+    /// default; `None` for a type no provider covers.
+    pub metadata_provider: Option<MetadataProvider>,
     pub series_count: i64,
 }
 
@@ -26,6 +30,7 @@ impl LibrarySummary {
             library_type: library.library_type,
             description: library.description,
             adult_metadata: library.adult_metadata,
+            metadata_provider: provider_of_library(library.library_type, library.metadata_provider),
             series_count,
         }
     }
@@ -80,8 +85,8 @@ pub struct NewLibrary {
     pub description: Option<String>,
 }
 
-/// `PATCH /api/v1/libraries/{id}`: a field left out stays as it is, and `"description": null`
-/// clears the description.
+/// `PATCH /api/v1/libraries/{id}`: a field left out stays as it is, `"description": null` clears
+/// the description, and `"metadata_provider": null` goes back to the type's default.
 #[derive(Debug, Deserialize)]
 pub struct LibraryChanges {
     pub name: Option<String>,
@@ -89,6 +94,8 @@ pub struct LibraryChanges {
     #[serde(default, deserialize_with = "present")]
     pub description: Option<Option<String>>,
     pub adult_metadata: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub metadata_provider: Option<Option<MetadataProvider>>,
 }
 
 /// `PATCH /api/v1/series/{id}`: a field left out stays as it is, and `null` clears the
@@ -467,6 +474,29 @@ mod tests {
             written.description,
             Some(Some("Japanese comics".to_string()))
         );
+    }
+
+    #[test]
+    fn a_library_change_reads_a_provider_by_its_name_and_null_as_back_to_the_default() {
+        assert_eq!(
+            library_changes(serde_json::json!({})).metadata_provider,
+            None
+        );
+        assert_eq!(
+            library_changes(serde_json::json!({ "metadata_provider": null })).metadata_provider,
+            Some(None)
+        );
+        assert_eq!(
+            library_changes(serde_json::json!({ "metadata_provider": "anilist" }))
+                .metadata_provider,
+            Some(Some(MetadataProvider::AniList))
+        );
+        for unknown in ["goodreads", "AniList"] {
+            let refused = serde_json::from_value::<LibraryChanges>(
+                serde_json::json!({ "metadata_provider": unknown }),
+            );
+            assert!(refused.is_err(), "{unknown}");
+        }
     }
 
     #[test]

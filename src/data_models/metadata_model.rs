@@ -2,7 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::metadata::Candidate;
+use crate::{
+    metadata::{Candidate, MetadataProvider},
+    models::LibraryType,
+};
+
+/// One provider as `GET /api/v1/metadata/providers` lists it: its name, and the library types whose
+/// series it may describe.
+#[derive(Debug, Serialize)]
+pub struct ProviderSummary {
+    pub name: MetadataProvider,
+    pub library_types: Vec<LibraryType>,
+}
 
 /// The query of `GET /api/v1/series/{id}/metadata/candidates`.
 #[derive(Debug, Deserialize)]

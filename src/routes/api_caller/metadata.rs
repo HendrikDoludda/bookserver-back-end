@@ -7,16 +7,30 @@ use axum::{extract::State, http::StatusCode, Json};
 use crate::{
     data_models::metadata_model::{
         BulkPassMode, BulkPassScope, BulkPassStatus, CandidatesQuery, MetadataCandidates,
-        MetadataSourceChoice,
+        MetadataSourceChoice, ProviderSummary,
     },
     db::Database,
     error_types::AppErrors,
-    metadata::{bulk_pass, metadata_jobs::MetadataJobs, MetadataProviders},
+    metadata::{bulk_pass, metadata_jobs::MetadataJobs, provider_list, MetadataProviders},
     routes::metadata_lookup,
     scanner::cover_image_retriever::Covers,
 };
 
 use super::extractors::{AdminSession, JsonBody, PathParams, QueryParams};
+
+/// `GET /api/v1/metadata/providers`: every provider, the most specialised first, with the library
+/// types whose series it may describe — the choices of a library's provider picker.
+pub async fn list_metadata_providers(_admin: AdminSession) -> Json<Vec<ProviderSummary>> {
+    Json(
+        provider_list()
+            .into_iter()
+            .map(|(name, library_types)| ProviderSummary {
+                name,
+                library_types,
+            })
+            .collect(),
+    )
+}
 
 /// `GET /api/v1/series/{id}/metadata/candidates?query=`: the candidates the series' provider finds
 /// for `query` — by default the series' name — each marked `exact_match` when one of its titles is

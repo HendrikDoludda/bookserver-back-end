@@ -19,6 +19,8 @@
   "invalid_external_id": "This isn't an entry number the online source uses.",
   "@invalid_external_id": "The app sent an id in a form the source doesn't use, usually because the app is outdated.",
   "invalid_locale": "This language isn't available.",
+  "invalid_metadata_provider": "This online source doesn't describe this type of library.",
+  "@invalid_metadata_provider": "An admin picked a source for a library, or for one series' lookup, that its library type doesn't have.",
   "invalid_name": "A name needs 1 to 200 characters.",
   "@invalid_name": "The name of a library or a series.",
   "invalid_or_expired_code": "This code is wrong or has expired.",

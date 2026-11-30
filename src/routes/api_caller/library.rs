@@ -317,8 +317,9 @@ pub async fn add_library(
     Ok((StatusCode::CREATED, Json(library)))
 }
 
-/// `PATCH /api/v1/libraries/{id}` with `{"name"?, "library_type"?, "description"?}`: answers the
-/// changed library.
+/// `PATCH /api/v1/libraries/{id}` with `{"name"?, "library_type"?, "description"?,
+/// "adult_metadata"?, "metadata_provider"?}`: answers the changed library. 400
+/// `invalid_metadata_provider` for a provider its type lacks.
 pub async fn update_library(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,

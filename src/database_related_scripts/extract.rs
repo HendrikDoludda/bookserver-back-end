@@ -146,8 +146,8 @@ impl Extract for BookSeriesMetadata {
 impl Extract for LibraryMetadata {
     const TABLE: &'static str = "library";
     const KEY: &'static str = "id";
-    const COLUMNS: &'static str =
-        "id, library_name, library_type, cover_image, description, is_sensitive, adult_metadata";
+    const COLUMNS: &'static str = "id, library_name, library_type, cover_image, description, \
+        is_sensitive, adult_metadata, metadata_provider";
 }
 
 impl Extract for UserMetadata {

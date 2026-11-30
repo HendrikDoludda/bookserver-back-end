@@ -1195,6 +1195,7 @@ mod tests {
             description: None,
             is_sensitive: false,
             adult_metadata: false,
+            metadata_provider: None,
         })
         .unwrap()
     }
