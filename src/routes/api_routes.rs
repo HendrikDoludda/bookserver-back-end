@@ -4931,7 +4931,7 @@ mod tests {
             json(&body),
             serde_json::json!({
                 "provider": "anilist",
-                "providers": ["anilist", "mangadex"],
+                "providers": ["anilist", "mangadex", "mangaupdates"],
                 "query": "Berserk",
                 "candidates": [
                     {
@@ -5056,7 +5056,7 @@ mod tests {
         assert_eq!(found["provider"], "mangadex");
         assert_eq!(
             found["providers"],
-            serde_json::json!(["mangadex", "anilist"])
+            serde_json::json!(["mangadex", "anilist", "mangaupdates"])
         );
         assert_eq!(found["candidates"][0]["title"], "Berserk");
         assert_eq!(found["candidates"][0]["exact_match"], true);
@@ -5702,6 +5702,7 @@ mod tests {
             serde_json::json!([
                 { "name": "anilist", "library_types": ["manga"] },
                 { "name": "mangadex", "library_types": ["manga"] },
+                { "name": "mangaupdates", "library_types": ["manga"] },
                 { "name": "openlibrary", "library_types": ["books"] },
             ])
         );
@@ -5825,7 +5826,7 @@ mod tests {
         assert_eq!(found["provider"], "openlibrary");
         assert_eq!(
             found["providers"],
-            serde_json::json!(["anilist", "mangadex", "openlibrary"]),
+            serde_json::json!(["anilist", "mangadex", "mangaupdates", "openlibrary"]),
             "its own first"
         );
         assert_eq!(found["candidates"][0]["external_id"], "OL468431W");

@@ -7,6 +7,7 @@ pub mod bulk_pass;
 mod cover;
 mod http;
 mod mangadex;
+mod mangaupdates;
 pub mod merge;
 pub mod metadata_jobs;
 mod openlibrary;
@@ -41,15 +42,17 @@ const ADMIN_WAIT: Duration = Duration::from_secs(10);
 pub enum MetadataProvider {
     AniList,
     MangaDex,
+    MangaUpdates,
     OpenLibrary,
 }
 
 impl MetadataProvider {
     /// Every provider, the most specialised first: the order a series in libraries of several
     /// providers picks one by.
-    pub const ALL: [MetadataProvider; 3] = [
+    pub const ALL: [MetadataProvider; 4] = [
         MetadataProvider::AniList,
         MetadataProvider::MangaDex,
+        MetadataProvider::MangaUpdates,
         MetadataProvider::OpenLibrary,
     ];
 
@@ -58,6 +61,7 @@ impl MetadataProvider {
         match self {
             MetadataProvider::AniList => "anilist",
             MetadataProvider::MangaDex => "mangadex",
+            MetadataProvider::MangaUpdates => "mangaupdates",
             MetadataProvider::OpenLibrary => "openlibrary",
         }
     }
@@ -74,7 +78,9 @@ impl MetadataProvider {
     pub fn search_is_whole(self) -> bool {
         match self {
             MetadataProvider::AniList => true,
-            MetadataProvider::MangaDex | MetadataProvider::OpenLibrary => false,
+            MetadataProvider::MangaDex
+            | MetadataProvider::MangaUpdates
+            | MetadataProvider::OpenLibrary => false,
         }
     }
 
@@ -82,7 +88,9 @@ impl MetadataProvider {
     /// with another picture, so only the server fetches its covers.
     pub fn covers_reach_the_app(self) -> bool {
         match self {
-            MetadataProvider::AniList | MetadataProvider::OpenLibrary => true,
+            MetadataProvider::AniList
+            | MetadataProvider::MangaUpdates
+            | MetadataProvider::OpenLibrary => true,
             MetadataProvider::MangaDex => false,
         }
     }
@@ -92,7 +100,11 @@ impl MetadataProvider {
 /// type none covers yet.
 pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
     match library_type {
-        LibraryType::Manga => &[MetadataProvider::AniList, MetadataProvider::MangaDex],
+        LibraryType::Manga => &[
+            MetadataProvider::AniList,
+            MetadataProvider::MangaDex,
+            MetadataProvider::MangaUpdates,
+        ],
         LibraryType::Books => &[MetadataProvider::OpenLibrary],
         LibraryType::Comics
         | LibraryType::Magazines
@@ -309,6 +321,8 @@ pub struct MetadataProviders {
     anilist_covers: CoverHost,
     mangadex: Endpoint,
     mangadex_covers: CoverHost,
+    mangaupdates: Endpoint,
+    mangaupdates_covers: CoverHost,
     openlibrary: Endpoint,
     openlibrary_covers: CoverHost,
 }
@@ -343,6 +357,17 @@ impl MetadataProviders {
             mangadex_covers: CoverHost::new(
                 MetadataProvider::MangaDex,
                 mangadex::COVER_ORIGIN,
+                client.clone(),
+            ),
+            mangaupdates: Endpoint::new(
+                MetadataProvider::MangaUpdates,
+                mangaupdates::URL,
+                client.clone(),
+                mangaupdates::INTERVAL,
+            ),
+            mangaupdates_covers: CoverHost::new(
+                MetadataProvider::MangaUpdates,
+                mangaupdates::COVER_ORIGIN,
                 client.clone(),
             ),
             openlibrary: Endpoint::new(
@@ -389,6 +414,8 @@ impl MetadataProviders {
             anilist_covers: covers(MetadataProvider::AniList),
             mangadex: endpoint(MetadataProvider::MangaDex),
             mangadex_covers: covers(MetadataProvider::MangaDex),
+            mangaupdates: endpoint(MetadataProvider::MangaUpdates),
+            mangaupdates_covers: covers(MetadataProvider::MangaUpdates),
             openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(openlibrary_contact),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
         }
@@ -439,6 +466,7 @@ impl MetadataProviders {
         match series.provider() {
             MetadataProvider::AniList => self.anilist_covers.fetch(cover_url).await,
             MetadataProvider::MangaDex => self.mangadex_covers.fetch(cover_url).await,
+            MetadataProvider::MangaUpdates => self.mangaupdates_covers.fetch(cover_url).await,
             // Each of its covers redirects to archive.org, and the server follows no redirect.
             MetadataProvider::OpenLibrary => None,
         }
@@ -449,6 +477,7 @@ impl MetadataProviders {
         match series.provider() {
             MetadataProvider::AniList => self.anilist_covers.hosts(cover_url),
             MetadataProvider::MangaDex => self.mangadex_covers.hosts(cover_url),
+            MetadataProvider::MangaUpdates => self.mangaupdates_covers.hosts(cover_url),
             MetadataProvider::OpenLibrary => self.openlibrary_covers.hosts(cover_url),
         }
     }
@@ -465,6 +494,9 @@ impl MetadataProviders {
             }
             MetadataProvider::MangaDex => {
                 mangadex::search(&self.mangadex, series, query, caller).await
+            }
+            MetadataProvider::MangaUpdates => {
+                mangaupdates::search(&self.mangaupdates, series, query, caller).await
             }
             MetadataProvider::OpenLibrary => {
                 openlibrary::search(&self.openlibrary, query, caller).await
@@ -484,6 +516,9 @@ impl MetadataProviders {
             }
             MetadataProvider::MangaDex => {
                 mangadex::fetch(&self.mangadex, series, external_id, caller).await
+            }
+            MetadataProvider::MangaUpdates => {
+                mangaupdates::fetch(&self.mangaupdates, series, external_id, caller).await
             }
             MetadataProvider::OpenLibrary => {
                 openlibrary::fetch(&self.openlibrary, external_id, caller).await
@@ -603,13 +638,17 @@ mod tests {
     }
 
     #[test]
-    fn manga_has_anilist_then_mangadex_books_open_library_and_no_other_type_a_provider_so_far() {
+    fn manga_has_anilist_mangadex_and_mangaupdates_books_open_library_and_no_other_type_yet() {
         for (library_type, expected) in [
             (LibraryType::Books, &[MetadataProvider::OpenLibrary][..]),
             (LibraryType::Comics, &[]),
             (
                 LibraryType::Manga,
-                &[MetadataProvider::AniList, MetadataProvider::MangaDex],
+                &[
+                    MetadataProvider::AniList,
+                    MetadataProvider::MangaDex,
+                    MetadataProvider::MangaUpdates,
+                ],
             ),
             (LibraryType::Magazines, &[]),
             (LibraryType::Documents, &[]),
@@ -622,6 +661,10 @@ mod tests {
             !MetadataProvider::MangaDex.search_is_whole(),
             "its score is apart"
         );
+        assert!(
+            !MetadataProvider::MangaUpdates.search_is_whole(),
+            "its authors are apart"
+        );
         assert!(!MetadataProvider::OpenLibrary.search_is_whole());
     }
 
@@ -629,6 +672,7 @@ mod tests {
     fn a_provider_is_stored_sent_and_read_back_under_one_name() {
         assert_eq!(MetadataProvider::AniList.as_str(), "anilist");
         assert_eq!(MetadataProvider::MangaDex.as_str(), "mangadex");
+        assert_eq!(MetadataProvider::MangaUpdates.as_str(), "mangaupdates");
         assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
         for provider in MetadataProvider::ALL {
             let sent = serde_json::to_value(provider).unwrap();
@@ -673,6 +717,7 @@ mod tests {
             [
                 (MetadataProvider::AniList, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
+                (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
             ]
         );
@@ -687,6 +732,7 @@ mod tests {
         let both = [
             MetadataProvider::AniList,
             MetadataProvider::MangaDex,
+            MetadataProvider::MangaUpdates,
             MetadataProvider::OpenLibrary,
         ];
 
@@ -753,7 +799,11 @@ mod tests {
         assert_eq!(cleared.provider(), MetadataProvider::MangaDex);
         assert_eq!(
             cleared.providers(),
-            [MetadataProvider::MangaDex, MetadataProvider::AniList],
+            [
+                MetadataProvider::MangaDex,
+                MetadataProvider::AniList,
+                MetadataProvider::MangaUpdates
+            ],
             "its own first"
         );
     }
@@ -778,7 +828,11 @@ mod tests {
         assert!(providers.is_on_image_host(&berserk, &address));
         assert!(providers.fetch_cover(&berserk, &address).await.is_some());
         assert!(!MetadataProvider::MangaDex.covers_reach_the_app());
-        for provider in [MetadataProvider::AniList, MetadataProvider::OpenLibrary] {
+        for provider in [
+            MetadataProvider::AniList,
+            MetadataProvider::MangaUpdates,
+            MetadataProvider::OpenLibrary,
+        ] {
             assert!(provider.covers_reach_the_app(), "{provider:?}");
         }
     }

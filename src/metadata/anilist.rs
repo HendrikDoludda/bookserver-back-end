@@ -62,7 +62,7 @@ pub async fn search(
             is_adult: adult_filter(series),
         },
     };
-    let (status, body) = endpoint.post_json(&request, caller).await?;
+    let (status, body) = endpoint.post_json("", &request, caller).await?;
     if status != StatusCode::OK {
         return Err(endpoint.unavailable(format_args!("it answered a search with {status}")));
     }
@@ -91,7 +91,7 @@ pub async fn fetch(
             is_adult: adult_filter(series),
         },
     };
-    let (status, body) = endpoint.post_json(&request, caller).await?;
+    let (status, body) = endpoint.post_json("", &request, caller).await?;
     match status {
         StatusCode::OK => {}
         // How AniList answers an id it has no manga under, or none the filter lets through.

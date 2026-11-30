@@ -70,16 +70,18 @@ impl Endpoint {
         self
     }
 
-    /// Posts `body` as JSON once the provider's turn comes, and answers the status and the body.
-    /// A 429 moves the provider's next turn to the time it names and answers `RateLimited`; a
-    /// request that fails or times out, or an answer over `MAX_ANSWER_BYTES`, `ProviderUnavailable`.
+    /// Posts `body` as JSON to `path` under the provider's address once the provider's turn comes,
+    /// and answers the status and the body. A 429 moves the provider's next turn to the time it
+    /// names and answers `RateLimited`; a request that fails or times out, or an answer over
+    /// `MAX_ANSWER_BYTES`, `ProviderUnavailable`.
     pub async fn post_json(
         &self,
+        path: &str,
         body: &impl Serialize,
         caller: Caller,
     ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
-        self.send(self.client.post(&self.url).json(body), caller)
-            .await
+        let url = format!("{}{path}", self.url);
+        self.send(self.client.post(url).json(body), caller).await
     }
 
     /// Asks for `path` under the provider's address with GET, each of `query` a parameter whose
