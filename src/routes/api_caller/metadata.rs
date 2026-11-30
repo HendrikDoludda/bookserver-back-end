@@ -7,29 +7,53 @@ use axum::{extract::State, http::StatusCode, Json};
 use crate::{
     data_models::metadata_model::{
         BulkPassMode, BulkPassScope, BulkPassStatus, CandidatesQuery, MetadataCandidates,
-        MetadataSourceChoice, ProviderSummary,
+        MetadataSourceChoice, ProviderKeyChange, ProviderSummary,
     },
     db::Database,
     error_types::AppErrors,
-    metadata::{bulk_pass, metadata_jobs::MetadataJobs, provider_list, MetadataProviders},
-    routes::metadata_lookup,
+    metadata::{
+        bulk_pass, metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders,
+    },
+    routes::{metadata_lookup, metadata_providers},
     scanner::cover_image_retriever::Covers,
 };
 
 use super::extractors::{AdminSession, JsonBody, PathParams, QueryParams};
 
 /// `GET /api/v1/metadata/providers`: every provider, the most specialised first, with the library
-/// types whose series it may describe — the choices of a library's provider picker.
-pub async fn list_metadata_providers(_admin: AdminSession) -> Json<Vec<ProviderSummary>> {
-    Json(
-        provider_list()
-            .into_iter()
-            .map(|(name, library_types)| ProviderSummary {
-                name,
-                library_types,
-            })
-            .collect(),
-    )
+/// types whose series it may describe — the choices of a library's provider picker — whether it
+/// answers only with the admin's own key, and whether one is set; never the key.
+pub async fn list_metadata_providers(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+) -> Result<Json<Vec<ProviderSummary>>, AppErrors> {
+    Ok(Json(metadata_providers::summaries(db).await?))
+}
+
+/// `PUT /api/v1/metadata/providers/{name}/key` with `{"key"}`: the key the provider answers the
+/// admin with, in place of any key before; it is never answered again. 204; 400
+/// `invalid_provider_key` for one that isn't 1 to 200 printable ASCII characters once trimmed, 404
+/// `not_found` for a provider that takes no key.
+pub async fn set_provider_key(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(cipher): State<ProviderKeyCipher>,
+    PathParams(name): PathParams<String>,
+    JsonBody(change): JsonBody<ProviderKeyChange>,
+) -> Result<StatusCode, AppErrors> {
+    metadata_providers::set_key(db, &cipher, &name, &change.key, SystemTime::now()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/v1/metadata/providers/{name}/key`: the provider's key is removed. 204, also when it
+/// had none; 404 `not_found` for a provider that takes no key.
+pub async fn remove_provider_key(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(name): PathParams<String>,
+) -> Result<StatusCode, AppErrors> {
+    metadata_providers::remove_key(db, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/v1/series/{id}/metadata/candidates?query=&provider=`: the candidates `provider` — by

@@ -7,12 +7,22 @@ use crate::{
     models::LibraryType,
 };
 
-/// One provider as `GET /api/v1/metadata/providers` lists it: its name, and the library types whose
-/// series it may describe.
+/// One provider as `GET /api/v1/metadata/providers` lists it: its name, the library types whose
+/// series it may describe, whether it answers only with the admin's own key, and whether one is
+/// set — never the key.
 #[derive(Debug, Serialize)]
 pub struct ProviderSummary {
     pub name: MetadataProvider,
     pub library_types: Vec<LibraryType>,
+    pub needs_key: bool,
+    pub key_set: bool,
+}
+
+/// `PUT /api/v1/metadata/providers/{name}/key`: the key, as the admin copied it. No `Debug`: it is
+/// a secret.
+#[derive(Deserialize)]
+pub struct ProviderKeyChange {
+    pub key: String,
 }
 
 /// The query of `GET /api/v1/series/{id}/metadata/candidates`.

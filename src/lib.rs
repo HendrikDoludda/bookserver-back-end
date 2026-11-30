@@ -7,6 +7,7 @@ pub mod error_types;
 pub mod metadata;
 pub mod routes;
 pub mod scanner;
+pub mod sealed;
 pub mod stream_reader;
 
 #[cfg(test)]

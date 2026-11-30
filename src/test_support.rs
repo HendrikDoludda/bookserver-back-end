@@ -27,7 +27,7 @@ use crate::{
         db::{configure, Database},
         migrations, translation_seed,
     },
-    metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
+    metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     models::{EmailConfig, SmtpTls},
     routes::{
         email_helper::{EmailInformation, Mailer},
@@ -43,6 +43,10 @@ pub const TEST_SETUP_CODE: &str = "SETUP234";
 /// The TOTP cipher of every test router.
 pub fn test_cipher() -> TotpCipher {
     TotpCipher::from_signing_key(&[7; 32])
+}
+
+pub fn test_provider_keys() -> ProviderKeyCipher {
+    ProviderKeyCipher::from_signing_key(&[7; 32])
 }
 
 /// A fresh in-memory database with every migration applied and the shipped translations synced,
@@ -241,6 +245,7 @@ impl TempDatabase {
             mailer,
             setup_code: SetupCode::of(TEST_SETUP_CODE),
             totp_cipher: test_cipher(),
+            provider_keys: test_provider_keys(),
             scans: ScanJobs::start(Arc::clone(&self.db), covers.clone()),
             covers,
             watch: FolderWatch::off(),
@@ -266,6 +271,7 @@ pub struct StubRequest {
     /// Its path and query, as sent: `/search.json?title=Berserk`.
     pub uri: String,
     pub user_agent: Option<String>,
+    pub authorization: Option<String>,
     /// Its JSON body; `null` for none, or one that isn't JSON.
     pub body: Value,
 }
@@ -335,16 +341,20 @@ impl ProviderStub {
             let kept = Arc::clone(&kept);
             async move {
                 let (parts, body) = request.into_parts();
+                let header = |name| {
+                    parts
+                        .headers
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string)
+                };
                 let body = axum::body::to_bytes(body, usize::MAX)
                     .await
                     .unwrap_or_default();
                 let request = StubRequest {
                     uri: parts.uri.to_string(),
-                    user_agent: parts
-                        .headers
-                        .get(axum::http::header::USER_AGENT)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_string),
+                    user_agent: header(axum::http::header::USER_AGENT),
+                    authorization: header(axum::http::header::AUTHORIZATION),
                     body: serde_json::from_slice(&body).unwrap_or(Value::Null),
                 };
                 let answer = reply(&request);

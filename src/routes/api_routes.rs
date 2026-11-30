@@ -31,8 +31,8 @@ use crate::{
         locales::{get_translations, list_locales},
         metadata::{
             choose_metadata_source, get_metadata_candidates, list_metadata_providers,
-            metadata_scan_status, rematch_library_metadata, scan_all_metadata,
-            scan_library_metadata,
+            metadata_scan_status, rematch_library_metadata, remove_provider_key, scan_all_metadata,
+            scan_library_metadata, set_provider_key,
         },
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -120,6 +120,10 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/metadata/providers", get(list_metadata_providers))
+        .route(
+            "/metadata/providers/{name}/key",
+            put(set_provider_key).delete(remove_provider_key),
+        )
         .route("/search", get(not_implemented))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
@@ -172,17 +176,19 @@ mod tests {
 
     use axum::{http::HeaderMap, Router};
 
+    use rusqlite::OptionalExtension;
+
     use crate::{
         app_state::AppState,
-        metadata::MetadataProviders,
+        metadata::{MetadataProvider, MetadataProviders},
         routes::{
             auth::{hash_secret, hash_token},
             email_helper::Mailer,
         },
         scanner::folder_watch::FolderWatch,
         test_support::{
-            code_in, encoded_image, insert_texts, insert_user, ProviderStub, TempDatabase, TempDir,
-            TEST_SETUP_CODE,
+            capture_logs_of, code_in, encoded_image, insert_texts, insert_user, test_provider_keys,
+            ProviderStub, TempDatabase, TempDir, TEST_SETUP_CODE,
         },
     };
 
@@ -3744,6 +3750,8 @@ mod tests {
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/metadata/providers"),
+        ("PUT", "/api/v1/metadata/providers/metron/key"),
+        ("DELETE", "/api/v1/metadata/providers/metron/key"),
         ("GET", "/api/v1/search"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
@@ -5700,13 +5708,148 @@ mod tests {
         assert_eq!(
             json(&body),
             serde_json::json!([
-                { "name": "anilist", "library_types": ["manga"] },
-                { "name": "mangadex", "library_types": ["manga"] },
-                { "name": "mangaupdates", "library_types": ["manga"] },
-                { "name": "openlibrary", "library_types": ["books"] },
-                { "name": "wikidata", "library_types": ["books", "comics", "manga"] },
+                { "name": "anilist", "library_types": ["manga"], "needs_key": false, "key_set": false },
+                { "name": "mangadex", "library_types": ["manga"], "needs_key": false, "key_set": false },
+                { "name": "mangaupdates", "library_types": ["manga"], "needs_key": false, "key_set": false },
+                { "name": "metron", "library_types": [], "needs_key": true, "key_set": false },
+                { "name": "comicvine", "library_types": [], "needs_key": true, "key_set": false },
+                { "name": "openlibrary", "library_types": ["books"], "needs_key": false, "key_set": false },
+                {
+                    "name": "wikidata",
+                    "library_types": ["books", "comics", "manga"],
+                    "needs_key": false,
+                    "key_set": false
+                },
             ])
         );
+    }
+
+    /// The sealed key stored for `provider`, if any.
+    fn sealed_key(temp: &TempDatabase, provider: &'static str) -> Option<String> {
+        temp.db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT sealed_key FROM metadata_provider_keys WHERE provider = ?1",
+                        [provider],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    /// Whether the providers list says `provider`'s key is set.
+    async fn key_set(app: &Router, admin: &str, provider: &str) -> bool {
+        let (_, _, body) = call(
+            app,
+            authorized("GET", "/api/v1/metadata/providers", admin, None),
+        )
+        .await;
+        json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|summary| summary["name"] == provider)
+            .unwrap()["key_set"]
+            .as_bool()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admin_sets_replaces_and_removes_a_providers_key_which_is_stored_sealed_and_never_shown(
+    ) {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = "/api/v1/metadata/providers/metron/key";
+        let body = |key: &str| Some(serde_json::json!({ "key": key }));
+
+        let (status, _, _) = call(&app, authorized("PUT", uri, &member, body("m-token"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(sealed_key(&temp, "metron"), None);
+
+        let ((status, _, answer), logs) = capture_logs_of(call(
+            &app,
+            authorized("PUT", uri, &admin, body("  m-token  ")),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(answer.is_empty());
+        assert!(logs.contains("metron has a new key"), "{logs}");
+        assert!(!logs.contains("m-token"), "{logs}");
+        let sealed = sealed_key(&temp, "metron").unwrap();
+        assert!(!sealed.contains("m-token"));
+        let opened = test_provider_keys()
+            .open(MetadataProvider::Metron, &sealed)
+            .unwrap();
+        assert_eq!(opened.as_str(), "m-token", "trimmed");
+        assert!(key_set(&app, &admin, "metron").await);
+        assert!(!key_set(&app, &admin, "comicvine").await);
+
+        let (status, _, _) = call(&app, authorized("PUT", uri, &admin, body("second"))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let opened = test_provider_keys()
+            .open(
+                MetadataProvider::Metron,
+                &sealed_key(&temp, "metron").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(opened.as_str(), "second");
+
+        let (status, _, _) = call(&app, authorized("DELETE", uri, &member, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        for _ in 0..2 {
+            let (status, _, _) = call(&app, authorized("DELETE", uri, &admin, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "also with no key left");
+        }
+        assert_eq!(sealed_key(&temp, "metron"), None);
+        assert!(!key_set(&app, &admin, "metron").await);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_refused_for_a_provider_that_takes_none_and_when_it_cannot_be_one() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let key = |provider: &str| format!("/api/v1/metadata/providers/{provider}/key");
+        let body = |key: &str| Some(serde_json::json!({ "key": key }));
+
+        for provider in ["anilist", "wikidata", "goodreads", "Metron"] {
+            for (method, sent) in [("PUT", body("a-key")), ("DELETE", None)] {
+                let (status, _, answer) =
+                    call(&app, authorized(method, &key(provider), &admin, sent)).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {provider}");
+                assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
+            }
+        }
+        let too_long = "k".repeat(201);
+        for refused in ["", "   ", too_long.as_str(), "schlüssel"] {
+            let (status, _, answer) = call(
+                &app,
+                authorized("PUT", &key("comicvine"), &admin, body(refused)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused:?}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "invalid_provider_key" })
+            );
+        }
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                &key("comicvine"),
+                &admin,
+                Some(serde_json::json!({ "token": "a-key" })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(sealed_key(&temp, "comicvine"), None);
     }
 
     #[tokio::test]

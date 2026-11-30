@@ -4,6 +4,7 @@ use bookserver_backend::config;
 use bookserver_backend::database_related_scripts::db_users;
 use bookserver_backend::db::Database;
 use bookserver_backend::metadata::metadata_jobs::MetadataJobs;
+use bookserver_backend::metadata::provider_keys::ProviderKeyCipher;
 use bookserver_backend::metadata::MetadataProviders;
 use bookserver_backend::models::Directory;
 use bookserver_backend::models::SmtpTls;
@@ -30,7 +31,9 @@ async fn main() -> anyhow::Result<()> {
     );
     let db = Arc::new(Database::in_folder(&data).context("Failed to initialize the database")?);
     let secrets = config::load_or_create_secrets(&data).context("Failed to load secrets.toml")?;
-    let totp_cipher = TotpCipher::from_signing_key(&secrets.signing_key()?);
+    let signing_key = secrets.signing_key()?;
+    let totp_cipher = TotpCipher::from_signing_key(&signing_key);
+    let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
 
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
     let metadata_contact = config::get_metadata_contact()
@@ -82,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
         mailer: Mailer::from_config(email),
         setup_code,
         totp_cipher,
+        provider_keys,
         covers,
         scans,
         watch,

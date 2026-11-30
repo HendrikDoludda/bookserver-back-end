@@ -1,78 +1,44 @@
 //! Encrypting TOTP secrets at rest.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
+use crate::{
+    error_types::AuthenticationError,
+    sealed::{SealFailure, Sealer},
 };
-use rand::{rngs::SysRng, TryRng};
 
-use crate::error_types::AuthenticationError;
-
-// BLAKE3 derives an unrelated key for every context string, so no other use of the signing key
-// can ever end up with this one. Changing the string makes every stored secret unreadable.
+// Changing the string makes every stored secret unreadable.
 const KEY_CONTEXT: &str = "bookserver_backend 2026-11-09 TOTP secrets at rest";
-const NONCE_BYTES: usize = 24;
-const TAG_BYTES: usize = 16;
 
 /// Encrypts and decrypts TOTP secrets with XChaCha20-Poly1305, under a key derived from the
 /// server's signing key. No `Debug`: it holds a key.
 #[derive(Clone)]
-pub struct TotpCipher(XChaCha20Poly1305);
+pub struct TotpCipher(Sealer);
 
 impl TotpCipher {
     pub fn from_signing_key(signing_key: &[u8; 32]) -> Self {
-        let key = blake3::derive_key(KEY_CONTEXT, signing_key);
-        TotpCipher(XChaCha20Poly1305::new(&Key::from(key)))
+        TotpCipher(Sealer::new(signing_key, KEY_CONTEXT))
     }
 
     /// The secret as it is stored: base64 of nonce, ciphertext and tag.
     pub fn encrypt(&self, user_id: i64, secret: &[u8]) -> Result<String, AuthenticationError> {
-        let mut nonce = [0u8; NONCE_BYTES];
-        SysRng
-            .try_fill_bytes(&mut nonce)
-            .map_err(|_| AuthenticationError::RngCreatorFailed)?;
-        let aad = associated_data(user_id);
-        let sealed = self
-            .0
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: secret,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| AuthenticationError::TotpFailure)?;
-        let mut stored = nonce.to_vec();
-        stored.extend_from_slice(&sealed);
-        Ok(STANDARD.encode(stored))
+        self.0
+            .seal(&associated_data(user_id), secret)
+            .map_err(|failure| match failure {
+                SealFailure::NoRandomness => AuthenticationError::RngCreatorFailed,
+                SealFailure::Encryption => AuthenticationError::TotpFailure,
+            })
     }
 
     /// The secret behind a stored value. Fails for a value that was changed, belongs to another
     /// user, or was encrypted under another signing key.
     pub fn decrypt(&self, user_id: i64, stored: &str) -> Result<Vec<u8>, AuthenticationError> {
-        let unreadable = || {
-            tracing::error!(
-                "the TOTP secret of user {user_id} does not decrypt; was secrets.toml replaced?"
-            );
-            AuthenticationError::TotpFailure
-        };
-        let bytes = STANDARD.decode(stored).map_err(|_| unreadable())?;
-        if bytes.len() < NONCE_BYTES + TAG_BYTES {
-            return Err(unreadable());
-        }
-        let (nonce, sealed) = bytes.split_at(NONCE_BYTES);
-        let nonce: [u8; NONCE_BYTES] = nonce.try_into().map_err(|_| unreadable())?;
-        let aad = associated_data(user_id);
         self.0
-            .decrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: sealed,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| unreadable())
+            .open(&associated_data(user_id), stored)
+            .ok_or_else(|| {
+                tracing::error!(
+                    "the TOTP secret of user {user_id} does not decrypt; was secrets.toml replaced?"
+                );
+                AuthenticationError::TotpFailure
+            })
     }
 }
 
@@ -85,7 +51,9 @@ fn associated_data(user_id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sealed::{NONCE_BYTES, TAG_BYTES};
     use crate::test_support::test_cipher as cipher;
+    use base64::{engine::general_purpose::STANDARD, Engine};
 
     const SECRET: &[u8; 20] = b"twenty bytes secret!";
 
@@ -143,6 +111,33 @@ mod tests {
         let stored = cipher().encrypt(42, SECRET).unwrap();
         let other = TotpCipher::from_signing_key(&[8; 32]);
         assert!(is_unreadable(other.decrypt(42, &stored)));
+    }
+
+    #[test]
+    fn a_secret_stored_in_its_format_decrypts() {
+        // Built by hand, so a change to how secrets are sealed can't lock out the users who
+        // turned TOTP on before it.
+        use chacha20poly1305::{
+            aead::{Aead, Payload},
+            Key, KeyInit, XChaCha20Poly1305, XNonce,
+        };
+        let signing_key = [9u8; 32];
+        let nonce = [3u8; NONCE_BYTES];
+        let key = blake3::derive_key(KEY_CONTEXT, &signing_key);
+        let sealed = XChaCha20Poly1305::new(&Key::from(key))
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: SECRET,
+                    aad: b"totp_secret:42",
+                },
+            )
+            .unwrap();
+        let stored = STANDARD.encode([&nonce[..], &sealed].concat());
+
+        let opened = TotpCipher::from_signing_key(&signing_key).decrypt(42, &stored);
+
+        assert_eq!(opened.unwrap(), SECRET);
     }
 
     #[test]

@@ -9,7 +9,9 @@ use reqwest::{
 };
 use serde::Serialize;
 
-use super::{rate_limit::RateLimit, Caller, MetadataProvider};
+use super::{
+    provider_keys::ProviderKey, rate_limit::RateLimit, Caller, KeyPlacement, MetadataProvider,
+};
 use crate::error_types::MetadataError;
 
 /// Long enough for a slow provider, short enough that an admin isn't kept waiting on a dead one.
@@ -101,12 +103,52 @@ impl Endpoint {
         query: &[(&str, &str)],
         caller: Caller,
     ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+        let url = self.address(path, query)?;
+        self.send(self.client.get(url), caller).await
+    }
+
+    /// As `get_json`, with `key` where the provider takes it. A 401 or 403 answers
+    /// `ProviderKeyRefused`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no keyed provider's adapter sends its key yet")
+    )]
+    pub async fn get_json_with_key(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        key: &ProviderKey,
+        caller: Caller,
+    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+        let placement = self
+            .provider
+            .key_placement()
+            .ok_or_else(|| self.unavailable("it takes no key"))?;
+        let mut url = self.address(path, query)?;
+        let request = match placement {
+            KeyPlacement::Bearer => self.client.get(url).bearer_auth(key.as_str()),
+            KeyPlacement::Query(name) => {
+                url.query_pairs_mut().append_pair(name, key.as_str());
+                self.client.get(url)
+            }
+        };
+        let (status, body) = self.send(request, caller).await?;
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            tracing::warn!("{} refused its key with {status}", self.provider.as_str());
+            return Err(MetadataError::ProviderKeyRefused);
+        }
+        Ok((status, body))
+    }
+
+    /// `path` under the provider's address, each of `query` a parameter whose value is encoded
+    /// whole.
+    fn address(&self, path: &str, query: &[(&str, &str)]) -> Result<Url, MetadataError> {
         let mut url = Url::parse(&format!("{}{path}", self.url))
             .map_err(|err| self.unavailable(format_args!("its address can't be built: {err}")))?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        self.send(self.client.get(url), caller).await
+        Ok(url)
     }
 
     async fn send(
@@ -169,7 +211,7 @@ impl Endpoint {
     }
 
     fn failed(&self, err: reqwest::Error) -> MetadataError {
-        // Without its URL: a later provider's key can travel in the query string.
+        // Without its URL: a provider's key can travel in the query string.
         self.unavailable(causes(&err.without_url()))
     }
 }
@@ -214,6 +256,7 @@ pub fn causes(err: &dyn Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{capture_logs_of, unused_port, ProviderStub};
     use reqwest::header::HeaderValue;
 
     fn naming(value: &'static str) -> HeaderMap {
@@ -242,6 +285,114 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(4));
         assert_eq!(second.url, "https://two.example");
         assert_eq!(second.own_user_agent(), first.own_user_agent());
+    }
+
+    fn endpoint(provider: MetadataProvider, url: &str) -> Endpoint {
+        Endpoint::new(
+            provider,
+            url,
+            client(Duration::from_secs(5)).unwrap(),
+            Duration::ZERO,
+        )
+    }
+
+    fn key(given: &str) -> ProviderKey {
+        ProviderKey::new(given).unwrap()
+    }
+
+    #[tokio::test]
+    async fn metrons_key_goes_only_in_the_authorization_header() {
+        let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
+
+        let (status, _) = endpoint(MetadataProvider::Metron, &stub.url)
+            .get_json_with_key(
+                "/series/",
+                &[("name", "Saga")],
+                &key("m-token"),
+                Caller::Admin,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(status, StatusCode::OK);
+        let seen = &stub.seen()[0];
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer m-token"));
+        assert_eq!(seen.uri, "/series/?name=Saga");
+    }
+
+    #[tokio::test]
+    async fn comic_vines_key_goes_only_in_its_api_key_parameter() {
+        let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
+
+        endpoint(MetadataProvider::ComicVine, &stub.url)
+            .get_json_with_key(
+                "/search/",
+                &[("query", "Saga")],
+                &key("cv key&x"),
+                Caller::Admin,
+            )
+            .await
+            .unwrap();
+
+        let seen = &stub.seen()[0];
+        assert_eq!(seen.authorization, None);
+        assert_eq!(seen.uri, "/search/?query=Saga&api_key=cv+key%26x");
+    }
+
+    #[tokio::test]
+    async fn a_401_or_403_to_a_key_is_its_refusal_and_the_log_never_names_the_key() {
+        for (provider, status) in [
+            (MetadataProvider::Metron, StatusCode::UNAUTHORIZED),
+            (MetadataProvider::ComicVine, StatusCode::FORBIDDEN),
+        ] {
+            let stub = ProviderStub::answering(status, &[], "").await;
+
+            let (result, logs) = capture_logs_of(endpoint(provider, &stub.url).get_json_with_key(
+                "/series/",
+                &[],
+                &key("secret-key"),
+                Caller::Admin,
+            ))
+            .await;
+
+            assert!(
+                matches!(result, Err(MetadataError::ProviderKeyRefused)),
+                "{provider:?}"
+            );
+            assert!(logs.contains("refused its key"), "{logs}");
+            assert!(!logs.contains("secret-key"), "{logs}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_with_a_key_that_fails_logs_no_key() {
+        let unreachable = format!("http://127.0.0.1:{}", unused_port());
+
+        let (result, logs) = capture_logs_of(
+            endpoint(MetadataProvider::ComicVine, &unreachable).get_json_with_key(
+                "/search/",
+                &[],
+                &key("secret-key"),
+                Caller::Admin,
+            ),
+        )
+        .await;
+
+        assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+        assert!(logs.contains("comicvine is unavailable"), "{logs}");
+        assert!(!logs.contains("secret-key"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_takes_no_key_is_never_sent_one() {
+        let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
+
+        let result = endpoint(MetadataProvider::AniList, &stub.url)
+            .get_json_with_key("", &[], &key("secret-key"), Caller::Admin)
+            .await;
+
+        assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+        assert!(stub.seen().is_empty());
     }
 
     #[test]

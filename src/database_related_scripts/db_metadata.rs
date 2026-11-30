@@ -1,6 +1,7 @@
 //! The metadata tables: `metadata_cache`, the providers' answers kept so a lookup isn't sent twice,
-//! whose key is two columns (provider and request), and `series_metadata_sources`, the entry each
-//! series is matched to. Both are queried through these dedicated functions instead of the
+//! whose key is two columns (provider and request), `series_metadata_sources`, the entry each
+//! series is matched to, and `metadata_provider_keys`, the sealed key of each provider that takes
+//! one, keyed by its name. All are queried through these dedicated functions instead of the
 //! generic `Extract` / `Update` traits.
 
 use std::collections::HashMap;
@@ -242,6 +243,61 @@ pub fn delete_expired(conn: &Connection, now: i64) -> Result<usize, DatabaseErro
     )
 }
 
+/// Keeps `sealed` as `provider`'s key, set at `now`, in place of any key before.
+pub fn keep_key(
+    conn: &Connection,
+    provider: MetadataProvider,
+    sealed: &str,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    conn.execute(
+        "INSERT INTO metadata_provider_keys (provider, sealed_key, set_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (provider) DO UPDATE SET \
+         sealed_key = excluded.sealed_key, set_at = excluded.set_at",
+        params![provider.as_str(), sealed, now],
+    )
+    .map(|_| ())
+    .map_err(logged(
+        "inserting into",
+        "metadata_provider_keys",
+        DatabaseError::InsertionFailure,
+    ))
+}
+
+/// Forgets `provider`'s key, if it has one.
+pub fn forget_key(conn: &Connection, provider: MetadataProvider) -> Result<(), DatabaseError> {
+    conn.execute(
+        "DELETE FROM metadata_provider_keys WHERE provider = ?1",
+        [provider.as_str()],
+    )
+    .map(|_| ())
+    .map_err(logged(
+        "deleting from",
+        "metadata_provider_keys",
+        DatabaseError::OperationFailure,
+    ))
+}
+
+/// Every provider that has a key; a name no provider has any more is left out.
+pub fn providers_with_keys(conn: &Connection) -> Result<Vec<MetadataProvider>, DatabaseError> {
+    let names = conn
+        .prepare("SELECT provider FROM metadata_provider_keys")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(logged(
+            "reading",
+            "metadata_provider_keys",
+            DatabaseError::QueryFailure,
+        ))?;
+    Ok(names
+        .iter()
+        .filter_map(|name| MetadataProvider::from_name(name))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +494,57 @@ mod tests {
         for series in [never, automatic, 999] {
             assert!(!is_matched_by_admin(&conn, series).unwrap(), "{series}");
         }
+    }
+
+    #[test]
+    fn a_providers_key_is_kept_replaced_and_forgotten() {
+        let conn = memory_connection();
+        let keys = |conn: &Connection| -> Vec<(String, String, i64)> {
+            conn.prepare(
+                "SELECT provider, sealed_key, set_at FROM metadata_provider_keys ORDER BY provider",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+
+        keep_key(&conn, MetadataProvider::Metron, "first", NOW).unwrap();
+        keep_key(&conn, MetadataProvider::ComicVine, "other", NOW).unwrap();
+        keep_key(&conn, MetadataProvider::Metron, "second", NOW + 1).unwrap();
+        assert_eq!(
+            keys(&conn),
+            [
+                ("comicvine".to_string(), "other".to_string(), NOW),
+                ("metron".to_string(), "second".to_string(), NOW + 1),
+            ]
+        );
+        let mut with_keys = providers_with_keys(&conn).unwrap();
+        with_keys.sort_by_key(|provider| provider.as_str());
+        assert_eq!(
+            with_keys,
+            [MetadataProvider::ComicVine, MetadataProvider::Metron]
+        );
+
+        forget_key(&conn, MetadataProvider::Metron).unwrap();
+        forget_key(&conn, MetadataProvider::Metron).unwrap();
+        assert_eq!(
+            providers_with_keys(&conn).unwrap(),
+            [MetadataProvider::ComicVine]
+        );
+    }
+
+    #[test]
+    fn a_key_kept_under_a_name_no_provider_has_is_left_out() {
+        let conn = memory_connection();
+        conn.execute(
+            "INSERT INTO metadata_provider_keys (provider, sealed_key, set_at) \
+             VALUES ('gone', 'x', 1)",
+            [],
+        )
+        .unwrap();
+
+        assert!(providers_with_keys(&conn).unwrap().is_empty());
     }
 }

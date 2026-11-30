@@ -12,6 +12,7 @@ pub mod merge;
 pub mod metadata_jobs;
 mod openlibrary;
 mod plain_text;
+pub mod provider_keys;
 mod rate_limit;
 mod wikidata;
 
@@ -44,17 +45,30 @@ pub enum MetadataProvider {
     AniList,
     MangaDex,
     MangaUpdates,
+    Metron,
+    ComicVine,
     OpenLibrary,
     Wikidata,
+}
+
+/// Where a provider that answers only with a key takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPlacement {
+    /// `Authorization: Bearer <key>`.
+    Bearer,
+    /// A query parameter of this name.
+    Query(&'static str),
 }
 
 impl MetadataProvider {
     /// Every provider, the most specialised first: the order a series in libraries of several
     /// providers picks one by.
-    pub const ALL: [MetadataProvider; 5] = [
+    pub const ALL: [MetadataProvider; 7] = [
         MetadataProvider::AniList,
         MetadataProvider::MangaDex,
         MetadataProvider::MangaUpdates,
+        MetadataProvider::Metron,
+        MetadataProvider::ComicVine,
         MetadataProvider::OpenLibrary,
         MetadataProvider::Wikidata,
     ];
@@ -65,6 +79,8 @@ impl MetadataProvider {
             MetadataProvider::AniList => "anilist",
             MetadataProvider::MangaDex => "mangadex",
             MetadataProvider::MangaUpdates => "mangaupdates",
+            MetadataProvider::Metron => "metron",
+            MetadataProvider::ComicVine => "comicvine",
             MetadataProvider::OpenLibrary => "openlibrary",
             MetadataProvider::Wikidata => "wikidata",
         }
@@ -84,6 +100,8 @@ impl MetadataProvider {
             MetadataProvider::AniList => true,
             MetadataProvider::MangaDex
             | MetadataProvider::MangaUpdates
+            | MetadataProvider::Metron
+            | MetadataProvider::ComicVine
             | MetadataProvider::OpenLibrary
             | MetadataProvider::Wikidata => false,
         }
@@ -97,8 +115,28 @@ impl MetadataProvider {
             | MetadataProvider::MangaUpdates
             | MetadataProvider::OpenLibrary
             | MetadataProvider::Wikidata => true,
-            MetadataProvider::MangaDex => false,
+            MetadataProvider::MangaDex | MetadataProvider::Metron | MetadataProvider::ComicVine => {
+                false
+            }
         }
+    }
+
+    /// Where it takes the admin's key; `None` for a provider that answers without one.
+    pub fn key_placement(self) -> Option<KeyPlacement> {
+        match self {
+            MetadataProvider::Metron => Some(KeyPlacement::Bearer),
+            MetadataProvider::ComicVine => Some(KeyPlacement::Query("api_key")),
+            MetadataProvider::AniList
+            | MetadataProvider::MangaDex
+            | MetadataProvider::MangaUpdates
+            | MetadataProvider::OpenLibrary
+            | MetadataProvider::Wikidata => None,
+        }
+    }
+
+    /// Whether it answers only with the admin's own key.
+    pub fn needs_key(self) -> bool {
+        self.key_placement().is_some()
     }
 
     /// Whether what it answers depends on the library types a series is looked up for: Wikidata
@@ -519,6 +557,8 @@ impl MetadataProviders {
             MetadataProvider::OpenLibrary => None,
             // It names none.
             MetadataProvider::Wikidata => None,
+            // No library type offers them, so no series is cleared for them.
+            MetadataProvider::Metron | MetadataProvider::ComicVine => None,
         }
     }
 
@@ -529,7 +569,9 @@ impl MetadataProviders {
             MetadataProvider::MangaDex => self.mangadex_covers.hosts(cover_url),
             MetadataProvider::MangaUpdates => self.mangaupdates_covers.hosts(cover_url),
             MetadataProvider::OpenLibrary => self.openlibrary_covers.hosts(cover_url),
-            MetadataProvider::Wikidata => false,
+            MetadataProvider::Wikidata | MetadataProvider::Metron | MetadataProvider::ComicVine => {
+                false
+            }
         }
     }
 
@@ -555,6 +597,10 @@ impl MetadataProviders {
             MetadataProvider::Wikidata => {
                 wikidata::search(&self.wikidata, series, query, caller).await
             }
+            // No library type offers them, so no series is cleared for them.
+            MetadataProvider::Metron | MetadataProvider::ComicVine => {
+                Err(MetadataError::NoProvider)
+            }
         }
     }
 
@@ -579,6 +625,10 @@ impl MetadataProviders {
             }
             MetadataProvider::Wikidata => {
                 wikidata::fetch(&self.wikidata, &self.wikipedia, series, external_id, caller).await
+            }
+            // No library type offers them, so no series is cleared for them.
+            MetadataProvider::Metron | MetadataProvider::ComicVine => {
+                Err(MetadataError::NoProvider)
             }
         }
     }
@@ -744,12 +794,27 @@ mod tests {
     }
 
     #[test]
+    fn metron_takes_its_key_as_a_bearer_token_comic_vine_as_api_key_and_no_other_one_needs_any() {
+        for provider in MetadataProvider::ALL {
+            let expected = match provider {
+                MetadataProvider::Metron => Some(KeyPlacement::Bearer),
+                MetadataProvider::ComicVine => Some(KeyPlacement::Query("api_key")),
+                _ => None,
+            };
+            assert_eq!(provider.key_placement(), expected, "{provider:?}");
+            assert_eq!(provider.needs_key(), expected.is_some(), "{provider:?}");
+        }
+    }
+
+    #[test]
     fn a_provider_is_stored_sent_and_read_back_under_one_name() {
         assert_eq!(MetadataProvider::AniList.as_str(), "anilist");
         assert_eq!(MetadataProvider::MangaDex.as_str(), "mangadex");
         assert_eq!(MetadataProvider::MangaUpdates.as_str(), "mangaupdates");
         assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
         assert_eq!(MetadataProvider::Wikidata.as_str(), "wikidata");
+        assert_eq!(MetadataProvider::Metron.as_str(), "metron");
+        assert_eq!(MetadataProvider::ComicVine.as_str(), "comicvine");
         for provider in MetadataProvider::ALL {
             let sent = serde_json::to_value(provider).unwrap();
             assert_eq!(sent, provider.as_str(), "{provider:?}");
@@ -797,6 +862,8 @@ mod tests {
                 (MetadataProvider::AniList, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
+                (MetadataProvider::Metron, vec![]),
+                (MetadataProvider::ComicVine, vec![]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
                 (
                     MetadataProvider::Wikidata,

@@ -5,7 +5,7 @@ command needs an admin's `session_token`: the answer of [`login`](run-deploy/loc
 
 ## Provider per library
 
-- [ ] The providers list names each provider with its types — `anilist`, `mangadex` and `mangaupdates` with `["manga"]`, `openlibrary` with `["books"]`, `wikidata` with `["books","comics","manga"]`: `curl http://localhost:8080/api/v1/metadata/providers -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] The providers list names each provider with its types — `anilist`, `mangadex` and `mangaupdates` with `["manga"]`, `metron` and `comicvine` with `[]`, `openlibrary` with `["books"]`, `wikidata` with `["books","comics","manga"]`: `curl http://localhost:8080/api/v1/metadata/providers -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] Every library in the list carries `metadata_provider` — `"anilist"` for a manga library, `"openlibrary"` for a books one, `"wikidata"` for a comics one, `null` for any other type: `curl http://localhost:8080/api/v1/libraries -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] A manga library refuses Open Library — 400 `{"error":"invalid_metadata_provider"}`, with `PASTE_MANGA_LIBRARY_ID` the `id` of a library whose `library_type` is `"manga"` in the list above: `curl -X PATCH http://localhost:8080/api/v1/libraries/PASTE_MANGA_LIBRARY_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"metadata_provider":"openlibrary"}' -w '\n'`
 - [ ] It takes AniList, its own, and answers the library with `"metadata_provider":"anilist"`: `curl -X PATCH http://localhost:8080/api/v1/libraries/PASTE_MANGA_LIBRARY_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"metadata_provider":"anilist"}' -w '\n'`

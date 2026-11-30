@@ -111,6 +111,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0015_metadata_provider_choice.sql"),
         step: None,
     },
+    Migration {
+        version: 16,
+        name: "metadata_provider_keys",
+        sql: include_str!("../../migrations/0016_metadata_provider_keys.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -1771,5 +1777,27 @@ mod tests {
         cache("anilist", "media:30002").unwrap();
         cache("mangadex", "search:berserk").unwrap();
         assert!(cache("anilist", "search:berserk").is_err());
+    }
+
+    #[test]
+    fn a_provider_keeps_one_sealed_key_set_at_a_time() {
+        let conn = memory_connection();
+        let key = |provider: Option<&str>, sealed: Option<&str>, set_at: Option<i64>| {
+            conn.execute(
+                "INSERT INTO metadata_provider_keys (provider, sealed_key, set_at) \
+                 VALUES (?1, ?2, ?3)",
+                params![provider, sealed, set_at],
+            )
+        };
+
+        key(Some("metron"), Some("c2VhbGVk"), Some(1)).unwrap();
+        key(Some("comicvine"), Some("c2VhbGVk"), Some(1)).unwrap();
+        assert!(
+            key(Some("metron"), Some("b3RoZXI="), Some(2)).is_err(),
+            "one each"
+        );
+        assert!(key(None, Some("c2VhbGVk"), Some(1)).is_err());
+        assert!(key(Some("anilist"), None, Some(1)).is_err());
+        assert!(key(Some("anilist"), Some("c2VhbGVk"), None).is_err());
     }
 }
