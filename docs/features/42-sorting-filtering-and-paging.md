@@ -1,12 +1,11 @@
 # Sorting, filtering, paging & A–Z bar
 
-State: in progress
+State: completed
 
-The list endpoints return everything, in one fixed order: libraries by id, a library's series by
-name, a series' books in reading order. This adds sorting by choice (title, recently added, volume
-number), filters (finished or not, tag, author) and paging on the server, the controls for them in
-the app, and the A–Z bar that jumps through the series list. An admin's long press on a card leads
-to its Manage form.
+A library's series and a series' books come sorted by choice (title, recently added, volume
+number), filtered (finished or not, tag, author) and paged by the server, with the controls for them
+in the app and the A–Z bar that jumps through a library's series. A series' own answer carries its
+description, authors and tags, and an admin's long press on a card leads to its Manage form.
 
 ## Build
 - [x] 3 h · Paging on `GET /libraries/{id}/series` and `GET /series/{id}/books`: `limit` (1–500) and `offset` read through `QueryParams` and cut in Rust after sorting and filtering; without `limit` the whole list; a `limit` of 0 or over 500 answers 400 `invalid_request` [BE]
@@ -23,4 +22,4 @@ to its Manage form.
 - [x] 2 h · Filter controls: finished or not on both screens, tag and author on the series screen, offered from the library's tags and authors; they last while the screen is open [FE]
 - [x] 3 h · A–Z bar on the series list while it is sorted by name: `#` and A–Z on the hand's side on phones and tablets, on the right on desktops; tapping or dragging to a letter jumps to its first series — its index found once per load, turned into a scroll position from the grid's columns and row height at the tap — and letters without series are greyed out [FE]
 - [x] 2 h · An admin's long press or right click on a library's or a series' card offers Edit, which opens its Manage form; the list reloads in place once the form saved [FE]
-- [ ] 1.5 h · The books screen shows its series' details from `GET /series/{id}`, loaded with its books, no longer from the series list [FE]
+- [x] 1.5 h · The books screen shows its series' details from `GET /series/{id}`, loaded with its books, no longer from the series list [FE]
