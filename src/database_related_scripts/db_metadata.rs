@@ -264,6 +264,24 @@ pub fn keep_key(
     ))
 }
 
+/// The key stored for `provider`, sealed; `None` when it has none.
+pub fn sealed_key(
+    conn: &Connection,
+    provider: MetadataProvider,
+) -> Result<Option<String>, DatabaseError> {
+    conn.query_row(
+        "SELECT sealed_key FROM metadata_provider_keys WHERE provider = ?1",
+        [provider.as_str()],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(logged(
+        "reading",
+        "metadata_provider_keys",
+        DatabaseError::QueryFailure,
+    ))
+}
+
 /// Forgets `provider`'s key, if it has one.
 pub fn forget_key(conn: &Connection, provider: MetadataProvider) -> Result<(), DatabaseError> {
     conn.execute(
@@ -527,8 +545,16 @@ mod tests {
             [MetadataProvider::ComicVine, MetadataProvider::Metron]
         );
 
+        assert_eq!(
+            sealed_key(&conn, MetadataProvider::Metron)
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+
         forget_key(&conn, MetadataProvider::Metron).unwrap();
         forget_key(&conn, MetadataProvider::Metron).unwrap();
+        assert_eq!(sealed_key(&conn, MetadataProvider::Metron).unwrap(), None);
         assert_eq!(
             providers_with_keys(&conn).unwrap(),
             [MetadataProvider::ComicVine]

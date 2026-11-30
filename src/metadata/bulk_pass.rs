@@ -133,6 +133,7 @@ async fn run(
             SeriesOutcome::Unmatched => progress.unmatched += 1,
             SeriesOutcome::Sensitive => progress.sensitive += 1,
             SeriesOutcome::NoProvider => progress.no_provider += 1,
+            SeriesOutcome::KeyMissing => progress.key_missing += 1,
             SeriesOutcome::Skipped => {}
             SeriesOutcome::ProviderFailed
             | SeriesOutcome::ProviderGivenUp
@@ -168,6 +169,8 @@ enum SeriesOutcome {
     Unmatched,
     Sensitive,
     NoProvider,
+    /// Its provider answers only with a key, and none is set.
+    KeyMissing,
     /// Deleted, or matched by an admin, while it was looked up.
     Skipped,
     /// The provider failed — for a 429, a second time.
@@ -213,9 +216,13 @@ fn outcome_of(err: AppErrors) -> SeriesOutcome {
     match err {
         AppErrors::Metadata(MetadataError::SensitiveItem) => SeriesOutcome::Sensitive,
         AppErrors::Metadata(MetadataError::NoProvider) => SeriesOutcome::NoProvider,
+        AppErrors::Metadata(MetadataError::ProviderKeyMissing) => SeriesOutcome::KeyMissing,
         AppErrors::Database(DatabaseError::EntryNotFound) => SeriesOutcome::Skipped,
+        // A refused key fails every lookup alike, so it gives the provider up as a failure does.
         AppErrors::Metadata(
-            MetadataError::RateLimited { .. } | MetadataError::ProviderUnavailable,
+            MetadataError::RateLimited { .. }
+            | MetadataError::ProviderUnavailable
+            | MetadataError::ProviderKeyRefused,
         ) => SeriesOutcome::ProviderFailed,
         _ => SeriesOutcome::Failed,
     }
@@ -414,10 +421,11 @@ mod tests {
     use super::*;
     use crate::{
         data_models::metadata_model::FinishedBulkPass,
-        metadata::MetadataProvider,
+        metadata::{provider_keys::ProviderKey, MetadataProvider},
         models::UNKNOWN_AUTHOR,
         test_support::{
-            capture_logs_of, encoded_image, memory_connection, ProviderStub, TempDatabase,
+            capture_logs_of, encoded_image, memory_connection, test_provider_keys, ProviderStub,
+            TempDatabase,
         },
     };
 
@@ -579,6 +587,7 @@ mod tests {
             unmatched,
             sensitive,
             no_provider,
+            key_missing: 0,
             failed,
         }
     }
@@ -938,6 +947,64 @@ mod tests {
             .partition(|request| request.uri.starts_with("/search.json"));
         assert_eq!(anilist.len(), 5, "asked no more after its fifth failure");
         assert_eq!(open_library.len(), 7, "asked for every books series");
+    }
+
+    #[tokio::test]
+    async fn a_series_whose_provider_lacks_its_key_is_counted_apart_and_a_refused_key_gives_it_up()
+    {
+        let temp = TempDatabase::open();
+        temp.db
+            .setup_new_transaction(|conn| {
+                let comics = library(conn, "comics", false);
+                conn.execute(
+                    "UPDATE library SET metadata_provider = 'metron' WHERE id = ?1",
+                    [comics],
+                )
+                .unwrap();
+                for number in 1..=7 {
+                    series(conn, &format!("Comic {number}"), false, &[comics]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let stub = ProviderStub::answering(StatusCode::UNAUTHORIZED, &[], "").await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::Completed);
+        assert_eq!(
+            last.progress,
+            BulkPassProgress {
+                key_missing: 7,
+                ..counted(7, 0, 0, 0, 0, 0)
+            }
+        );
+        assert!(stub.seen().is_empty(), "no key, no request");
+
+        temp.db
+            .setup_new_transaction(|conn| {
+                let key = ProviderKey::new("refused").unwrap();
+                let sealed = test_provider_keys()
+                    .seal(MetadataProvider::Metron, &key)
+                    .unwrap();
+                Ok(db_metadata::keep_key(
+                    conn,
+                    MetadataProvider::Metron,
+                    &sealed,
+                    1,
+                )?)
+            })
+            .unwrap();
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::ProviderUnavailable);
+        assert_eq!(last.progress, counted(7, 0, 0, 0, 0, 7));
+        assert_eq!(
+            stub.seen().len(),
+            5,
+            "asked no more after its fifth refusal"
+        );
     }
 
     #[tokio::test]

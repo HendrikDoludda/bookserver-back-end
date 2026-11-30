@@ -94,6 +94,8 @@ pub struct BulkPassProgress {
     pub sensitive: usize,
     /// In no library of a type a provider covers.
     pub no_provider: usize,
+    /// Its provider answers only with a key, and none is set.
+    pub key_missing: usize,
     /// The provider couldn't be asked, or the match couldn't be stored.
     pub failed: usize,
 }

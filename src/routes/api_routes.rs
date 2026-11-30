@@ -5573,6 +5573,7 @@ mod tests {
                 "unmatched": 0,
                 "sensitive": 0,
                 "no_provider": 0,
+                "key_missing": 0,
                 "failed": 0,
             })
         );
@@ -5711,7 +5712,7 @@ mod tests {
                 { "name": "anilist", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "mangadex", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "mangaupdates", "library_types": ["manga"], "needs_key": false, "key_set": false },
-                { "name": "metron", "library_types": [], "needs_key": true, "key_set": false },
+                { "name": "metron", "library_types": ["comics"], "needs_key": true, "key_set": false },
                 { "name": "comicvine", "library_types": [], "needs_key": true, "key_set": false },
                 { "name": "openlibrary", "library_types": ["books"], "needs_key": false, "key_set": false },
                 {
@@ -5925,6 +5926,33 @@ mod tests {
     const OPEN_LIBRARY_WORK: &str = r#"{"key":"/works/OL468431W","title":"The Great Gatsby",
       "description":{"type":"/type/text","value":"A novel of the Jazz Age.\r\n\r\n----------\r\nAlso contained in:\r\n- [The Fitzgerald Reader](https://openlibrary.org/works/OL468551W)"},
       "subjects":["Fiction","Jazz Age","Long Island (N.Y.)"]}"#;
+
+    #[tokio::test]
+    async fn a_lookup_through_a_provider_without_its_key_is_refused_and_says_so() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let saga = series_in_library(&temp, "Saga", "comics", false);
+        let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
+        let app = set_up_routes().with_state(on_anilists_image_host(&temp, &stub));
+        let candidates = format!("/api/v1/series/{saga}/metadata/candidates?provider=metron");
+        let choose = format!("/api/v1/series/{saga}/metadata_source");
+        let choice = serde_json::json!({ "external_id": "2020", "provider": "metron" });
+
+        let (status, _, body) = call(&app, authorized("GET", &candidates, &admin, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "provider_key_missing" })
+        );
+
+        let (status, _, body) = call(&app, authorized("PUT", &choose, &admin, Some(choice))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "provider_key_missing" })
+        );
+        assert!(stub.seen().is_empty());
+    }
 
     #[tokio::test]
     async fn an_admin_asks_another_provider_of_the_series_types_and_the_series_credits_it() {

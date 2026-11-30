@@ -1,6 +1,8 @@
 //! The keys an admin gives the providers that answer only with one: checked as they are given,
 //! sealed for the database, and opened only to be sent to their provider.
 
+use std::fmt;
+
 use super::MetadataProvider;
 use crate::{error_types::MetadataError, sealed::Sealer};
 
@@ -31,10 +33,36 @@ impl ProviderKey {
     }
 }
 
+/// A provider's key as it is stored, sealed. Its `Debug` shows nothing of it.
+#[derive(Clone)]
+pub struct SealedKey(String);
+
+impl SealedKey {
+    pub fn new(stored: String) -> Self {
+        SealedKey(stored)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SealedKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SealedKey(..)")
+    }
+}
+
 /// Seals provider keys for the database and opens them for a request, under a key derived from
-/// the server's signing key. No `Debug`: it holds a key.
+/// the server's signing key. Its `Debug` shows nothing of the key it holds.
 #[derive(Clone)]
 pub struct ProviderKeyCipher(Sealer);
+
+impl fmt::Debug for ProviderKeyCipher {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ProviderKeyCipher(..)")
+    }
+}
 
 impl ProviderKeyCipher {
     pub fn from_signing_key(signing_key: &[u8; 32]) -> Self {

@@ -34,6 +34,7 @@
   "password_too_short": "Dieses Passwort ist zu kurz.",
   "password_unchanged": "Das neue Passwort ist dasselbe wie das aktuelle.",
   "passwords_do_not_match": "Die Passwörter stimmen nicht überein.",
+  "provider_key_missing": "Diese Online-Quelle antwortet nur mit einem Schlüssel, und es ist keiner eingetragen. Ein Admin trägt ihn unter Online-Quellen ein.",
   "provider_key_refused": "Die Online-Quelle hat ihren Schlüssel abgelehnt. Prüfe ihn in deinem Konto dort und gib ihn dann noch einmal ein.",
   "provider_rate_limited": "Die Online-Quelle ist ausgelastet. Warte einen Moment und versuche es dann noch einmal.",
   "provider_unavailable": "Die Online-Quelle ist gerade nicht erreichbar. Versuche es später noch einmal.",

@@ -5,7 +5,7 @@ command needs an admin's `session_token`: the answer of [`login`](run-deploy/loc
 
 ## Provider keys
 
-- [ ] The providers list says which take a key — `metron` and `comicvine` with `"needs_key":true,"key_set":false` and `"library_types":[]`, every other one `"needs_key":false`: `curl http://localhost:8080/api/v1/metadata/providers -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] The providers list says which take a key — `metron` with `["comics"]` and `comicvine` with `[]`, both `"needs_key":true,"key_set":false`, every other one `"needs_key":false`: `curl http://localhost:8080/api/v1/metadata/providers -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] Setting a key answers `204` and nothing more: `curl -X PUT http://localhost:8080/api/v1/metadata/providers/metron/key -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"key":"  test-key-123  "}' -w '%{http_code}\n'`
 - [ ] The list now says `"key_set":true` for `metron`, and `test-key-123` appears nowhere in it: `curl http://localhost:8080/api/v1/metadata/providers -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] The server's log says `metron has a new key`, and `test-key-123` appears nowhere in it
@@ -14,3 +14,15 @@ command needs an admin's `session_token`: the answer of [`login`](run-deploy/loc
 - [ ] A key with a letter outside plain ASCII answers `400` `{"error":"invalid_provider_key"}`: `curl -X PUT http://localhost:8080/api/v1/metadata/providers/metron/key -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"key":"schlüssel"}' -w ' %{http_code}\n'`
 - [ ] Removing it answers `204`, and the list says `"key_set":false` again: `curl -X DELETE http://localhost:8080/api/v1/metadata/providers/metron/key -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '%{http_code}\n'`
 - [ ] Two-factor login still works for an account that had it on before this change — the TOTP code from the authenticator app is accepted
+
+## Metron
+
+Make an account at metron.cloud and copy the API token from your account page.
+`PASTE_COMICS_SERIES_ID` is the `id` of a series in a library whose `library_type` is `"comics"`,
+from `curl http://localhost:8080/api/v1/libraries/PASTE_COMICS_LIBRARY_ID/series -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`,
+with `PASTE_COMICS_LIBRARY_ID` from `curl http://localhost:8080/api/v1/libraries -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`.
+
+- [ ] Without a key, a lookup through Metron answers `409` `{"error":"provider_key_missing"}`: `curl 'http://localhost:8080/api/v1/series/PASTE_COMICS_SERIES_ID/metadata/candidates?provider=metron' -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w ' %{http_code}\n'`
+- [ ] A wrong key answers `502` `{"error":"provider_key_refused"}` — set it, then ask again with the curl above: `curl -X PUT http://localhost:8080/api/v1/metadata/providers/metron/key -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"key":"not-a-real-token"}' -w '%{http_code}\n'`
+- [ ] With your token set — `PASTE_METRON_TOKEN` the token from your account page — the curl above answers `"provider":"metron"`, `"providers":["wikidata","metron"]`, the series named like yours first, each with its publisher and type as its description: `curl -X PUT http://localhost:8080/api/v1/metadata/providers/metron/key -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"key":"PASTE_METRON_TOKEN"}' -w '%{http_code}\n'`
+- [ ] Confirming one gives the series Metron's description — plain text, no markup — its years and its genres as tags, and names Metron — `PASTE_EXTERNAL_ID` an `external_id` from that answer: `curl -X PUT http://localhost:8080/api/v1/series/PASTE_COMICS_SERIES_ID/metadata_source -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"external_id":"PASTE_EXTERNAL_ID","provider":"metron"}' -w '%{http_code}\n'`, then `curl http://localhost:8080/api/v1/series/PASTE_COMICS_SERIES_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`

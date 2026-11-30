@@ -10,6 +10,7 @@ mod mangadex;
 mod mangaupdates;
 pub mod merge;
 pub mod metadata_jobs;
+mod metron;
 mod openlibrary;
 mod plain_text;
 pub mod provider_keys;
@@ -34,6 +35,7 @@ use crate::{
 };
 use cover::{CoverHost, FetchedCover};
 use http::Endpoint;
+use provider_keys::{ProviderKey, ProviderKeyCipher, SealedKey};
 
 /// An admin's request answers within this, waited or not; an app gives up not much later.
 const ADMIN_WAIT: Duration = Duration::from_secs(10);
@@ -157,7 +159,7 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::Wikidata,
         ],
         LibraryType::Books => &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata],
-        LibraryType::Comics => &[MetadataProvider::Wikidata],
+        LibraryType::Comics => &[MetadataProvider::Wikidata, MetadataProvider::Metron],
         LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
     }
 }
@@ -208,6 +210,8 @@ pub struct ClearedSeries {
     providers: Vec<MetadataProvider>,
     library_types: Vec<LibraryType>,
     includes_adult: bool,
+    /// The provider's key, as stored, when it answers only with one.
+    sealed_key: Option<SealedKey>,
 }
 
 impl ClearedSeries {
@@ -243,6 +247,10 @@ impl ClearedSeries {
     pub fn includes_adult(&self) -> bool {
         self.includes_adult
     }
+
+    fn sealed_key(&self) -> Option<&SealedKey> {
+        self.sealed_key.as_ref()
+    }
 }
 
 /// The series `series_id`, cleared for an online lookup through its own provider, as
@@ -255,7 +263,8 @@ pub fn clear(conn: &Connection, series_id: i64) -> Result<ClearedSeries, AppErro
 /// libraries' types must have; else through its own provider — its libraries' own, the
 /// `preferred` one when they name several. Refused when it is sensitive — by its own flag or that
 /// of a library it is in, and nothing overrides that, checked first — when none of its libraries
-/// is of a type a provider covers, and when `asked` is a provider none of their types has.
+/// is of a type a provider covers, when `asked` is a provider none of their types has, and when the
+/// provider answers only with a key and none is set.
 pub fn clear_with_provider(
     conn: &Connection,
     series_id: i64,
@@ -292,6 +301,14 @@ pub fn clear_with_provider(
                     .any(|library| library.library_type == *library_type)
         })
         .collect();
+    let sealed_key = if provider.needs_key() {
+        let sealed = db_metadata::sealed_key(conn, provider)?;
+        Some(SealedKey::new(
+            sealed.ok_or(MetadataError::ProviderKeyMissing)?,
+        ))
+    } else {
+        None
+    };
     Ok(ClearedSeries {
         series_id,
         name: series.name,
@@ -299,6 +316,7 @@ pub fn clear_with_provider(
         providers,
         library_types,
         includes_adult: Database::series_adult_metadata_with_connection(conn, series_id)?,
+        sealed_key,
     })
 }
 
@@ -389,18 +407,22 @@ pub struct MetadataProviders {
     mangadex_covers: CoverHost,
     mangaupdates: Endpoint,
     mangaupdates_covers: CoverHost,
+    metron: Endpoint,
     openlibrary: Endpoint,
     openlibrary_covers: CoverHost,
     wikidata: Endpoint,
     /// English Wikipedia, where Wikidata's entries take their description from: Wikimedia counts
     /// both sites' requests together, so it shares Wikidata's turns.
     wikipedia: Endpoint,
+    /// Opens a provider's stored key just before a request to it.
+    keys: ProviderKeyCipher,
 }
 
 impl MetadataProviders {
     /// The providers at their own addresses, the requests of those that ask for a contact naming
-    /// `contact` when there is one, Open Library's at the pace that allows.
-    pub fn new(contact: Option<&str>) -> reqwest::Result<Self> {
+    /// `contact` when there is one, Open Library's at the pace that allows; the keys of those
+    /// that answer only with one opened through `keys`.
+    pub fn new(contact: Option<&str>, keys: ProviderKeyCipher) -> reqwest::Result<Self> {
         let client = http::client(http::TIMEOUT)?;
         let (openlibrary_interval, wikidata_interval) = match contact {
             Some(_) => (
@@ -450,6 +472,12 @@ impl MetadataProviders {
                 mangaupdates::COVER_ORIGIN,
                 client.clone(),
             ),
+            metron: Endpoint::new(
+                MetadataProvider::Metron,
+                metron::URL,
+                client.clone(),
+                metron::INTERVAL,
+            ),
             openlibrary: Endpoint::new(
                 MetadataProvider::OpenLibrary,
                 openlibrary::URL,
@@ -464,6 +492,7 @@ impl MetadataProviders {
             ),
             wikipedia: wikidata.sharing_turns(wikidata::WIKIPEDIA_URL),
             wikidata,
+            keys,
         })
     }
 
@@ -500,10 +529,12 @@ impl MetadataProviders {
             mangadex_covers: covers(MetadataProvider::MangaDex),
             mangaupdates: endpoint(MetadataProvider::MangaUpdates),
             mangaupdates_covers: covers(MetadataProvider::MangaUpdates),
+            metron: endpoint(MetadataProvider::Metron),
             openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(contact),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
             wikidata: wikidata.clone(),
             wikipedia: wikidata.sharing_turns(&format!("{url}/wikipedia")),
+            keys: crate::test_support::test_provider_keys(),
         }
     }
 
@@ -557,8 +588,10 @@ impl MetadataProviders {
             MetadataProvider::OpenLibrary => None,
             // It names none.
             MetadataProvider::Wikidata => None,
-            // No library type offers them, so no series is cleared for them.
-            MetadataProvider::Metron | MetadataProvider::ComicVine => None,
+            // Metron's series have no cover of their own.
+            MetadataProvider::Metron => None,
+            // No library type offers it, so no series is cleared for it.
+            MetadataProvider::ComicVine => None,
         }
     }
 
@@ -597,10 +630,11 @@ impl MetadataProviders {
             MetadataProvider::Wikidata => {
                 wikidata::search(&self.wikidata, series, query, caller).await
             }
-            // No library type offers them, so no series is cleared for them.
-            MetadataProvider::Metron | MetadataProvider::ComicVine => {
-                Err(MetadataError::NoProvider)
+            MetadataProvider::Metron => {
+                metron::search(&self.metron, &self.key(series)?, query, caller).await
             }
+            // No library type offers it, so no series is cleared for it.
+            MetadataProvider::ComicVine => Err(MetadataError::NoProvider),
         }
     }
 
@@ -626,11 +660,21 @@ impl MetadataProviders {
             MetadataProvider::Wikidata => {
                 wikidata::fetch(&self.wikidata, &self.wikipedia, series, external_id, caller).await
             }
-            // No library type offers them, so no series is cleared for them.
-            MetadataProvider::Metron | MetadataProvider::ComicVine => {
-                Err(MetadataError::NoProvider)
+            MetadataProvider::Metron => {
+                metron::fetch(&self.metron, &self.key(series)?, external_id, caller).await
             }
+            // No library type offers it, so no series is cleared for it.
+            MetadataProvider::ComicVine => Err(MetadataError::NoProvider),
         }
+    }
+
+    /// The key of the series' provider, opened for a request; `ProviderKeyMissing` when none was
+    /// set, or the one stored no longer opens.
+    fn key(&self, series: &ClearedSeries) -> Result<ProviderKey, MetadataError> {
+        series
+            .sealed_key()
+            .and_then(|sealed| self.keys.open(series.provider(), sealed.as_str()))
+            .ok_or(MetadataError::ProviderKeyMissing)
     }
 }
 
@@ -718,7 +762,7 @@ mod tests {
     use crate::{
         database_related_scripts::db_metadata::LIFETIME_SECONDS,
         error_types::DatabaseError,
-        test_support::{memory_connection, ProviderStub, TempDatabase},
+        test_support::{memory_connection, test_provider_keys, ProviderStub, TempDatabase},
     };
     use axum::http::StatusCode;
     use rusqlite::params;
@@ -761,7 +805,10 @@ mod tests {
                 LibraryType::Books,
                 &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata][..],
             ),
-            (LibraryType::Comics, &[MetadataProvider::Wikidata]),
+            (
+                LibraryType::Comics,
+                &[MetadataProvider::Wikidata, MetadataProvider::Metron],
+            ),
             (
                 LibraryType::Manga,
                 &[
@@ -862,7 +909,7 @@ mod tests {
                 (MetadataProvider::AniList, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
-                (MetadataProvider::Metron, vec![]),
+                (MetadataProvider::Metron, vec![LibraryType::Comics]),
                 (MetadataProvider::ComicVine, vec![]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
                 (
@@ -942,6 +989,40 @@ mod tests {
             ),
             "never tells which providers a sensitive series has"
         );
+    }
+
+    #[test]
+    fn a_provider_that_answers_only_with_a_key_is_refused_until_one_is_set_but_after_sensitivity() {
+        let conn = memory_connection();
+        let comics = library(&conn, "comics", false);
+        let saga = series(&conn, "Saga", false, &[comics]);
+        let secret = series(&conn, "Secret", true, &[comics]);
+        let metron = Some(MetadataProvider::Metron);
+
+        assert!(matches!(
+            refusal(clear_with_provider(&conn, saga, metron)),
+            AppErrors::Metadata(MetadataError::ProviderKeyMissing)
+        ));
+        assert!(matches!(
+            refusal(clear_with_provider(&conn, secret, metron)),
+            AppErrors::Metadata(MetadataError::SensitiveItem)
+        ));
+        let own = clear(&conn, saga).unwrap();
+        assert_eq!(
+            own.provider(),
+            MetadataProvider::Wikidata,
+            "it takes no key"
+        );
+        assert!(own.sealed_key().is_none());
+
+        db_metadata::keep_key(&conn, MetadataProvider::Metron, "c2VhbGVkIGtleQ==", 1).unwrap();
+        let cleared = clear_with_provider(&conn, saga, metron).unwrap();
+
+        assert_eq!(
+            cleared.sealed_key().map(SealedKey::as_str),
+            Some("c2VhbGVkIGtleQ==")
+        );
+        assert!(!format!("{cleared:?}").contains("c2VhbGVkIGtleQ=="));
     }
 
     #[test]
@@ -1616,8 +1697,9 @@ mod tests {
 
     #[test]
     fn with_a_contact_open_library_and_wikimedia_name_it_and_go_faster_and_anilist_neither() {
-        let anonymous = MetadataProviders::new(None).unwrap();
-        let named = MetadataProviders::new(Some("admin@example.org")).unwrap();
+        let anonymous = MetadataProviders::new(None, test_provider_keys()).unwrap();
+        let named =
+            MetadataProviders::new(Some("admin@example.org"), test_provider_keys()).unwrap();
         let contact = format!("{} (admin@example.org)", http::USER_AGENT_NAME);
 
         assert_eq!(anonymous.openlibrary.interval(), Duration::from_secs(1));

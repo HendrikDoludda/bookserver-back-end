@@ -51,6 +51,8 @@
   "password_too_short": "This password is too short.",
   "password_unchanged": "The new password is the same as the current one.",
   "passwords_do_not_match": "The passwords don't match.",
+  "provider_key_missing": "This online source answers only with a key, and none is set. An admin sets it under Online sources.",
+  "@provider_key_missing": "Metron and Comic Vine answer only with the admin's own key, made with an account there.",
   "provider_key_refused": "The online source refused its key. Check the key in your account there, then enter it again.",
   "@provider_key_refused": "The source answered that the key an admin entered for it is wrong or no longer valid.",
   "provider_rate_limited": "The online source is busy. Wait a moment, then try again.",

@@ -77,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
             .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
     );
 
-    let metadata = MetadataProviders::new(metadata_contact.as_deref())
+    let metadata = MetadataProviders::new(metadata_contact.as_deref(), provider_keys.clone())
         .context("Failed to set up the HTTP client for the metadata providers")?;
 
     let state = AppState {

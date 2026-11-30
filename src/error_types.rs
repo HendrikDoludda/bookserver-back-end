@@ -468,6 +468,8 @@ pub enum MetadataError {
     KeyNotSealed,
     #[error("The provider refused its key")]
     ProviderKeyRefused,
+    #[error("The provider answers only with a key, and none is set")]
+    ProviderKeyMissing,
 }
 
 impl MetadataError {
@@ -492,6 +494,7 @@ impl MetadataError {
             MetadataError::InvalidProviderKey => (StatusCode::BAD_REQUEST, "invalid_provider_key"),
             MetadataError::KeyNotSealed => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             MetadataError::ProviderKeyRefused => (StatusCode::BAD_GATEWAY, "provider_key_refused"),
+            MetadataError::ProviderKeyMissing => (StatusCode::CONFLICT, "provider_key_missing"),
         }
     }
 }
@@ -905,6 +908,11 @@ mod tests {
                 MetadataError::ProviderKeyRefused.into(),
                 StatusCode::BAD_GATEWAY,
                 "provider_key_refused",
+            ),
+            (
+                MetadataError::ProviderKeyMissing.into(),
+                StatusCode::CONFLICT,
+                "provider_key_missing",
             ),
             (
                 DatabaseError::EntryNotFound.into(),

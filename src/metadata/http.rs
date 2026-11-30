@@ -109,10 +109,6 @@ impl Endpoint {
 
     /// As `get_json`, with `key` where the provider takes it. A 401 or 403 answers
     /// `ProviderKeyRefused`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no keyed provider's adapter sends its key yet")
-    )]
     pub async fn get_json_with_key(
         &self,
         path: &str,
