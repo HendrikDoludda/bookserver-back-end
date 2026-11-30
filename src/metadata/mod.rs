@@ -6,6 +6,7 @@ mod answer;
 pub mod bulk_pass;
 mod cover;
 mod http;
+mod mangadex;
 pub mod merge;
 pub mod metadata_jobs;
 mod openlibrary;
@@ -39,19 +40,24 @@ const ADMIN_WAIT: Duration = Duration::from_secs(10);
 #[serde(rename_all = "lowercase")]
 pub enum MetadataProvider {
     AniList,
+    MangaDex,
     OpenLibrary,
 }
 
 impl MetadataProvider {
     /// Every provider, the most specialised first: the order a series in libraries of several
     /// providers picks one by.
-    pub const ALL: [MetadataProvider; 2] =
-        [MetadataProvider::AniList, MetadataProvider::OpenLibrary];
+    pub const ALL: [MetadataProvider; 3] = [
+        MetadataProvider::AniList,
+        MetadataProvider::MangaDex,
+        MetadataProvider::OpenLibrary,
+    ];
 
     /// The name it is stored and sent under.
     pub fn as_str(&self) -> &'static str {
         match self {
             MetadataProvider::AniList => "anilist",
+            MetadataProvider::MangaDex => "mangadex",
             MetadataProvider::OpenLibrary => "openlibrary",
         }
     }
@@ -68,7 +74,16 @@ impl MetadataProvider {
     pub fn search_is_whole(self) -> bool {
         match self {
             MetadataProvider::AniList => true,
-            MetadataProvider::OpenLibrary => false,
+            MetadataProvider::MangaDex | MetadataProvider::OpenLibrary => false,
+        }
+    }
+
+    /// Whether the app may load its candidates' covers itself: MangaDex answers an app that does
+    /// with another picture, so only the server fetches its covers.
+    pub fn covers_reach_the_app(self) -> bool {
+        match self {
+            MetadataProvider::AniList | MetadataProvider::OpenLibrary => true,
+            MetadataProvider::MangaDex => false,
         }
     }
 }
@@ -77,7 +92,7 @@ impl MetadataProvider {
 /// type none covers yet.
 pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
     match library_type {
-        LibraryType::Manga => &[MetadataProvider::AniList],
+        LibraryType::Manga => &[MetadataProvider::AniList, MetadataProvider::MangaDex],
         LibraryType::Books => &[MetadataProvider::OpenLibrary],
         LibraryType::Comics
         | LibraryType::Magazines
@@ -292,6 +307,8 @@ impl Caller {
 pub struct MetadataProviders {
     anilist: Endpoint,
     anilist_covers: CoverHost,
+    mangadex: Endpoint,
+    mangadex_covers: CoverHost,
     openlibrary: Endpoint,
     openlibrary_covers: CoverHost,
 }
@@ -315,6 +332,17 @@ impl MetadataProviders {
             anilist_covers: CoverHost::new(
                 MetadataProvider::AniList,
                 anilist::COVER_ORIGIN,
+                client.clone(),
+            ),
+            mangadex: Endpoint::new(
+                MetadataProvider::MangaDex,
+                mangadex::URL,
+                client.clone(),
+                mangadex::INTERVAL,
+            ),
+            mangadex_covers: CoverHost::new(
+                MetadataProvider::MangaDex,
+                mangadex::COVER_ORIGIN,
                 client.clone(),
             ),
             openlibrary: Endpoint::new(
@@ -359,6 +387,8 @@ impl MetadataProviders {
         MetadataProviders {
             anilist: endpoint(MetadataProvider::AniList),
             anilist_covers: covers(MetadataProvider::AniList),
+            mangadex: endpoint(MetadataProvider::MangaDex),
+            mangadex_covers: covers(MetadataProvider::MangaDex),
             openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(openlibrary_contact),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
         }
@@ -408,6 +438,7 @@ impl MetadataProviders {
     ) -> Option<FetchedCover> {
         match series.provider() {
             MetadataProvider::AniList => self.anilist_covers.fetch(cover_url).await,
+            MetadataProvider::MangaDex => self.mangadex_covers.fetch(cover_url).await,
             // Each of its covers redirects to archive.org, and the server follows no redirect.
             MetadataProvider::OpenLibrary => None,
         }
@@ -417,6 +448,7 @@ impl MetadataProviders {
     pub fn is_on_image_host(&self, series: &ClearedSeries, cover_url: &str) -> bool {
         match series.provider() {
             MetadataProvider::AniList => self.anilist_covers.hosts(cover_url),
+            MetadataProvider::MangaDex => self.mangadex_covers.hosts(cover_url),
             MetadataProvider::OpenLibrary => self.openlibrary_covers.hosts(cover_url),
         }
     }
@@ -430,6 +462,9 @@ impl MetadataProviders {
         match series.provider() {
             MetadataProvider::AniList => {
                 anilist::search(&self.anilist, series, query, caller).await
+            }
+            MetadataProvider::MangaDex => {
+                mangadex::search(&self.mangadex, series, query, caller).await
             }
             MetadataProvider::OpenLibrary => {
                 openlibrary::search(&self.openlibrary, query, caller).await
@@ -446,6 +481,9 @@ impl MetadataProviders {
         match series.provider() {
             MetadataProvider::AniList => {
                 anilist::fetch(&self.anilist, series, external_id, caller).await
+            }
+            MetadataProvider::MangaDex => {
+                mangadex::fetch(&self.mangadex, series, external_id, caller).await
             }
             MetadataProvider::OpenLibrary => {
                 openlibrary::fetch(&self.openlibrary, external_id, caller).await
@@ -565,11 +603,14 @@ mod tests {
     }
 
     #[test]
-    fn manga_has_anilist_books_open_library_and_no_other_type_a_provider_so_far() {
+    fn manga_has_anilist_then_mangadex_books_open_library_and_no_other_type_a_provider_so_far() {
         for (library_type, expected) in [
             (LibraryType::Books, &[MetadataProvider::OpenLibrary][..]),
             (LibraryType::Comics, &[]),
-            (LibraryType::Manga, &[MetadataProvider::AniList]),
+            (
+                LibraryType::Manga,
+                &[MetadataProvider::AniList, MetadataProvider::MangaDex],
+            ),
             (LibraryType::Magazines, &[]),
             (LibraryType::Documents, &[]),
             (LibraryType::Others, &[]),
@@ -577,12 +618,17 @@ mod tests {
             assert_eq!(providers_for(library_type), expected, "{library_type:?}");
         }
         assert!(MetadataProvider::AniList.search_is_whole());
+        assert!(
+            !MetadataProvider::MangaDex.search_is_whole(),
+            "its score is apart"
+        );
         assert!(!MetadataProvider::OpenLibrary.search_is_whole());
     }
 
     #[test]
     fn a_provider_is_stored_sent_and_read_back_under_one_name() {
         assert_eq!(MetadataProvider::AniList.as_str(), "anilist");
+        assert_eq!(MetadataProvider::MangaDex.as_str(), "mangadex");
         assert_eq!(MetadataProvider::OpenLibrary.as_str(), "openlibrary");
         for provider in MetadataProvider::ALL {
             let sent = serde_json::to_value(provider).unwrap();
@@ -626,6 +672,7 @@ mod tests {
             provider_list(),
             [
                 (MetadataProvider::AniList, vec![LibraryType::Manga]),
+                (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
             ]
         );
@@ -637,7 +684,11 @@ mod tests {
         let favourites = library(&conn, "books", false);
         let manga = library(&conn, "manga", false);
         let vinland = series(&conn, "Vinland Saga", false, &[favourites, manga]);
-        let both = [MetadataProvider::AniList, MetadataProvider::OpenLibrary];
+        let both = [
+            MetadataProvider::AniList,
+            MetadataProvider::MangaDex,
+            MetadataProvider::OpenLibrary,
+        ];
 
         let own = clear(&conn, vinland).unwrap();
         assert_eq!(own.provider(), MetadataProvider::AniList);
@@ -684,6 +735,52 @@ mod tests {
             ),
             "never tells which providers a sensitive series has"
         );
+    }
+
+    #[test]
+    fn a_manga_library_that_chose_mangadex_looks_its_series_up_there() {
+        let conn = memory_connection();
+        let manga = library(&conn, "manga", false);
+        let berserk = series(&conn, "Berserk", false, &[manga]);
+        conn.execute(
+            "UPDATE library SET metadata_provider = 'mangadex' WHERE id = ?1",
+            [manga],
+        )
+        .unwrap();
+
+        let cleared = clear(&conn, berserk).unwrap();
+
+        assert_eq!(cleared.provider(), MetadataProvider::MangaDex);
+        assert_eq!(
+            cleared.providers(),
+            [MetadataProvider::MangaDex, MetadataProvider::AniList],
+            "its own first"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mangadex_cover_is_fetched_by_the_server_and_never_left_to_the_app() {
+        let temp = TempDatabase::open();
+        let png = crate::test_support::encoded_image(image::ImageFormat::Png, 2, 3);
+        let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
+        let providers =
+            MetadataProviders::at_with_covers(&images.url, &images.url, Duration::from_secs(5));
+        let berserk = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let manga = library(conn, "manga", false);
+                let id = series(conn, "Berserk", false, &[manga]);
+                clear_with_provider(conn, id, Some(MetadataProvider::MangaDex))
+            })
+            .unwrap();
+        let address = format!("{}/covers/x/cover.jpg.512.jpg", images.url);
+
+        assert!(providers.is_on_image_host(&berserk, &address));
+        assert!(providers.fetch_cover(&berserk, &address).await.is_some());
+        assert!(!MetadataProvider::MangaDex.covers_reach_the_app());
+        for provider in [MetadataProvider::AniList, MetadataProvider::OpenLibrary] {
+            assert!(provider.covers_reach_the_app(), "{provider:?}");
+        }
     }
 
     #[test]

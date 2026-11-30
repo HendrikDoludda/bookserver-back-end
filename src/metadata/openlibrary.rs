@@ -392,7 +392,7 @@ mod tests {
     fn a_description_is_a_text_or_an_object_holding_one() {
         assert_eq!(
             description_text(&Value::String("A *plain* [one](https://x).".to_string())).as_deref(),
-            Some("A *plain* one.")
+            Some("A plain one.")
         );
         assert_eq!(
             description_text(&serde_json::json!({"type": "/type/text", "value": "Typed."}))

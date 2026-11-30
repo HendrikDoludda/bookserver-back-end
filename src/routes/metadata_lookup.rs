@@ -20,7 +20,8 @@ const MAX_QUERY_CHARS: usize = 200;
 
 /// What `provider` — by default the series' own — finds for `query` — by default the series'
 /// name — each candidate marked when one of its titles is the query, exactly or but for spaces and
-/// punctuation, and with its cover address only when that lies on the provider's image host.
+/// punctuation, and with its cover address only when that lies on the provider's image host and
+/// its provider lets the app load it.
 /// Changes no series; the answer is kept for the next lookup.
 pub async fn candidates(
     db: Arc<Database>,
@@ -45,9 +46,10 @@ pub async fn candidates(
             .map(|mut candidate| {
                 // The app loads a candidate's cover itself: an address elsewhere could lead it to
                 // any host, one on its own network included.
-                candidate.cover_url = candidate
-                    .cover_url
-                    .filter(|url| providers.is_on_image_host(&series, url));
+                candidate.cover_url = candidate.cover_url.filter(|url| {
+                    series.provider().covers_reach_the_app()
+                        && providers.is_on_image_host(&series, url)
+                });
                 CandidateMatch {
                     exact_match: candidate.title_match(&query) != TitleMatch::None,
                     candidate,

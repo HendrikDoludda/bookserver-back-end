@@ -4931,7 +4931,7 @@ mod tests {
             json(&body),
             serde_json::json!({
                 "provider": "anilist",
-                "providers": ["anilist"],
+                "providers": ["anilist", "mangadex"],
                 "query": "Berserk",
                 "candidates": [
                     {
@@ -5015,6 +5015,57 @@ mod tests {
             ),
             ..temp.state(Mailer::Disabled)
         }
+    }
+
+    #[tokio::test]
+    async fn a_library_switched_to_mangadex_is_looked_up_there_and_its_covers_never_reach_the_app()
+    {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let manga = library_holding(&temp, berserk);
+        let stub = ProviderStub::answering(
+            StatusCode::OK,
+            &[],
+            r#"{"data":[{"id":"801513ba-a712-498c-8f57-cae55b38cc92","type":"manga",
+              "attributes":{"title":{"ja-ro":"Berserk"},"contentRating":"erotica"},
+              "relationships":[{"type":"cover_art","attributes":{"fileName":"cover.jpg"}}]}]}"#,
+        )
+        .await;
+        // MangaDex's own image host: the cover would be fetched from there, were it confirmed.
+        let app = set_up_routes().with_state(AppState {
+            metadata: MetadataProviders::at_with_covers(
+                &stub.url,
+                "https://uploads.mangadex.org",
+                Duration::from_secs(5),
+            ),
+            ..temp.state(Mailer::Disabled)
+        });
+
+        let body = serde_json::json!({ "metadata_provider": "mangadex" });
+        let uri = format!("/api/v1/libraries/{manga}");
+        let (status, _, changed) = call(&app, authorized("PATCH", &uri, &admin, Some(body))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&changed)["metadata_provider"], "mangadex");
+
+        let uri = format!("/api/v1/series/{berserk}/metadata/candidates");
+        let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let found = json(&body);
+        assert_eq!(found["provider"], "mangadex");
+        assert_eq!(
+            found["providers"],
+            serde_json::json!(["mangadex", "anilist"])
+        );
+        assert_eq!(found["candidates"][0]["title"], "Berserk");
+        assert_eq!(found["candidates"][0]["exact_match"], true);
+        assert_eq!(
+            found["candidates"][0]["cover_url"],
+            serde_json::Value::Null,
+            "on its image host, but the app may not load it"
+        );
+        assert!(stub.seen()[0].uri.starts_with("/manga?title=Berserk"));
     }
 
     #[tokio::test]
@@ -5650,6 +5701,7 @@ mod tests {
             json(&body),
             serde_json::json!([
                 { "name": "anilist", "library_types": ["manga"] },
+                { "name": "mangadex", "library_types": ["manga"] },
                 { "name": "openlibrary", "library_types": ["books"] },
             ])
         );
@@ -5773,7 +5825,7 @@ mod tests {
         assert_eq!(found["provider"], "openlibrary");
         assert_eq!(
             found["providers"],
-            serde_json::json!(["anilist", "openlibrary"]),
+            serde_json::json!(["anilist", "mangadex", "openlibrary"]),
             "its own first"
         );
         assert_eq!(found["candidates"][0]["external_id"], "OL468431W");

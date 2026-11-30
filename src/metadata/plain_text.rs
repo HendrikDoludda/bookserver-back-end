@@ -4,7 +4,12 @@
 /// decoded, trimmed, each line's end trimmed and at most one empty line in a row; `None` when
 /// nothing is left.
 pub fn plain_text(text: &str) -> Option<String> {
-    let decoded = decode_entities(&without_tags(text));
+    tidy(&decode_entities(&without_tags(text, |_| true)))
+}
+
+/// `text` trimmed, each line's end trimmed and at most one empty line in a row; `None` when
+/// nothing is left.
+fn tidy(decoded: &str) -> Option<String> {
     let mut lines: Vec<&str> = Vec::new();
     for line in decoded.lines().map(str::trim_end) {
         let follows_empty = lines.last().is_none_or(|last| last.is_empty());
@@ -18,23 +23,154 @@ pub fn plain_text(text: &str) -> Option<String> {
 }
 
 /// Markdown `text` as plain text: everything from its first rule on is left out — Open Library
-/// appends lists of other editions there — a link is its text, a link's definition line goes, and
-/// so does a `\` before punctuation; then as `plain_text`.
+/// and MangaDex append other editions, links and notes there — a link is its text, a link's
+/// definition line goes, and so do the `*` marking emphasis and a `\` before punctuation; then as
+/// `plain_text`, but a `<name>` is a tag only when it names an HTML element.
 pub fn markdown_text(text: &str) -> Option<String> {
     let mut kept: Vec<&str> = Vec::new();
     for line in text.lines() {
         if is_rule(line) {
-            // Right under a line of text, it underlines that line as a heading.
-            if kept.last().is_none_or(|last| last.trim().is_empty()) {
-                break;
+            // Only a line of `-` right under a line of text underlines it, as a heading.
+            let underline = line.trim_start().starts_with('-')
+                && kept.last().is_some_and(|last| !last.trim().is_empty());
+            if underline {
+                continue;
             }
-            continue;
+            break;
         }
         if !is_link_definition(line) {
             kept.push(line);
         }
     }
-    plain_text(&without_escapes(&without_links(&kept.join("\n"))))
+    let text = without_escapes(&without_emphasis(&without_links(&kept.join("\n"))));
+    tidy(&decode_entities(&without_tags(&text, |name| {
+        HTML_ELEMENTS.contains(&name)
+    })))
+}
+
+/// The HTML elements a description's markup is made of. In Markdown a `<name>` outside them is
+/// text: MangaDex writes a character's code name as `<Twilight>`.
+const HTML_ELEMENTS: &[&str] = &[
+    "a",
+    "abbr",
+    "b",
+    "big",
+    "blockquote",
+    "br",
+    "center",
+    "cite",
+    "code",
+    "dd",
+    "del",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "font",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "ins",
+    "kbd",
+    "li",
+    "mark",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "tt",
+    "u",
+    "ul",
+];
+
+/// One run of `*` in a line of Markdown: where it starts, how many, and whether it can open or
+/// close an emphasis.
+struct Run {
+    start: usize,
+    len: usize,
+    opens: bool,
+    closes: bool,
+}
+
+/// `text` without the runs of one to three `*` that mark emphasis: each opening right before a
+/// word and closed, on the same line, by as many right after one. A `*` between spaces, inside a
+/// word or after a `\` stays.
+fn without_emphasis(text: &str) -> String {
+    text.split('\n')
+        .map(line_without_emphasis)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn line_without_emphasis(line: &str) -> String {
+    let characters: Vec<char> = line.chars().collect();
+    let at_edge = |character: Option<char>| {
+        character.is_none_or(|character| !character.is_alphanumeric() && character != '*')
+    };
+    let mut runs: Vec<Run> = Vec::new();
+    let mut index = 0;
+    while index < characters.len() {
+        let escaped = index > 0 && characters[index - 1] == '\\';
+        if characters[index] != '*' || escaped {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while characters.get(index) == Some(&'*') {
+            index += 1;
+        }
+        let before = start.checked_sub(1).map(|before| characters[before]);
+        let after = characters.get(index).copied();
+        runs.push(Run {
+            start,
+            len: index - start,
+            opens: after.is_some_and(|after| !after.is_whitespace()) && at_edge(before),
+            closes: before.is_some_and(|before| !before.is_whitespace()) && at_edge(after),
+        });
+    }
+
+    let mut dropped = vec![false; characters.len()];
+    let mut openers: Vec<usize> = Vec::new();
+    for (index, run) in runs.iter().enumerate() {
+        let opener = openers
+            .iter()
+            .rposition(|&opener| runs[opener].len == run.len)
+            .filter(|_| run.closes && run.len <= 3);
+        if let Some(position) = opener {
+            let opener = &runs[openers[position]];
+            openers.truncate(position);
+            for pair in [opener, run] {
+                dropped[pair.start..pair.start + pair.len].fill(true);
+            }
+        } else if run.opens {
+            openers.push(index);
+        }
+    }
+    characters
+        .into_iter()
+        .zip(dropped)
+        .filter_map(|(character, dropped)| (!dropped).then_some(character))
+        .collect()
 }
 
 /// Three or more of the same `-`, `*` or `_`, and nothing else.
@@ -117,29 +253,31 @@ fn without_escapes(text: &str) -> String {
     plain
 }
 
-/// `text` with every tag left out. A `<` that opens no tag — `a < b`, or one never closed — stays.
-fn without_tags(text: &str) -> String {
+/// `text` with every tag left out whose name, lowercased, `is_tag` takes — and every comment. A `<`
+/// that opens no tag — `a < b`, one never closed, or a name `is_tag` refuses — stays.
+fn without_tags(text: &str, is_tag: impl Fn(&str) -> bool) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('<') {
         plain.push_str(&rest[..start]);
         let tag = &rest[start + 1..];
-        let opens_tag = tag
+        let name: String = tag
+            .trim_start_matches('/')
             .chars()
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '/' || first == '!');
+            .take_while(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let opens_tag = match tag.chars().next() {
+            Some('!') => true,
+            Some(first) => (first.is_ascii_alphabetic() || first == '/') && is_tag(&name),
+            None => false,
+        };
         let Some(end) = tag.find('>').filter(|_| opens_tag) else {
             plain.push('<');
             rest = tag;
             continue;
         };
         rest = &tag[end + 1..];
-        let name: String = tag[..end]
-            .trim_start_matches('/')
-            .chars()
-            .take_while(char::is_ascii_alphabetic)
-            .collect::<String>()
-            .to_ascii_lowercase();
         // Providers write a break as `<br>` followed by the line break itself; only one is kept.
         let breaks_line = (name == "br" || name == "p") && !rest.starts_with(['\n', '\r']);
         if breaks_line {
@@ -292,6 +430,63 @@ mod tests {
             "none of these is a rule"
         );
         assert_eq!(markdown_text("---\nOnly after a rule"), None);
+    }
+
+    #[test]
+    fn a_rule_of_underscores_or_stars_right_under_text_still_ends_it() {
+        assert_eq!(markdown("Guts.\n___\nWon the prize."), "Guts.");
+        assert_eq!(markdown("Guts.\n***\nWon the prize."), "Guts.");
+        assert_eq!(
+            markdown("Contents\n---\nGuts."),
+            "Contents\nGuts.",
+            "dashes under text underline it"
+        );
+    }
+
+    #[test]
+    fn the_stars_marking_emphasis_go_and_other_stars_stay() {
+        for (text, expected) in [
+            ("**Bold** and *italic*.", "Bold and italic."),
+            ("***Winner (2023).***", "Winner (2023)."),
+            (
+                "Easy as\u{a0}*aleph, bet, gimel*,\u{a0}right?",
+                "Easy as\u{a0}aleph, bet, gimel,\u{a0}right?",
+            ),
+            ("“*Quoted*”", "“Quoted”"),
+            ("5 * 3 * 2", "5 * 3 * 2"),
+            ("a*b*c and 2**3", "a*b*c and 2**3"),
+            ("**never closed", "**never closed"),
+            ("*one\nline each*", "*one\nline each*"),
+            ("****four****", "****four****"),
+        ] {
+            assert_eq!(markdown(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn in_markdown_only_an_html_elements_name_is_a_tag() {
+        assert_eq!(
+            markdown(
+                "The spy codenamed <Twilight> has a <i>new</i> mission.<br>Twice<!-- note -->."
+            ),
+            "The spy codenamed <Twilight> has a new mission.\nTwice."
+        );
+        assert_eq!(markdown("<H1>Title</H1>"), "Title");
+        assert_eq!(
+            plain("The spy codenamed <Twilight> has."),
+            "The spy codenamed  has.",
+            "HTML text writes a literal `<` as `&lt;`"
+        );
+    }
+
+    #[test]
+    fn mangadexs_berserk_description_reads_as_plain_text() {
+        let description = "Guts, known as the Black Swordsman, seeks sanctuary from the demonic forces attracted to him.\n___\nWon the 6th Osamu Tezuka Cultural Prize Excellence Award in 2002.\n\nNote: Following Miura Kentarou's death in 2021, the series has been taken over by Kouji Mori.";
+
+        assert_eq!(
+            markdown(description),
+            "Guts, known as the Black Swordsman, seeks sanctuary from the demonic forces attracted to him."
+        );
     }
 
     #[test]
