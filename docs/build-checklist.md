@@ -7,7 +7,7 @@
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | not started | [11-search](features/11-search.md) |
 | Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
-| Sorting, filtering, paging & A–Z bar | 3 | not started | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
+| Sorting, filtering, paging & A–Z bar | 3 | in progress | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
 | Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | in progress | [64-manga-metadata](features/64-manga-metadata.md) |
 | Comic metadata | 3 | not started | [65-comic-metadata](features/65-comic-metadata.md) |
