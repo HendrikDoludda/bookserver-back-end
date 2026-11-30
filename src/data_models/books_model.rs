@@ -228,7 +228,7 @@ pub struct StartedBook {
 }
 
 /// One series as `GET /libraries/{id}/series` lists it: its summary, how many of its books the
-/// calling user finished, and its matched entry's score.
+/// calling user finished, its matched entry's score, and the letter it is listed under.
 #[derive(Debug, Serialize)]
 pub struct LibrarySeries {
     #[serde(flatten)]
@@ -236,6 +236,54 @@ pub struct LibrarySeries {
     pub finished_count: i64,
     /// 0 to 100, from its metadata provider's users; none without a match or a score.
     pub score: Option<i64>,
+    /// `A` to `Z`, or `#`, as `browse::initial` files its name.
+    pub initial: char,
+}
+
+/// How `GET /libraries/{id}/series` orders a library's series, as its `sort` names it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeriesOrder {
+    /// By name, accents folded, `#` before A to Z.
+    #[default]
+    Name,
+    /// The series whose newest book was added last first.
+    Added,
+}
+
+/// How `GET /series/{id}/books` orders a series' books, as its `sort` names it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BookOrder {
+    /// By volume, then chapter, then title.
+    #[default]
+    ReadingOrder,
+    /// By title, accents folded; books of one title in reading order.
+    Title,
+    /// The book added last first.
+    Added,
+}
+
+/// `GET /libraries/{id}/series`'s query string: a field left out takes its default — by name, the
+/// whole list.
+// Each list names `limit` and `offset` itself: through `#[serde(flatten)]` a query string's values
+// arrive as text, and a number then no longer parses.
+#[derive(Debug, Default, Deserialize)]
+pub struct SeriesListQuery {
+    #[serde(default)]
+    pub sort: SeriesOrder,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// `GET /series/{id}/books`'s query string: a field left out takes its default — reading order,
+/// the whole list.
+#[derive(Debug, Default, Deserialize)]
+pub struct BookListQuery {
+    #[serde(default)]
+    pub sort: BookOrder,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 /// `PUT /api/v1/series/{id}/reading_mode`'s body. The mode is text, checked in code: as an enum,

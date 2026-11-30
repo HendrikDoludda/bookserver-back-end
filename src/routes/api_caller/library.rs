@@ -15,25 +15,26 @@ use axum::{
 use crate::{
     book_pages::{self, PageContent},
     data_models::books_model::{
-        BookDetails, BookSummary, LibraryChanges, LibraryCoverChoice, LibraryOverview,
-        LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange, ReadingModeChange,
-        ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesListing,
-        SeriesMerge, SeriesSummary, StartedBook,
+        BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
+        LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange,
+        ReadingModeChange, ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice,
+        SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
     },
-    database_related_scripts::{db_metadata, db_reading_progress},
+    database_related_scripts::db_reading_progress,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError},
     models::{
         BookMetadata, BookSeriesMetadata, DatabaseTypes, LibraryMetadata, ReadingProgress, WithId,
     },
     routes::{
-        covers::CoverKind, library_management, reading_modes, reading_progress, served_files,
+        browse, covers::CoverKind, library_management, reading_modes, reading_progress,
+        served_files,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
 };
 
-use super::extractors::{AdminSession, AuthSession, JsonBody, PathParams};
+use super::extractors::{AdminSession, AuthSession, JsonBody, PathParams, QueryParams};
 
 // === Library, series & book handlers =========================================
 
@@ -70,75 +71,32 @@ pub async fn get_libraries(
     Ok(Json(libraries))
 }
 
-/// Return every series that belongs to the given library, by name, with its number of books, how
-/// many of them the calling user finished and its matched entry's score, each with its row id.
+/// `GET /api/v1/libraries/{id}/series?sort=&limit=&offset=`: the library's series, each with its
+/// number of books, how many of them the calling user finished, its matched entry's score and its
+/// initial, each with its row id — by name unless `sort` is `added`, every one unless `limit` asks
+/// for a page.
 pub async fn get_series_in_library(
     session: AuthSession,
     State(db): State<Arc<Database>>,
     PathParams(library_id): PathParams<i64>,
+    QueryParams(query): QueryParams<SeriesListQuery>,
 ) -> Result<Json<Vec<WithId<LibrarySeries>>>, AppErrors> {
-    let user_id = session.0.user_id;
-    let series = db
-        .read(move |conn| {
-            let series_ids =
-                Database::get_series_entries_in_library_with_connection(conn, library_id)?;
-            let series = Database::get_entries_batch_with_connection::<BookSeriesMetadata>(
-                conn,
-                &series_ids,
-            )?;
-            let book_counts =
-                Database::count_books_per_series_in_library_with_connection(conn, library_id)?;
-            let finished_counts =
-                db_reading_progress::finished_per_series_in_library(conn, user_id, library_id)?;
-            let scores = db_metadata::scores_in_library(conn, library_id)?;
-            Ok(series
-                .into_iter()
-                .map(|one| WithId {
-                    id: one.id,
-                    data: LibrarySeries {
-                        finished_count: finished_counts.get(&one.id).copied().unwrap_or(0),
-                        score: scores.get(&one.id).copied(),
-                        series: SeriesSummary::new(
-                            one.data,
-                            book_counts.get(&one.id).copied().unwrap_or(0),
-                        ),
-                    },
-                })
-                .collect::<Vec<_>>())
-        })
-        .await?;
-    Ok(Json(series))
+    Ok(Json(
+        browse::series_of_library(db, session.0.user_id, library_id, query).await?,
+    ))
 }
 
-/// Return every book that belongs to the given series, in reading order, with the calling user's
-/// progress in it, each with its row id.
+/// `GET /api/v1/series/{id}/books?sort=&limit=&offset=`: the series' books, with the calling user's
+/// progress in each, each with its row id — in reading order unless `sort` is `title` or `added`,
+/// every one unless `limit` asks for a page.
 pub async fn get_series_children(
     session: AuthSession,
     State(db): State<Arc<Database>>,
     PathParams(series_id): PathParams<i64>,
+    QueryParams(query): QueryParams<BookListQuery>,
 ) -> Result<Json<Vec<WithId<SeriesBook>>>, AppErrors> {
-    let user_id = session.0.user_id;
-    let (books, progress) = db
-        .read(move |conn| {
-            let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
-            let books =
-                Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
-            let progress = db_reading_progress::of_series(conn, user_id, series_id)?;
-            Ok((books, progress))
-        })
-        .await?;
-
     Ok(Json(
-        books
-            .into_iter()
-            .map(|book| WithId {
-                id: book.id,
-                data: SeriesBook {
-                    progress: progress.get(&book.id).copied().unwrap_or_default(),
-                    book: BookSummary::from(book.data),
-                },
-            })
-            .collect(),
+        browse::books_of_series(db, session.0.user_id, series_id, query).await?,
     ))
 }
 

@@ -9,10 +9,10 @@ the app, and the A–Z bar that jumps through the series list. An admin's long p
 to its Manage form.
 
 ## Build
-- [ ] 3 h · Paging on `GET /libraries/{id}/series` and `GET /series/{id}/books`: `limit` (1–500) and `offset` read through `QueryParams` and cut in Rust after sorting and filtering; without `limit` the whole list; a `limit` of 0 or over 500 answers 400 `invalid_request` [BE]
-- [ ] 2 h · Orders from `sort`, parsed into an enum, never spliced into SQL: a library's series by `name` or `added`, a series' books by `reading_order`, `title` or `added`; any other value answers 400 `invalid_request` [BE]
-- [ ] 1 h · Names and titles sort folded — Unicode-decomposed, accents dropped, lowercased — with `#` (digits, signs, other scripts) before A–Z; each series of a library's list carries its `initial`, `A`–`Z` or `#` [BE]
-- [ ] 1 h · Recently added: books by newest id first; a series by its newest book's id, series without books last [BE]
+- [x] 3 h · Paging on `GET /libraries/{id}/series` and `GET /series/{id}/books`: `limit` (1–500) and `offset` read through `QueryParams` and cut in Rust after sorting and filtering; without `limit` the whole list; a `limit` of 0 or over 500 answers 400 `invalid_request` [BE]
+- [x] 2 h · Orders from `sort`, parsed into an enum, never spliced into SQL: a library's series by `name` or `added`, a series' books by `reading_order`, `title` or `added`; any other value answers 400 `invalid_request` [BE]
+- [x] 1 h · Names and titles sort folded — Unicode-decomposed, accents dropped, lowercased — with `#` (digits, signs, other scripts) before A–Z; each series of a library's list carries its `initial`, `A`–`Z` or `#` [BE]
+- [x] 1 h · Recently added: books by newest id first; a series by its newest book's id, series without books last [BE]
 - [ ] 2 h · `finished=true|false` on both lists, for the calling user: a series is finished once it has books and the user finished all of them [BE]
 - [ ] 2 h · `tag=` on a library's series: series with a book that has that whole tag, case-insensitive, split from the stored text by the rule `FromRow` reads it with [BE]
 - [ ] 1 h · `author=` on a library's series: series with a book by that author — several names in one field split at commas, `Unknown Author` never matching [BE]

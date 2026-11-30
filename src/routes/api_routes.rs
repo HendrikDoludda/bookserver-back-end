@@ -434,6 +434,7 @@ mod tests {
                 "book_count": 0,
                 "finished_count": 0,
                 "score": null,
+                "initial": "T",
             }])
         );
     }
@@ -1293,6 +1294,166 @@ mod tests {
         assert_eq!(
             pairs(&body, "name", "book_count"),
             [("alpha".into(), 2), ("beta".into(), 1), ("gamma".into(), 0)]
+        );
+    }
+
+    /// One field of each row of the list `uri` answers with 200.
+    async fn field_of_each(
+        app: &Router,
+        uri: &str,
+        token: &str,
+        field: &str,
+    ) -> Vec<serde_json::Value> {
+        let (status, _, body) = call(app, authorized("GET", uri, token, None)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[field].clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_library_s_series_sort_by_folded_name_or_newest_book_and_come_in_pages() {
+        let temp = TempDatabase::open();
+        let library = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('/manga', 'books')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                for name in ["Zelda", "Über Alles", "apfel", "20th Century Boys", "Empty"] {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                        .unwrap();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, conn.last_insert_rowid()],
+                    )
+                    .unwrap();
+                }
+                // Added in this order, so "Über Alles" holds the newest book.
+                for name in ["apfel", "Zelda", "20th Century Boys", "Über Alles"] {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         series) VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, \
+                         (SELECT id FROM series WHERE name = ?1))",
+                        rusqlite::params![name, format!("/manga/{name}.cbz")],
+                    )
+                    .unwrap();
+                }
+                Ok(library)
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = |query: &str| format!("/api/v1/libraries/{library}/series{query}");
+        let names = |query| {
+            let uri = uri(query);
+            let (app, member) = (app.clone(), member.clone());
+            async move { field_of_each(&app, &uri, &member, "name").await }
+        };
+
+        let by_name = ["20th Century Boys", "apfel", "Empty", "Über Alles", "Zelda"];
+        assert_eq!(names("").await, by_name);
+        assert_eq!(names("?sort=name").await, by_name);
+        assert_eq!(
+            field_of_each(&app, &uri(""), &member, "initial").await,
+            ["#", "A", "E", "U", "Z"]
+        );
+        assert_eq!(
+            names("?sort=added").await,
+            ["Über Alles", "20th Century Boys", "Zelda", "apfel", "Empty"]
+        );
+        assert_eq!(
+            names("?sort=added&limit=2&offset=1").await,
+            ["20th Century Boys", "Zelda"]
+        );
+        assert_eq!(names("?limit=2").await, ["20th Century Boys", "apfel"]);
+        assert_eq!(names("?offset=4").await, ["Zelda"]);
+        assert!(names("?offset=9").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_series_books_sort_by_reading_order_title_or_newest_and_come_in_pages() {
+        let temp = TempDatabase::open();
+        let (series, [arger, zelda, berserk]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('mixed')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                let book = |title: &str, volume: i64| {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         volume_number, series) \
+                         VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, ?3, ?4)",
+                        rusqlite::params![title, format!("/books/{title}.cbz"), volume, series],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                // Added in this order; the reading order goes by volume.
+                Ok((
+                    series,
+                    [book("Ärger", 2), book("Zelda", 1), book("Berserk", 3)],
+                ))
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = |query: &str| format!("/api/v1/series/{series}/books{query}");
+        let ids = |query| {
+            let uri = uri(query);
+            let (app, member) = (app.clone(), member.clone());
+            async move { field_of_each(&app, &uri, &member, "id").await }
+        };
+
+        assert_eq!(ids("").await, [zelda, arger, berserk]);
+        assert_eq!(ids("?sort=reading_order").await, [zelda, arger, berserk]);
+        assert_eq!(ids("?sort=title").await, [arger, berserk, zelda]);
+        assert_eq!(ids("?sort=added").await, [berserk, zelda, arger]);
+        assert_eq!(ids("?sort=title&limit=1&offset=1").await, [berserk]);
+    }
+
+    #[tokio::test]
+    async fn a_browse_list_refuses_an_order_or_a_page_it_does_not_know() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        for uri in [
+            "/api/v1/libraries/1/series?sort=volume",
+            "/api/v1/libraries/1/series?sort=Name",
+            "/api/v1/libraries/1/series?sort=",
+            "/api/v1/libraries/1/series?limit=0",
+            "/api/v1/libraries/1/series?limit=501",
+            "/api/v1/libraries/1/series?limit=-1",
+            "/api/v1/libraries/1/series?offset=first",
+            "/api/v1/libraries/1/series?limit=1&limit=2",
+            "/api/v1/series/1/books?sort=name",
+            "/api/v1/series/1/books?limit=0",
+        ] {
+            let (status, _, body) = call(&app, authorized("GET", uri, &member, None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "invalid_request" }),
+                "{uri}"
+            );
+        }
+
+        let unsigned = Request::get("/api/v1/libraries/1/series?sort=volume")
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, _) = call(&app, unsigned).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the session is checked first"
         );
     }
 

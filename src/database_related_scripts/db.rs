@@ -564,6 +564,23 @@ impl Database {
         )
     }
 
+    /// The id of each series' newest book, for a library's series, by series id; a series without
+    /// books is absent.
+    pub fn newest_book_per_series_in_library_with_connection(
+        conn: &Connection,
+        library_id: i64,
+    ) -> Result<HashMap<i64, i64>, DatabaseError> {
+        counts_by_id(
+            conn,
+            "SELECT books.series, MAX(books.id) FROM books \
+             JOIN library_elements ON library_elements.series_id = books.series \
+             WHERE library_elements.library_id = ?1 \
+             GROUP BY books.series",
+            rusqlite::params![library_id],
+            "books",
+        )
+    }
+
     /// How many books each series holds, by series id; a series without books is absent.
     pub fn count_books_per_series_with_connection(
         conn: &Connection,
