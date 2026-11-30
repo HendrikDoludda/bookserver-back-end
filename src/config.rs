@@ -241,31 +241,42 @@ fn email_config_from(
 /// Far longer than an email address or a phone number gets; the value travels in a header.
 const MAX_CONTACT_CHARS: usize = 200;
 
-/// `OPENLIBRARY_CONTACT`: the email address or phone number Open Library's requests name in their
-/// User-Agent, which lets them go out three times as often; `None` when unset or blank. Over 200
-/// characters, or a character outside printable ASCII, is an error naming the setting.
-pub fn get_openlibrary_contact() -> Result<Option<String>, ApplicationSetUpErrors> {
-    openlibrary_contact_from(|name| env::var(name).ok())
+/// The settings a contact is read from, the first one set first: `OPENLIBRARY_CONTACT` came before
+/// a second provider asked for one, and still works where it was set.
+const CONTACT_SETTINGS: [&str; 2] = ["METADATA_CONTACT", "OPENLIBRARY_CONTACT"];
+
+/// `METADATA_CONTACT`, else `OPENLIBRARY_CONTACT`: the email address, phone number or web address
+/// the requests of the providers that ask for one name in their User-Agent; `None` when both are
+/// unset or blank. Over 200 characters, or a character outside printable ASCII, is an error naming
+/// the setting it was read from.
+pub fn get_metadata_contact() -> Result<Option<String>, ApplicationSetUpErrors> {
+    metadata_contact_from(|name| env::var(name).ok())
 }
 
 /// Reads through `lookup` for the same reason `email_config_from` does: tests pass their own.
-fn openlibrary_contact_from(
+fn metadata_contact_from(
     lookup: impl Fn(&'static str) -> Option<String>,
 ) -> Result<Option<String>, ApplicationSetUpErrors> {
-    let Some(contact) = lookup("OPENLIBRARY_CONTACT")
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    let set = |name| {
+        lookup(name)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let Some((name, contact)) = CONTACT_SETTINGS
+        .into_iter()
+        .find_map(|name| Some((name, set(name)?)))
     else {
         return Ok(None);
     };
+    if name == CONTACT_SETTINGS[0] && set(CONTACT_SETTINGS[1]).is_some() {
+        tracing::warn!("OPENLIBRARY_CONTACT is left unread: METADATA_CONTACT is set");
+    }
     // A line break, or any other control character, would end the header and start another.
     let printable = contact
         .chars()
         .all(|character| (' '..='~').contains(&character));
     if !printable || contact.chars().count() > MAX_CONTACT_CHARS {
-        return Err(ApplicationSetUpErrors::InvalidSetting(
-            "OPENLIBRARY_CONTACT",
-        ));
+        return Err(ApplicationSetUpErrors::InvalidSetting(name));
     }
     Ok(Some(contact))
 }
@@ -620,12 +631,75 @@ mod tests {
         assert!(!dir.path().join("secrets.toml.tmp").exists());
     }
 
+    /// The contact read from `OPENLIBRARY_CONTACT` set to `value`, `METADATA_CONTACT` unset.
     fn contact(value: Option<&str>) -> Result<Option<String>, ApplicationSetUpErrors> {
-        let value = value.map(str::to_string);
-        openlibrary_contact_from(move |name| {
-            assert_eq!(name, "OPENLIBRARY_CONTACT");
-            value.clone()
+        contacts(None, value)
+    }
+
+    fn contacts(
+        metadata: Option<&str>,
+        openlibrary: Option<&str>,
+    ) -> Result<Option<String>, ApplicationSetUpErrors> {
+        let (metadata, openlibrary) = (
+            metadata.map(str::to_string),
+            openlibrary.map(str::to_string),
+        );
+        metadata_contact_from(move |name| match name {
+            "METADATA_CONTACT" => metadata.clone(),
+            "OPENLIBRARY_CONTACT" => openlibrary.clone(),
+            other => panic!("{other} is no contact setting"),
         })
+    }
+
+    #[test]
+    fn the_metadata_contact_comes_first_and_the_open_library_one_when_it_is_unset_or_blank() {
+        assert_eq!(
+            contacts(Some(" https://example.org/admin "), None)
+                .unwrap()
+                .as_deref(),
+            Some("https://example.org/admin")
+        );
+        for metadata in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                contacts(metadata, Some("admin@example.org"))
+                    .unwrap()
+                    .as_deref(),
+                Some("admin@example.org"),
+                "{metadata:?}"
+            );
+        }
+        assert_eq!(contacts(Some(" "), Some("\t")).unwrap(), None);
+    }
+
+    #[test]
+    fn with_both_set_the_open_library_contact_is_left_unread_and_that_is_logged() {
+        let mut contact = None;
+        let logs = crate::test_support::capture_logs(|| {
+            contact = Some(contacts(
+                Some("new@example.org"),
+                Some("old\nbroken@example.org"),
+            ));
+        });
+
+        assert_eq!(
+            contact.unwrap().unwrap().as_deref(),
+            Some("new@example.org")
+        );
+        assert!(
+            logs.contains("OPENLIBRARY_CONTACT is left unread: METADATA_CONTACT is set"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_metadata_contact_that_could_break_its_header_is_refused_by_its_own_name() {
+        assert!(matches!(
+            contacts(
+                Some("admin@example.org\r\nX-Injected: yes"),
+                Some("ok@example.org")
+            ),
+            Err(ApplicationSetUpErrors::InvalidSetting("METADATA_CONTACT"))
+        ));
     }
 
     #[test]

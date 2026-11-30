@@ -13,8 +13,8 @@ too.
 - [x] 0.5 h · Open Library's Markdown descriptions as plain text: cut at the first `---` rule, a link as its text, `\` escapes dropped [BE]
 - [x] 0.5 h · No fetched covers from Open Library — they redirect to archive.org, and the server follows no redirect — while its candidates carry their `covers.openlibrary.org` address for the app [BE]
 - [x] 1 h · The bulk pass fetches a single match's entry before merging it when its provider's search lacks the description (Open Library's does) [BE]
-- [ ] 1 h · `METADATA_CONTACT`, read before `OPENLIBRARY_CONTACT` and checked the same way; Open Library's and Wikimedia's requests carry it, and Open Library's faster pace follows it [BE]
-- [ ] 5.5 h · Wikidata adapter for `MetadataProvider`, for books, comics and manga libraries: `wbsearchentities`, its hits kept when an instance-of (P31) is one of the type's classes; an id is `Q<digits>`; label, aliases, years, authors and genres (P136) by their labels; the search's description is Wikidata's own line, the entry's the English Wikipedia summary, none without an article; no covers, no score; one request a second on each of `www.wikidata.org` and `en.wikipedia.org` [BE]
+- [x] 1 h · `METADATA_CONTACT`, read before `OPENLIBRARY_CONTACT` — then left unread, which is logged — and checked the same way, an error naming the setting it came from; Open Library's requests carry it, and their faster pace follows it [BE]
+- [ ] 5.5 h · Wikidata adapter for `MetadataProvider`, for books, comics and manga libraries: `wbsearchentities`, its hits kept when an instance-of (P31) is one of the type's classes; an id is `Q<digits>`; label, aliases, years, authors and genres (P136) by their labels; the search's description is Wikidata's own line, the entry's the English Wikipedia summary, none without an article; no covers, no score; every request names `METADATA_CONTACT`; one request a second on each of `www.wikidata.org` and `en.wikipedia.org` [BE]
 
 ## Missing information
 - [ ] Wikidata's classes for each library type, and how many series they miss — answered by: live searches at the Wikidata task

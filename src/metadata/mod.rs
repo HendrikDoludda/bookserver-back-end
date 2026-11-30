@@ -328,11 +328,11 @@ pub struct MetadataProviders {
 }
 
 impl MetadataProviders {
-    /// The providers at their own addresses, Open Library's requests naming
-    /// `openlibrary_contact` when there is one, at the pace that allows.
-    pub fn new(openlibrary_contact: Option<&str>) -> reqwest::Result<Self> {
+    /// The providers at their own addresses, the requests of those that ask for a contact naming
+    /// `contact` when there is one, Open Library's at the pace that allows.
+    pub fn new(contact: Option<&str>) -> reqwest::Result<Self> {
         let client = http::client(http::TIMEOUT)?;
-        let openlibrary_interval = match openlibrary_contact {
+        let openlibrary_interval = match contact {
             Some(_) => openlibrary::INTERVAL_WITH_CONTACT,
             None => openlibrary::INTERVAL,
         };
@@ -376,7 +376,7 @@ impl MetadataProviders {
                 client.clone(),
                 openlibrary_interval,
             )
-            .with_contact(openlibrary_contact),
+            .with_contact(contact),
             openlibrary_covers: CoverHost::new(
                 MetadataProvider::OpenLibrary,
                 openlibrary::COVER_ORIGIN,
@@ -398,12 +398,12 @@ impl MetadataProviders {
         Self::at_with(url, cover_origin, None, timeout)
     }
 
-    /// As `at_with_covers`, Open Library's requests naming `openlibrary_contact`.
+    /// As `at_with_covers`, the requests of the providers that ask for a contact naming `contact`.
     #[cfg(test)]
     pub fn at_with(
         url: &str,
         cover_origin: &str,
-        openlibrary_contact: Option<&str>,
+        contact: Option<&str>,
         timeout: Duration,
     ) -> Self {
         let client = http::client(timeout).expect("build the HTTP client");
@@ -416,7 +416,7 @@ impl MetadataProviders {
             mangadex_covers: covers(MetadataProvider::MangaDex),
             mangaupdates: endpoint(MetadataProvider::MangaUpdates),
             mangaupdates_covers: covers(MetadataProvider::MangaUpdates),
-            openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(openlibrary_contact),
+            openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(contact),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
         }
     }
