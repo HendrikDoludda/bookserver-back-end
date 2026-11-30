@@ -180,6 +180,12 @@ impl Endpoint {
         self.rate.interval()
     }
 
+    /// Whether its requests wait for `other`'s turns.
+    #[cfg(test)]
+    pub fn shares_turns_with(&self, other: &Endpoint) -> bool {
+        self.rate.shares_turns_with(&other.rate)
+    }
+
     /// The User-Agent its requests carry in place of the client's; `None` for the client's.
     #[cfg(test)]
     pub fn own_user_agent(&self) -> Option<&str> {

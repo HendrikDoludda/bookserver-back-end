@@ -4,6 +4,7 @@
 mod anilist;
 mod answer;
 pub mod bulk_pass;
+mod comicvine;
 mod cover;
 mod http;
 mod mangadex;
@@ -110,7 +111,8 @@ impl MetadataProvider {
     }
 
     /// Whether the app may load its candidates' covers itself: MangaDex answers an app that does
-    /// with another picture, so only the server fetches its covers.
+    /// with another picture, so only the server fetches its covers; Comic Vine says nothing on it,
+    /// so neither does the app.
     pub fn covers_reach_the_app(self) -> bool {
         match self {
             MetadataProvider::AniList
@@ -159,7 +161,11 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::Wikidata,
         ],
         LibraryType::Books => &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata],
-        LibraryType::Comics => &[MetadataProvider::Wikidata, MetadataProvider::Metron],
+        LibraryType::Comics => &[
+            MetadataProvider::Wikidata,
+            MetadataProvider::Metron,
+            MetadataProvider::ComicVine,
+        ],
         LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
     }
 }
@@ -408,6 +414,11 @@ pub struct MetadataProviders {
     mangaupdates: Endpoint,
     mangaupdates_covers: CoverHost,
     metron: Endpoint,
+    /// Comic Vine counts its requests per resource, so its searches and its volumes keep a pace
+    /// each: a candidate confirmed right after a search doesn't wait for the search's turn.
+    comicvine_search: Endpoint,
+    comicvine_volumes: Endpoint,
+    comicvine_covers: CoverHost,
     openlibrary: Endpoint,
     openlibrary_covers: CoverHost,
     wikidata: Endpoint,
@@ -478,6 +489,23 @@ impl MetadataProviders {
                 client.clone(),
                 metron::INTERVAL,
             ),
+            comicvine_search: Endpoint::new(
+                MetadataProvider::ComicVine,
+                comicvine::URL,
+                client.clone(),
+                comicvine::INTERVAL,
+            ),
+            comicvine_volumes: Endpoint::new(
+                MetadataProvider::ComicVine,
+                comicvine::URL,
+                client.clone(),
+                comicvine::INTERVAL,
+            ),
+            comicvine_covers: CoverHost::new(
+                MetadataProvider::ComicVine,
+                comicvine::COVER_ORIGIN,
+                client.clone(),
+            ),
             openlibrary: Endpoint::new(
                 MetadataProvider::OpenLibrary,
                 openlibrary::URL,
@@ -530,6 +558,9 @@ impl MetadataProviders {
             mangaupdates: endpoint(MetadataProvider::MangaUpdates),
             mangaupdates_covers: covers(MetadataProvider::MangaUpdates),
             metron: endpoint(MetadataProvider::Metron),
+            comicvine_search: endpoint(MetadataProvider::ComicVine),
+            comicvine_volumes: endpoint(MetadataProvider::ComicVine),
+            comicvine_covers: covers(MetadataProvider::ComicVine),
             openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(contact),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
             wikidata: wikidata.clone(),
@@ -590,8 +621,7 @@ impl MetadataProviders {
             MetadataProvider::Wikidata => None,
             // Metron's series have no cover of their own.
             MetadataProvider::Metron => None,
-            // No library type offers it, so no series is cleared for it.
-            MetadataProvider::ComicVine => None,
+            MetadataProvider::ComicVine => self.comicvine_covers.fetch(cover_url).await,
         }
     }
 
@@ -602,9 +632,8 @@ impl MetadataProviders {
             MetadataProvider::MangaDex => self.mangadex_covers.hosts(cover_url),
             MetadataProvider::MangaUpdates => self.mangaupdates_covers.hosts(cover_url),
             MetadataProvider::OpenLibrary => self.openlibrary_covers.hosts(cover_url),
-            MetadataProvider::Wikidata | MetadataProvider::Metron | MetadataProvider::ComicVine => {
-                false
-            }
+            MetadataProvider::ComicVine => self.comicvine_covers.hosts(cover_url),
+            MetadataProvider::Wikidata | MetadataProvider::Metron => false,
         }
     }
 
@@ -633,8 +662,9 @@ impl MetadataProviders {
             MetadataProvider::Metron => {
                 metron::search(&self.metron, &self.key(series)?, query, caller).await
             }
-            // No library type offers it, so no series is cleared for it.
-            MetadataProvider::ComicVine => Err(MetadataError::NoProvider),
+            MetadataProvider::ComicVine => {
+                comicvine::search(&self.comicvine_search, &self.key(series)?, query, caller).await
+            }
         }
     }
 
@@ -663,8 +693,10 @@ impl MetadataProviders {
             MetadataProvider::Metron => {
                 metron::fetch(&self.metron, &self.key(series)?, external_id, caller).await
             }
-            // No library type offers it, so no series is cleared for it.
-            MetadataProvider::ComicVine => Err(MetadataError::NoProvider),
+            MetadataProvider::ComicVine => {
+                let key = self.key(series)?;
+                comicvine::fetch(&self.comicvine_volumes, &key, external_id, caller).await
+            }
         }
     }
 
@@ -807,7 +839,11 @@ mod tests {
             ),
             (
                 LibraryType::Comics,
-                &[MetadataProvider::Wikidata, MetadataProvider::Metron],
+                &[
+                    MetadataProvider::Wikidata,
+                    MetadataProvider::Metron,
+                    MetadataProvider::ComicVine,
+                ],
             ),
             (
                 LibraryType::Manga,
@@ -910,7 +946,7 @@ mod tests {
                 (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
                 (MetadataProvider::Metron, vec![LibraryType::Comics]),
-                (MetadataProvider::ComicVine, vec![]),
+                (MetadataProvider::ComicVine, vec![LibraryType::Comics]),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
                 (
                     MetadataProvider::Wikidata,
@@ -1715,6 +1751,22 @@ mod tests {
             assert_eq!(wikimedia.own_user_agent(), Some(contact.as_str()));
         }
         for providers in [&anonymous, &named] {
+            assert!(providers.wikidata.shares_turns_with(&providers.wikipedia));
+            assert!(
+                !providers
+                    .comicvine_search
+                    .shares_turns_with(&providers.comicvine_volumes),
+                "Comic Vine counts each resource apart"
+            );
+            assert_eq!(
+                providers.comicvine_search.interval(),
+                Duration::from_secs(20)
+            );
+            assert_eq!(
+                providers.comicvine_volumes.interval(),
+                Duration::from_secs(20)
+            );
+            assert_eq!(providers.metron.interval(), Duration::from_millis(3_500));
             assert_eq!(providers.anilist.interval(), Duration::from_secs(2));
             assert_eq!(providers.anilist.own_user_agent(), None);
         }

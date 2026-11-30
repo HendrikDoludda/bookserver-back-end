@@ -53,6 +53,12 @@ impl RateLimit {
         self.interval
     }
 
+    /// Whether it hands out the same turns as `other`.
+    #[cfg(test)]
+    pub fn shares_turns_with(&self, other: &RateLimit) -> bool {
+        Arc::ptr_eq(&self.next, &other.next)
+    }
+
     /// The provider asked to wait `wait`: no turn starts before then. Answers the wait followed,
     /// which is at most an hour.
     pub fn defer(&self, wait: Duration) -> Duration {

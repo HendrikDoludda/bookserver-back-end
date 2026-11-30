@@ -5713,7 +5713,7 @@ mod tests {
                 { "name": "mangadex", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "mangaupdates", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "metron", "library_types": ["comics"], "needs_key": true, "key_set": false },
-                { "name": "comicvine", "library_types": [], "needs_key": true, "key_set": false },
+                { "name": "comicvine", "library_types": ["comics"], "needs_key": true, "key_set": false },
                 { "name": "openlibrary", "library_types": ["books"], "needs_key": false, "key_set": false },
                 {
                     "name": "wikidata",
