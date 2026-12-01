@@ -37,3 +37,15 @@ Make an account at comicvine.gamespot.com and copy your API key from its API pag
 - [ ] With your key set — `PASTE_COMICVINE_KEY` the key from your API page — the curl above answers `"provider":"comicvine"`, the volume named like your series first, every `cover_url` `null`: `curl -X PUT http://localhost:8080/api/v1/metadata/providers/comicvine/key -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"key":"PASTE_COMICVINE_KEY"}' -w '%{http_code}\n'`
 - [ ] Confirming one gives the series Comic Vine's description — plain text, ending before any "Collected Editions" list — its first year and its cover, and names Comic Vine — `PASTE_EXTERNAL_ID` an `external_id` from that answer: `curl -X PUT http://localhost:8080/api/v1/series/PASTE_COMICS_SERIES_ID/metadata_source -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"external_id":"PASTE_EXTERNAL_ID","provider":"comicvine"}' -w '%{http_code}\n'`, then `curl http://localhost:8080/api/v1/series/PASTE_COMICS_SERIES_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] Another search right after one — a query not asked before, as a kept answer asks nothing — answers `503` `{"error":"provider_rate_limited"}` with a `Retry-After`, while a confirm right after a search does not wait: `curl -i 'http://localhost:8080/api/v1/series/PASTE_COMICS_SERIES_ID/metadata/candidates?provider=comicvine&query=Saga%20Deluxe' -H 'Authorization: Bearer PASTE_SESSION_TOKEN'`
+
+## Online sources in the app
+
+Start the app (`flutter run -d macos` in the app's folder), signed in as an admin; when macOS asks
+for the keychain, enter your Mac password and click Always Allow.
+
+- [ ] Manage → Online sources lists each source with its library types — "For Manga", "For Books, Comics, Manga" — and Metron and Comic Vine with "No key yet" or "Key set"
+- [ ] Tapping AniList opens nothing; tapping Metron opens its key screen, Save stays greyed out until something is typed, and what you type shows as dots
+- [ ] "Get a key at Metron" opens metron.cloud's token page in your browser; Comic Vine's opens comicvine.gamespot.com/api and its screen says the API is for non-commercial use only
+- [ ] A key with "ü" in it is refused with "This doesn't look like a key…", and the screen stays
+- [ ] Saving a key closes the screen and the list says "Key set"; opening it again offers "Remove key", which asks first and then shows "No key yet"
+- [ ] Settings → Language → Deutsch: Manage → "Online-Quellen", "Noch kein Schlüssel"
