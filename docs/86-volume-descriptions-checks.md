@@ -25,3 +25,14 @@ your Mac password and click Always Allow. Any user sees Info, not only an admin.
 - [ ] A book without a description — a PDF, say — offers only Mark read
 - [ ] Continue reading: a started book with a description offers Info there too
 - [ ] Settings → Language → Deutsch: the menu reads "Info" and "Als gelesen markieren"
+
+## Issues and volumes from online
+
+Restart the server with your own email address as the contact, so Wikidata answers once a second:
+`METADATA_CONTACT=PASTE_YOUR_EMAIL cargo run`, then [`scan`](run-deploy/local.md#commands) again.
+
+- [ ] Comics named like `Saga #12.cbz` join one series `Saga`, each with its number as its volume — `"volume_number":12` — in its series' book list (`PASTE_SERIES_ID` that series' `id` in `curl http://localhost:8080/api/v1/series -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`): `curl http://localhost:8080/api/v1/series/PASTE_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] Confirming a book series through Wikidata — Harry Potter is `Q8337`, its books named with their volume number such as `Harry Potter 01.epub` — answers `204` as fast as before: `curl -X PUT http://localhost:8080/api/v1/series/PASTE_SERIES_ID/metadata_source -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"external_id":"Q8337","provider":"wikidata"}' -w '%{http_code}\n'`
+- [ ] A few seconds later the server's log says `… books of series … took their volume's description from wikidata`, and the series' book list shows `"has_description":true` for them — a book that had its own description keeps it: `curl http://localhost:8080/api/v1/series/PASTE_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] In the app, Info on such a book shows the opening of that book's own Wikipedia article
+

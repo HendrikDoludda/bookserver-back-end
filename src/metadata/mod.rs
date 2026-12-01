@@ -16,9 +16,11 @@ mod openlibrary;
 pub(crate) mod plain_text;
 pub mod provider_keys;
 mod rate_limit;
+pub mod volumes;
 mod wikidata;
 
 use std::{
+    collections::HashMap,
     future::Future,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -601,6 +603,54 @@ impl MetadataProviders {
         let key = request_key(series, "entry", external_id);
         let ask = self.fetch_online(series, external_id, caller);
         cached(db, series.provider(), key, now, kept, ask).await
+    }
+
+    /// The description its provider gives each of `wanted`, numbers of the series' volumes, as
+    /// `(number, description)`: through the series' entry `external_id`, its parts and their
+    /// descriptions kept for 30 days like any answer. None from a provider that describes no
+    /// volumes.
+    pub async fn volume_descriptions(
+        &self,
+        db: &Arc<Database>,
+        series: &ClearedSeries,
+        external_id: &str,
+        wanted: &[i64],
+        caller: Caller,
+        now: SystemTime,
+    ) -> Result<Vec<(i64, String)>, AppErrors> {
+        match series.provider() {
+            MetadataProvider::Wikidata => {
+                let key = request_key(series, "parts", external_id);
+                let ask = wikidata::parts(&self.wikidata, external_id, caller);
+                let parts = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
+                let matched: Vec<&wikidata::Part> = parts
+                    .iter()
+                    .filter(|part| wanted.contains(&part.number))
+                    .collect();
+                if matched.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut articles: Vec<String> =
+                    matched.iter().map(|part| part.article.clone()).collect();
+                articles.sort();
+                articles.dedup();
+                let key = request_key(series, "leads", &articles.join("|"));
+                let ask = wikidata::leads(&self.wikipedia, &articles, caller);
+                let leads: HashMap<String, String> =
+                    cached(db, series.provider(), key, now, Kept::Use, ask).await?;
+                Ok(matched
+                    .into_iter()
+                    .filter_map(|part| Some((part.number, leads.get(&part.article)?.clone())))
+                    .collect())
+            }
+            // Their issues' descriptions wait for a live look at their issue lists (86).
+            MetadataProvider::AniList
+            | MetadataProvider::MangaDex
+            | MetadataProvider::MangaUpdates
+            | MetadataProvider::Metron
+            | MetadataProvider::ComicVine
+            | MetadataProvider::OpenLibrary => Ok(Vec::new()),
+        }
     }
 
     /// The cover at `cover_url`, an address an entry of the series' provider gave, fetched from

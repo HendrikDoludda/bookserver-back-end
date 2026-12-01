@@ -13,10 +13,11 @@ book has one.
 - [x] 1 h · Book lists (`GET /series/{id}/books`, the started books) send `has_description` instead of the description; `GET /books/{id}` keeps it [BE]
 - [x] 0.5 h · Texts for the Info entry and sheet, English and German [BE]
 - [x] 2 h · Info in a book card's menu, for every user, only when the book has a description: its title, volume number and description in a bottom sheet, loaded from `GET /books/{id}` [FE]
-- [ ] 1 h · A `#` before a file name's number marks its volume number — `Saga #12` is 12, as `Saga 012` is — so such issues can match theirs [BE]
-- [ ] 3 h · A series matched through Metron or Comic Vine fetches its issues, kept like entries; a book whose volume number is an issue's number takes that issue's description — a fill only where it has none, a confirm or re-match over it; a number that isn't whole matches nothing [BE]
-- [ ] 4 h · A series matched through Wikidata fetches the items that are part of it (P179) with their number (P1545); a book whose volume number is one's takes that item's English Wikipedia summary, fetched only for parts a book matches, under the same modes [BE]
+- [x] 1 h · A `#` before a file name's number marks its volume number — `Saga #12` is 12, as `Saga 012` is — so such issues can match theirs [BE]
+- [ ] 3 h · A series matched through Metron or Comic Vine fetches its issues in the background, kept like entries — after a confirm, and in the bulk pass for each series it matches; a book without a description whose volume number is an issue's number takes that issue's description, in every mode never over one it has; a number that isn't whole matches nothing [BE]
+- [x] 4 h · A series matched through Wikidata fetches the items that are part of it (P179, its number the qualifier P1545) in the background, kept like entries — after a confirm, and in the bulk pass for each series it matches; a book without a description whose volume number is a part's whole number takes the lead of that part's English Wikipedia article, fetched only for parts such a book matches; in every mode never over a description a book has [BE]
+- [ ] 1.5 h · A fill pass also describes the books still without a description in series already matched, through their match — no new match, only their volumes, so a volume added later takes one too [BE]
 
 ## Missing information
-- [ ] Whether Metron's issue list carries each issue's description, else one request per book — answered by: a live call at the Metron task of [65](65-comic-metadata.md)
-- [ ] How Comic Vine pages a volume's issue list — answered by: a live call at the Comic Vine task of [65](65-comic-metadata.md)
+- [ ] Whether Metron's issue list carries each issue's description, else one request per book (Mokkari's schema has none in a list's issues) — answered by: a live call with the admin's Metron token, at 65's checks
+- [ ] How Comic Vine pages a volume's issue list, and whether a list's issues carry their description — answered by: a live call with the admin's Comic Vine key, at 65's checks

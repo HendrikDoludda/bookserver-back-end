@@ -16,7 +16,7 @@ use super::{
     clear,
     merge::{merge, MatchedBy, MergeMode},
     metadata_jobs::{MetadataJobs, ProgressReporter},
-    provider_of_library, Caller, Candidate, ClearedSeries, Kept, MetadataProvider,
+    provider_of_library, volumes, Caller, Candidate, ClearedSeries, Kept, MetadataProvider,
     MetadataProviders, TitleMatch,
 };
 use crate::{
@@ -307,6 +307,8 @@ async fn look_up_and_merge(
         series.provider(),
         entry.external_id.clone(),
     );
+    let cleared = series.clone();
+    let asked_at = now;
     let now = convert_system_time_to_unix_time(now);
     let merged = Arc::clone(db)
         .transact(move |conn| {
@@ -322,6 +324,17 @@ async fn look_up_and_merge(
         "Series {series_id} ({name:?}) was matched automatically to {} entry {external_id}",
         provider.as_str()
     );
+    // The match stands whatever becomes of its volumes, so a failure here is only logged.
+    let described = volumes::describe(
+        db,
+        providers,
+        &cleared,
+        &external_id,
+        Caller::BulkPass,
+        asked_at,
+    )
+    .await;
+    volumes::log_described(&cleared, described);
     Ok(SeriesOutcome::Matched)
 }
 
@@ -1004,6 +1017,94 @@ mod tests {
             stub.seen().len(),
             5,
             "asked no more after its fifth refusal"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_series_matched_through_wikidata_has_its_books_described_by_its_volumes() {
+        let temp = TempDatabase::open();
+        let book = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let comics = library(conn, "comics", false);
+                let saga = series(conn, "Saga", false, &[comics]);
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, \
+                     series, volume_number) \
+                     VALUES ('Saga', 'Unknown Author', 'cbz', 'en', '', '/comics/Saga #1.cbz', ?1, 1)",
+                    [saga],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let parameter = |uri: &str, name: &str| {
+            reqwest::Url::parse(&format!("http://stub{uri}"))
+                .unwrap()
+                .query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        let stub = ProviderStub::routing(move |uri| {
+            let answer = |body: Value| (StatusCode::OK, body.to_string()).into_response();
+            if uri.starts_with("/wikipedia/") {
+                let titles = parameter(uri, "titles").unwrap_or_default();
+                let pages: Vec<Value> = titles
+                    .split('|')
+                    .map(|title| json!({ "title": title, "extract": format!("The lead of {title}.") }))
+                    .collect();
+                return answer(json!({ "query": { "pages": pages } }));
+            }
+            if parameter(uri, "generator").as_deref() == Some("search") {
+                return answer(json!({ "query": { "pages": [{
+                    "title": "Q3790673",
+                    "index": 1,
+                    "entityterms": { "label": ["Saga"] },
+                }] } }));
+            }
+            if parameter(uri, "list").as_deref() == Some("search") {
+                return answer(json!({ "query": { "search": [{ "title": "Q900001" }] } }));
+            }
+            match parameter(uri, "ids").as_deref() {
+                Some("Q3790673") => answer(json!({ "entities": { "Q3790673": {
+                    "id": "Q3790673",
+                    "labels": { "en": { "value": "Saga" } },
+                    "claims": { "P31": [{
+                        "mainsnak": { "datavalue": { "value": { "id": "Q14406742" } } },
+                        "rank": "normal",
+                    }] },
+                    "sitelinks": { "enwiki": { "title": "Saga (comics)" } },
+                } } })),
+                _ => answer(json!({ "entities": { "Q900001": {
+                    "claims": { "P179": [{
+                        "mainsnak": { "datavalue": { "value": { "id": "Q3790673" } } },
+                        "rank": "normal",
+                        "qualifiers": { "P1545": [{ "datavalue": { "value": "1" } }] },
+                    }] },
+                    "sitelinks": { "enwiki": { "title": "Saga, Volume One" } },
+                } } })),
+            }
+        })
+        .await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.progress, counted(1, 1, 0, 0, 0, 0));
+        let description: Option<String> = temp
+            .db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT description FROM books WHERE id = ?1",
+                        [book],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(
+            description.as_deref(),
+            Some("The lead of Saga, Volume One.")
         );
     }
 

@@ -53,6 +53,11 @@ static CHAPTER_REGEX: Lazy<Regex> = Lazy::new(|| {
 static PAGE_REGEX: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\b(?:p[ .-]?|(?:pa|page)(?:\. |[ .-])?)(\d+)\b").unwrap());
 
+// A comic's issue: `Saga #12`. Only after a space or at the start, so `C# 10` names no issue; a
+// decimal one — `#12.1`, an extra between two issues — is no volume's number.
+static ISSUE_REGEX: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?:^|\s)#\s?(\d+(?:\.\d+)?)\b").unwrap());
+
 // Up to three digits: a fourth makes it a year — `Radio-Craft August 1936` — not a volume.
 static TRAILING_NUMBER_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s(\d{1,3})\s*$").unwrap());
 
@@ -995,7 +1000,8 @@ fn series_for(conn: &Connection, title: &str, directory_id: i64) -> Result<i64, 
 }
 
 /// Splits a name like `[Group] My_Series v02 c13.5` into a clean title plus the volume / chapter /
-/// page numbers found in it; bracketed tags leave the title. The title ends at the first marker —
+/// page numbers found in it — an issue's `#12` is its volume; bracketed tags leave the title. The
+/// title ends at the first marker —
 /// in `Berserk v01 The Black Swordsman` what follows names the volume, not the series. A name
 /// without one may end in its volume's bare number: `Picture book 2`. A name without any separator
 /// is first split where its words meet: `BerserkV02`.
@@ -1014,11 +1020,13 @@ fn parse_name(name: &str) -> ParsedName {
             .and_then(|captures| captures.get(1))
             .map(|number| number.as_str().to_string())
     };
-    let mut volume = number(&VOLUME_REGEX).and_then(|number| number.parse().ok());
+    let mut volume = number(&VOLUME_REGEX)
+        .or_else(|| number(&ISSUE_REGEX))
+        .and_then(|number| number.parse().ok());
     let chapter = number(&CHAPTER_REGEX).and_then(|number| number.parse().ok());
     let page = number(&PAGE_REGEX).and_then(|number| number.parse().ok());
 
-    let first_marker = [&*VOLUME_REGEX, &*CHAPTER_REGEX, &*PAGE_REGEX]
+    let first_marker = [&*VOLUME_REGEX, &*ISSUE_REGEX, &*CHAPTER_REGEX, &*PAGE_REGEX]
         .into_iter()
         .filter_map(|regex| regex.find(&name))
         .map(|marker| marker.start())
@@ -1028,7 +1036,10 @@ fn parse_name(name: &str) -> ParsedName {
         .unwrap_or_default();
     if title.is_empty() {
         title = clean_title(&PAGE_REGEX.replace_all(
-            &CHAPTER_REGEX.replace_all(&VOLUME_REGEX.replace_all(&name, ""), ""),
+            &CHAPTER_REGEX.replace_all(
+                &ISSUE_REGEX.replace_all(&VOLUME_REGEX.replace_all(&name, ""), ""),
+                "",
+            ),
             "",
         ));
     }
@@ -2422,6 +2433,20 @@ mod tests {
             ("One Piece Chapter. 5.5", "One Piece", None, Some(5.5), None),
             ("Berserk Page. 3", "Berserk", None, None, Some(3)),
             ("London c. 1850", "London c. 1850", None, None, None),
+            // A comic's issue is its volume, and its title ends where its number begins.
+            ("Saga #12", "Saga", Some(12), None, None),
+            ("Saga #012 (2012) (Digital)", "Saga", Some(12), None, None),
+            ("Saga # 3 The Will", "Saga", Some(3), None, None),
+            ("Batman #1000", "Batman", Some(1000), None, None),
+            ("#7 Saga", "Saga", Some(7), None, None),
+            ("Saga #12.1", "Saga", None, None, None),
+            (
+                "C# 10 in a Nutshell",
+                "C# 10 in a Nutshell",
+                None,
+                None,
+                None,
+            ),
         ] {
             let parsed = parse_name(name);
             assert_eq!(

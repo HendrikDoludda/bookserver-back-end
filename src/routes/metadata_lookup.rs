@@ -3,6 +3,8 @@
 
 use std::{sync::Arc, time::SystemTime};
 
+use tokio::task::JoinHandle;
+
 use crate::{
     data_models::metadata_model::{CandidateMatch, MetadataCandidates},
     db::{convert_system_time_to_unix_time, Database},
@@ -10,7 +12,7 @@ use crate::{
     metadata::{
         clear_with_provider,
         merge::{merge, MatchedBy, MergeMode},
-        Caller, Kept, MetadataProvider, MetadataProviders, TitleMatch,
+        volumes, Caller, Kept, MetadataProvider, MetadataProviders, TitleMatch,
     },
     scanner::cover_image_retriever::Covers,
 };
@@ -72,13 +74,14 @@ pub async fn confirm(
     external_id: String,
     provider: Option<MetadataProvider>,
     now: SystemTime,
-) -> Result<(), AppErrors> {
+) -> Result<JoinHandle<()>, AppErrors> {
     let series = Arc::clone(&db)
         .read(move |conn| clear_with_provider(conn, series_id, provider))
         .await?;
     let entry = providers
         .fetch(&db, &series, &external_id, Caller::Admin, Kept::Use, now)
         .await?;
+    let cleared = series.clone();
     let fetched = match &entry.cover_url {
         Some(cover_url) => providers.fetch_cover(&series, cover_url).await,
         None => None,
@@ -89,7 +92,7 @@ pub async fn confirm(
         None => None,
     };
     let now = convert_system_time_to_unix_time(now);
-    let merged = db
+    let merged = Arc::clone(&db)
         .transact(move |conn| {
             merge(
                 conn,
@@ -104,7 +107,13 @@ pub async fn confirm(
         .await;
     // Released only after the commit: until then, a scan would take the new cover for an orphan.
     drop(naming);
-    merged
+    merged?;
+    Ok(volumes::describe_in_background(
+        db,
+        providers.clone(),
+        cleared,
+        external_id,
+    ))
 }
 
 /// A search as it is sent: trimmed, and 1 to 200 characters long.
@@ -120,6 +129,157 @@ fn checked_query(query: &str) -> Result<String, MetadataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ProviderStub, TempDatabase};
+    use axum::{
+        http::StatusCode,
+        response::{IntoResponse, Response},
+    };
+    use reqwest::Url;
+    use serde_json::{json, Value};
+    use std::time::Duration;
+
+    fn parameter(uri: &str, name: &str) -> Option<String> {
+        Url::parse(&format!("http://stub{uri}"))
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    }
+
+    fn json_answer(body: Value) -> Response {
+        (StatusCode::OK, body.to_string()).into_response()
+    }
+
+    #[tokio::test]
+    async fn a_confirm_through_wikidata_describes_the_books_volumes_in_the_background() {
+        let temp = TempDatabase::open();
+        let series_id = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Books', 'books')",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO series (name, match_key) VALUES ('Harry Potter', 'harry potter')",
+                    [],
+                )
+                .unwrap();
+                let series = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO library_elements (library_id, series_id) VALUES (1, ?1)",
+                    [series],
+                )
+                .unwrap();
+                for (volume, description) in [(1, None), (2, Some("From the file"))] {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         series, volume_number, description) \
+                         VALUES ('Harry Potter', 'Unknown Author', 'epub', 'en', '', ?1, ?2, ?3, ?4)",
+                        rusqlite::params![
+                            format!("/books/hp{volume}.epub"),
+                            series,
+                            volume,
+                            description
+                        ],
+                    )
+                    .unwrap();
+                }
+                Ok(series)
+            })
+            .unwrap();
+        let part = |number: &str, article: &str| {
+            json!({
+                "id": "Q0",
+                "claims": { "P179": [{
+                    "mainsnak": { "datavalue": { "value": { "id": "Q8337" } } },
+                    "rank": "normal",
+                    "qualifiers": { "P1545": [{ "datavalue": { "value": number } }] },
+                }] },
+                "sitelinks": { "enwiki": { "title": article } },
+            })
+        };
+        let parts = json!({ "entities": {
+            "Q43361": part("1", "Philosopher's Stone"),
+            "Q47209": part("2", "Chamber of Secrets"),
+        } });
+        let stub = ProviderStub::routing(move |uri| {
+            if uri.starts_with("/wikipedia/") {
+                let titles = parameter(uri, "titles").unwrap_or_default();
+                let pages: Vec<Value> = titles
+                    .split('|')
+                    .map(|title| json!({ "title": title, "extract": format!("The lead of {title}.") }))
+                    .collect();
+                return json_answer(json!({ "query": { "pages": pages } }));
+            }
+            if parameter(uri, "list").as_deref() == Some("search") {
+                return json_answer(json!({ "query": { "search": [
+                    { "title": "Q43361" }, { "title": "Q47209" },
+                ] } }));
+            }
+            match parameter(uri, "ids").as_deref() {
+                Some("Q8337") => json_answer(json!({ "entities": { "Q8337": {
+                    "id": "Q8337",
+                    "labels": { "en": { "value": "Harry Potter" } },
+                    "claims": { "P31": [{
+                        "mainsnak": { "datavalue": { "value": { "id": "Q1667921" } } },
+                        "rank": "normal",
+                    }] },
+                    "sitelinks": { "enwiki": { "title": "Harry Potter" } },
+                } } })),
+                _ => json_answer(parts.clone()),
+            }
+        })
+        .await;
+        let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
+        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+
+        let volumes = confirm(
+            Arc::clone(&temp.db),
+            &providers,
+            &covers,
+            series_id,
+            "Q8337".to_string(),
+            Some(MetadataProvider::Wikidata),
+            SystemTime::now(),
+        )
+        .await
+        .unwrap();
+        volumes.await.unwrap();
+
+        let (series_description, books): (Option<String>, Vec<Option<String>>) = temp
+            .db
+            .read_now(move |conn| {
+                let series_description = conn
+                    .query_row(
+                        "SELECT description FROM series WHERE id = ?1",
+                        [series_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let books = conn
+                    .prepare("SELECT description FROM books ORDER BY volume_number")
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                Ok((series_description, books))
+            })
+            .unwrap();
+        assert_eq!(
+            series_description.as_deref(),
+            Some("The lead of Harry Potter.")
+        );
+        assert_eq!(
+            books,
+            [
+                Some("The lead of Philosopher's Stone.".to_string()),
+                Some("From the file".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn a_query_is_trimmed_and_has_1_to_200_characters() {

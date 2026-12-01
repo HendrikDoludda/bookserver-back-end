@@ -97,7 +97,8 @@ pub async fn choose_metadata_source(
     PathParams(series_id): PathParams<i64>,
     JsonBody(choice): JsonBody<MetadataSourceChoice>,
 ) -> Result<StatusCode, AppErrors> {
-    metadata_lookup::confirm(
+    // Its volumes are described in the background: the answer doesn't wait for them.
+    let _volumes = metadata_lookup::confirm(
         db,
         &providers,
         &covers,

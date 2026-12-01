@@ -5,7 +5,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use reqwest::StatusCode;
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
@@ -45,6 +45,19 @@ const PUBLICATION_DATE: &str = "P577";
 const START_TIME: &str = "P580";
 const END_TIME: &str = "P582";
 const TITLE: &str = "P1476";
+const PART_OF_THE_SERIES: &str = "P179";
+/// A qualifier of `PART_OF_THE_SERIES`: the item's number in the series.
+const SERIES_ORDINAL: &str = "P1545";
+
+/// The most items a search answers a client without a bot flag.
+const MOST_PARTS: &str = "50";
+
+/// Items asked for at once when their statements are read: a literary work's run to 120 KB, so
+/// ten stay far below `MAX_ANSWER_BYTES`.
+const ITEMS_AT_ONCE: usize = 10;
+
+/// The most leads Wikipedia's TextExtracts answers at once.
+const LEADS_AT_ONCE: usize = 20;
 
 const LITERARY_WORK: &str = "Q7725634";
 const WRITTEN_WORK: &str = "Q47461344";
@@ -328,7 +341,163 @@ async fn lead(
         .query
         .and_then(|query| query.pages.into_iter().next())
         .and_then(|page| page.extract)
-        .and_then(|extract| tidy(&without_empty_brackets(&extract))))
+        .and_then(|extract| lead_text(&extract)))
+}
+
+/// A Wikipedia lead as a description: plain text already, without the brackets a dropped
+/// pronunciation leaves.
+fn lead_text(extract: &str) -> Option<String> {
+    tidy(&without_empty_brackets(extract))
+}
+
+/// A volume of a series, as Wikidata numbers it: an item that is part of the series, its number
+/// in it — a whole one — and its English Wikipedia article.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub number: i64,
+    pub article: String,
+}
+
+/// The volumes of the series `series_item` that have an English Wikipedia article and a whole
+/// number in it — the first `MOST_PARTS` items whose part-of-the-series (P179) names it, read
+/// `ITEMS_AT_ONCE` at a time — by number, each number once.
+pub async fn parts(
+    endpoint: &Endpoint,
+    series_item: &str,
+    caller: Caller,
+) -> Result<Vec<Part>, MetadataError> {
+    let series_item = item_id(series_item).ok_or(MetadataError::InvalidExternalId)?;
+    let search = format!("haswbstatement:{PART_OF_THE_SERIES}={series_item}");
+    let request = [
+        ("action", "query"),
+        ("list", "search"),
+        ("srsearch", search.as_str()),
+        ("srnamespace", "0"),
+        ("srlimit", MOST_PARTS),
+        ("srprop", ""),
+        ("format", "json"),
+        ("formatversion", "2"),
+    ];
+    let found: Listed = ask(endpoint, &request, caller, "a search for parts").await?;
+    let ids: Vec<String> = found
+        .query
+        .map(|query| query.search)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|hit| Some(item_id(&hit.title?)?.to_string()))
+        .collect();
+    let mut parts: Vec<Part> = Vec::new();
+    for batch in ids.chunks(ITEMS_AT_ONCE) {
+        let ids = batch.join("|");
+        let request = [
+            ("action", "wbgetentities"),
+            ("ids", ids.as_str()),
+            ("props", "claims|sitelinks"),
+            ("sitefilter", "enwiki"),
+            ("format", "json"),
+        ];
+        let answer: Entities = ask(endpoint, &request, caller, "parts").await?;
+        // In the search's order, which the answer's map doesn't keep.
+        for id in batch {
+            let part = answer
+                .entities
+                .get(id)
+                .and_then(|entity| part_of(entity, series_item));
+            if let Some(part) = part {
+                if !parts.iter().any(|kept| kept.number == part.number) {
+                    parts.push(part);
+                }
+            }
+        }
+    }
+    parts.sort_by_key(|part| part.number);
+    Ok(parts)
+}
+
+/// `entity` as a part of the series `series_item`: the whole number its part-of-the-series
+/// statement for that series gives, and its English Wikipedia article; `None` without either.
+fn part_of(entity: &Value, series_item: &str) -> Option<Part> {
+    let article = trimmed(
+        entity
+            .pointer("/sitelinks/enwiki/title")?
+            .as_str()?
+            .to_string(),
+    )?;
+    let number = entity
+        .pointer(&format!("/claims/{PART_OF_THE_SERIES}"))?
+        .as_array()?
+        .iter()
+        .filter(|statement| statement.get("rank").and_then(Value::as_str) != Some("deprecated"))
+        .filter(|statement| {
+            statement
+                .pointer("/mainsnak/datavalue/value/id")
+                .and_then(Value::as_str)
+                == Some(series_item)
+        })
+        .find_map(|statement| {
+            statement
+                .pointer(&format!("/qualifiers/{SERIES_ORDINAL}"))?
+                .as_array()?
+                .iter()
+                // "0.5", a prequel, is no whole volume's number.
+                .find_map(|ordinal| {
+                    ordinal
+                        .pointer("/datavalue/value")?
+                        .as_str()?
+                        .trim()
+                        .parse()
+                        .ok()
+                })
+        })?;
+    Some(Part { number, article })
+}
+
+/// The leads of the English Wikipedia articles `articles`, by the title asked — `LEADS_AT_ONCE` at
+/// a time; an article without one, or none of that title, is left out.
+pub async fn leads(
+    wikipedia: &Endpoint,
+    articles: &[String],
+    caller: Caller,
+) -> Result<HashMap<String, String>, MetadataError> {
+    let mut leads = HashMap::new();
+    for batch in articles.chunks(LEADS_AT_ONCE) {
+        let titles = batch.join("|");
+        let request = [
+            ("action", "query"),
+            ("prop", "extracts"),
+            ("exintro", "1"),
+            ("explaintext", "1"),
+            ("exlimit", "20"),
+            // Followed by Wikipedia itself, so no answer redirects.
+            ("redirects", "1"),
+            ("titles", titles.as_str()),
+            ("format", "json"),
+            ("formatversion", "2"),
+        ];
+        let found: LeadsFound = ask(wikipedia, &request, caller, "Wikipedia articles").await?;
+        let Some(query) = found.query else {
+            continue;
+        };
+        let renamed = |title: &str, renames: &[Renamed]| {
+            renames
+                .iter()
+                .find(|rename| rename.from == title)
+                .map_or_else(|| title.to_string(), |rename| rename.to.clone())
+        };
+        for asked in batch {
+            let title = renamed(&renamed(asked, &query.normalized), &query.redirects);
+            let lead = query
+                .pages
+                .iter()
+                .find(|page| page.title.as_deref() == Some(title.as_str()))
+                .and_then(|page| page.extract.as_deref())
+                .and_then(lead_text);
+            if let Some(lead) = lead {
+                leads.insert(asked.clone(), lead);
+            }
+        }
+    }
+    Ok(leads)
 }
 
 #[derive(Deserialize)]
@@ -371,6 +540,52 @@ struct Page {
 #[derive(Deserialize)]
 struct Entities {
     entities: HashMap<String, Value>,
+}
+
+/// A search's answer listing pages, without their terms.
+#[derive(Deserialize)]
+struct Listed {
+    query: Option<Listing>,
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    #[serde(default, deserialize_with = "items")]
+    search: Vec<ListedPage>,
+}
+
+#[derive(Deserialize)]
+struct ListedPage {
+    title: Option<String>,
+}
+
+/// Wikipedia's answer for several articles' leads: the titles it wrote another way or followed a
+/// redirect from, and the pages.
+#[derive(Deserialize)]
+struct LeadsFound {
+    query: Option<LeadPages>,
+}
+
+#[derive(Deserialize)]
+struct LeadPages {
+    #[serde(default, deserialize_with = "items")]
+    normalized: Vec<Renamed>,
+    #[serde(default, deserialize_with = "items")]
+    redirects: Vec<Renamed>,
+    #[serde(default, deserialize_with = "items")]
+    pages: Vec<TitledPage>,
+}
+
+#[derive(Deserialize)]
+struct Renamed {
+    from: String,
+    to: String,
+}
+
+#[derive(Deserialize)]
+struct TitledPage {
+    title: Option<String>,
+    extract: Option<String>,
 }
 
 impl Hit {
@@ -1213,5 +1428,204 @@ mod tests {
         assert_eq!(capitalised("ōkami"), "Ōkami");
         assert_eq!(capitalised("Seinen"), "Seinen");
         assert_eq!(capitalised(""), "");
+    }
+
+    /// An item as `wbgetentities` answers it with claims and sitelinks: part `ordinal` of
+    /// `series` at `rank`, its article `article`.
+    fn part_item(
+        id: &str,
+        series: &str,
+        ordinal: &str,
+        rank: &str,
+        article: Option<&str>,
+    ) -> Value {
+        let mut item = json!({
+            "id": id,
+            "claims": { "P179": [{
+                "mainsnak": { "datavalue": { "value": { "id": series } } },
+                "rank": rank,
+                "qualifiers": { "P1545": [{ "datavalue": { "value": ordinal } }] },
+            }] },
+            "sitelinks": {},
+        });
+        if let Some(article) = article {
+            item["sitelinks"] = json!({ "enwiki": { "site": "enwiki", "title": article } });
+        }
+        item
+    }
+
+    /// Wikidata's stand-in for a series' parts: a search finds `items`' ids in their order, and
+    /// `wbgetentities` answers each id asked for from them.
+    async fn parts_stub(items: Vec<Value>) -> ProviderStub {
+        ProviderStub::routing(move |uri| {
+            if parameter(uri, "list").as_deref() == Some("search") {
+                let hits: Vec<Value> = items
+                    .iter()
+                    .map(|item| json!({ "ns": 0, "title": item["id"] }))
+                    .collect();
+                return json_answer(&json!({ "query": { "search": hits } }).to_string());
+            }
+            let ids = parameter(uri, "ids").unwrap_or_default();
+            let entities: serde_json::Map<String, Value> = ids
+                .split('|')
+                .filter_map(|id| {
+                    let item = items.iter().find(|item| item["id"] == id)?;
+                    Some((id.to_string(), item.clone()))
+                })
+                .collect();
+            json_answer(&json!({ "entities": entities }).to_string())
+        })
+        .await
+    }
+
+    fn endpoint_at(stub: &ProviderStub) -> Endpoint {
+        Endpoint::new(
+            MetadataProvider::Wikidata,
+            &stub.url,
+            crate::metadata::http::client(Duration::from_secs(5)).unwrap(),
+            Duration::ZERO,
+        )
+    }
+
+    fn part(number: i64, article: &str) -> Part {
+        Part {
+            number,
+            article: article.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_series_parts_are_the_items_part_of_it_read_ten_at_a_time_by_number() {
+        let items: Vec<Value> = (1..=12)
+            .rev()
+            .map(|number| {
+                let id = format!("Q{}", 100 + number);
+                let ordinal = number.to_string();
+                part_item(
+                    &id,
+                    "Q8337",
+                    &ordinal,
+                    "normal",
+                    Some(&format!("Volume {number}")),
+                )
+            })
+            .collect();
+        let stub = parts_stub(items).await;
+
+        let parts = parts(&endpoint_at(&stub), "Q8337", Caller::Admin)
+            .await
+            .unwrap();
+
+        let expected: Vec<Part> = (1..=12)
+            .map(|number| part(number, &format!("Volume {number}")))
+            .collect();
+        assert_eq!(parts, expected);
+        let uris = uris(&stub);
+        assert_eq!(
+            parameter(&uris[0], "srsearch").as_deref(),
+            Some("haswbstatement:P179=Q8337")
+        );
+        assert_eq!(parameter(&uris[0], "srlimit").as_deref(), Some("50"));
+        let batches: Vec<usize> = uris[1..]
+            .iter()
+            .map(|uri| parameter(uri, "ids").unwrap().split('|').count())
+            .collect();
+        assert_eq!(batches, [10, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_part_needs_a_whole_number_in_this_very_series_and_an_article() {
+        let mut two_series = part_item("Q7", "Q1", "9", "normal", Some("Both"));
+        two_series["claims"]["P179"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "mainsnak": { "datavalue": { "value": { "id": "Q8337" } } },
+                "rank": "normal",
+                "qualifiers": { "P1545": [{ "datavalue": { "value": " 3 " } }] },
+            }));
+        let stub = parts_stub(vec![
+            part_item("Q1", "Q8337", "1", "normal", Some("Philosopher's Stone")),
+            part_item("Q2", "Q8337", "0.5", "normal", Some("Prequel")),
+            part_item("Q3", "Q8337", "2", "normal", None),
+            part_item("Q4", "Q999", "4", "normal", Some("Another series")),
+            part_item("Q5", "Q8337", "5", "deprecated", Some("Deprecated")),
+            part_item("Q6", "Q8337", "1", "preferred", Some("A second one")),
+            two_series,
+        ])
+        .await;
+
+        let parts = parts(&endpoint_at(&stub), "Q8337", Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            parts,
+            [part(1, "Philosopher's Stone"), part(3, "Both")],
+            "no half number, no article missing, no other series, nothing deprecated, a number once"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_parts_of_a_series_id_not_in_wikidata_form_are_not_asked_for() {
+        let stub = parts_stub(vec![]).await;
+
+        let result = parts(&endpoint_at(&stub), "Q83 37", Caller::Admin).await;
+
+        assert!(matches!(result, Err(MetadataError::InvalidExternalId)));
+        assert!(stub.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn leads_are_read_twenty_at_a_time_and_answered_under_the_title_asked() {
+        let stub = ProviderStub::routing(|uri| {
+            let titles = parameter(uri, "titles").unwrap_or_default();
+            let mut pages = Vec::new();
+            let mut normalized = Vec::new();
+            let mut redirects = Vec::new();
+            for title in titles.split('|') {
+                match title {
+                    "harry potter (book 1)" => {
+                        normalized.push(json!({ "from": title, "to": "Harry potter (book 1)" }));
+                        redirects.push(json!({
+                            "from": "Harry potter (book 1)",
+                            "to": "Harry Potter and the Philosopher's Stone",
+                        }));
+                        pages.push(json!({
+                            "title": "Harry Potter and the Philosopher's Stone",
+                            "extract": "Harry Potter ( ) is a wizard.",
+                        }));
+                    }
+                    "Missing" => pages.push(json!({ "title": "Missing", "missing": true })),
+                    other => pages.push(json!({ "title": other, "extract": format!("About {other}.") })),
+                }
+            }
+            json_answer(
+                &json!({ "query": { "normalized": normalized, "redirects": redirects, "pages": pages } })
+                    .to_string(),
+            )
+        })
+        .await;
+        let mut articles: Vec<String> = (1..=20).map(|number| format!("Volume {number}")).collect();
+        articles.push("harry potter (book 1)".to_string());
+        articles.push("Missing".to_string());
+
+        let leads = leads(&endpoint_at(&stub), &articles, Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(leads.len(), 21);
+        assert_eq!(leads["Volume 7"], "About Volume 7.");
+        assert_eq!(
+            leads["harry potter (book 1)"], "Harry Potter is a wizard.",
+            "through the title Wikipedia wrote, and the redirect it followed"
+        );
+        assert!(!leads.contains_key("Missing"));
+        let batches: Vec<usize> = uris(&stub)
+            .iter()
+            .map(|uri| parameter(uri, "titles").unwrap().split('|').count())
+            .collect();
+        assert_eq!(batches, [20, 2]);
+        assert_eq!(parameter(&uris(&stub)[0], "exlimit").as_deref(), Some("20"));
     }
 }
