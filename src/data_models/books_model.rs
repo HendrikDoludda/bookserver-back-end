@@ -179,7 +179,9 @@ pub struct BookSummary {
     /// `pdf`, `epub`, `cbz`, `image_comic` or `none`, as `BookFormat::as_str` writes it.
     pub format: String,
     pub tags: Vec<String>,
-    pub description: Option<String>,
+    /// Whether it has a description, which only `GET /books/{id}` sends: lists of hundreds of
+    /// books would carry every one, which no list shows.
+    pub has_description: bool,
     /// The language's code, such as `de`; `None` while it is unknown.
     pub language: Option<String>,
     pub page_count: Option<i32>,
@@ -205,12 +207,13 @@ fn whole_as_integer<S: Serializer>(number: &Option<f64>, serializer: S) -> Resul
     }
 }
 
-/// One book as `GET /books/{id}` answers it: its summary, the mode the calling user opens it in,
-/// and their progress in it.
+/// One book as `GET /books/{id}` answers it: its summary and description, the mode the calling user
+/// opens it in, and their progress in it.
 #[derive(Debug, Serialize)]
 pub struct BookDetails {
     #[serde(flatten)]
     pub book: BookSummary,
+    pub description: Option<String>,
     pub reading_mode: ReadingMode,
     pub progress: ReadingProgress,
 }
@@ -368,7 +371,10 @@ impl From<BookMetadata> for BookSummary {
             author: book.author,
             format: book.format.as_str().to_string(),
             tags: book.tags,
-            description: book.description,
+            has_description: book
+                .description
+                .as_deref()
+                .is_some_and(|description| !description.trim().is_empty()),
             language,
             page_count: book.page_count,
             series: book.series,
@@ -460,6 +466,21 @@ mod tests {
 
     fn library_changes(body: serde_json::Value) -> LibraryChanges {
         serde_json::from_value(body).unwrap()
+    }
+
+    #[test]
+    fn a_summary_says_whether_its_book_is_described_and_a_blank_one_is_not() {
+        for (description, expected) in [
+            (None, false),
+            (Some("  \n "), false),
+            (Some("Guts returns."), true),
+        ] {
+            let summary = BookSummary::from(BookMetadata {
+                description: description.map(str::to_string),
+                ..scanned_book()
+            });
+            assert_eq!(summary.has_description, expected, "{description:?}");
+        }
     }
 
     #[test]

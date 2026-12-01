@@ -13,7 +13,7 @@
 | Comic metadata | 3 | in progress | [65-comic-metadata](features/65-comic-metadata.md) |
 | Manual metadata editing | 3 | not started | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
 | Downloadable builds | 3 | in progress | [85-downloadable-builds](features/85-downloadable-builds.md) |
-| Volume descriptions | 3 | not started | [86-volume-descriptions](features/86-volume-descriptions.md) |
+| Volume descriptions | 3 | in progress | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |
 | Merge series | 3 | completed | [97-merge-series](features/97-merge-series.md) |
 | Authors from files | 3 | completed | [98-authors-from-files](features/98-authors-from-files.md) |

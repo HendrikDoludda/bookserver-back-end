@@ -1,5 +1,6 @@
 //! What a CBZ's or an image folder's `ComicInfo.xml` states in ComicRack's schema: the reading
-//! direction, in its `<Manga>` element, and the writers, in its `<Writer>`.
+//! direction, in its `<Manga>` element, the writers, in its `<Writer>`, and what the issue is
+//! about, in its `<Summary>`.
 
 use std::{
     error::Error,
@@ -56,6 +57,21 @@ pub fn writers(format: &BookFormat, path: &Path) -> Option<Vec<String>> {
         .ok()
 }
 
+/// What the `ComicInfo.xml` of the CBZ or image folder at `path` states in its `<Summary>`, as
+/// written; `None` for another format, one that states none, or one that can't be read.
+pub fn summary(format: &BookFormat, path: &Path) -> Option<String> {
+    let read = || -> Result<Option<String>, Box<dyn Error>> {
+        let Some(bytes) = comic_info_of(format, path)? else {
+            return Ok(None);
+        };
+        Ok(element_text(std::str::from_utf8(&bytes)?, b"Summary")?)
+    };
+    read()
+        .inspect_err(|error| warn!("the ComicInfo.xml of {path:?} can't be read: {error}"))
+        .ok()
+        .flatten()
+}
+
 /// The bytes of the `ComicInfo.xml` of the CBZ or image folder at `path`; `None` for another
 /// format, or a book without one.
 fn comic_info_of(format: &BookFormat, path: &Path) -> Result<Option<Vec<u8>>, Box<dyn Error>> {
@@ -66,7 +82,8 @@ fn comic_info_of(format: &BookFormat, path: &Path) -> Result<Option<Vec<u8>>, Bo
     })
 }
 
-/// The text of the element `name` right under `<ComicInfo>`, its entities resolved.
+/// The text of the element `name` right under `<ComicInfo>`, its entities resolved and its CDATA
+/// kept.
 fn element_text(xml: &str, name: &[u8]) -> Result<Option<String>, quick_xml::Error> {
     let mut reader = Reader::from_str(xml);
     let mut path: Vec<Vec<u8>> = Vec::new();
@@ -76,6 +93,7 @@ fn element_text(xml: &str, name: &[u8]) -> Result<Option<String>, quick_xml::Err
         match reader.read_event()? {
             Event::Start(element) => path.push(element.local_name().as_ref().to_vec()),
             Event::Text(part) if inside(&path) => text.push_str(&part.decode()?),
+            Event::CData(part) if inside(&path) => text.push_str(&part.decode()?),
             Event::GeneralRef(reference) if inside(&path) => {
                 if let Some(character) = reference.resolve_char_ref()? {
                     text.push(character);
@@ -398,5 +416,43 @@ mod tests {
         }
         assert_eq!(writers(&BookFormat::Cbz, &broken), None);
         assert_eq!(writers(&BookFormat::Pdf, &without_writer), Some(vec![]));
+    }
+
+    #[test]
+    fn the_summary_of_a_cbz_and_of_an_image_folder_is_read_with_its_entities_and_cdata() {
+        let dir = TempDir::new();
+        let cbz = dir.write_cbz(
+            "saga.cbz",
+            &[(
+                "ComicInfo.xml",
+                b"<ComicInfo><Summary>Alana &amp; Marko flee.</Summary></ComicInfo>".as_slice(),
+            )],
+        );
+        dir.write("folder/001.jpg", b"page");
+        dir.write(
+            "folder/ComicInfo.xml",
+            b"<ComicInfo><Summary><![CDATA[<p>A war.</p>]]></Summary></ComicInfo>",
+        );
+        let silent = dir.write_cbz(
+            "silent.cbz",
+            &[("ComicInfo.xml", written_by("X").as_bytes())],
+        );
+        let broken = dir.write("broken.cbz", b"not an archive");
+
+        assert_eq!(
+            summary(&BookFormat::Cbz, &cbz).as_deref(),
+            Some("Alana & Marko flee.")
+        );
+        assert_eq!(
+            summary(&BookFormat::ImageComic, &dir.path().join("folder")).as_deref(),
+            Some("<p>A war.</p>")
+        );
+        assert_eq!(summary(&BookFormat::Cbz, &silent), None);
+        assert_eq!(summary(&BookFormat::Cbz, &broken), None);
+        assert_eq!(
+            summary(&BookFormat::Pdf, &cbz),
+            None,
+            "another format isn't read"
+        );
     }
 }

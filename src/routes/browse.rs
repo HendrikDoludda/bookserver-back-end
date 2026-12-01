@@ -394,7 +394,7 @@ mod tests {
                     author: "Unknown Author".to_string(),
                     format: "cbz".to_string(),
                     tags: vec![],
-                    description: None,
+                    has_description: false,
                     language: None,
                     page_count: None,
                     series: Some(1),

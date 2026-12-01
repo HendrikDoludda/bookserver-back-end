@@ -1920,7 +1920,7 @@ mod tests {
                 "author": "Unknown Author",
                 "format": "cbz",
                 "tags": [],
-                "description": null,
+                "has_description": false,
                 "language": null,
                 "page_count": null,
                 "series": series,
@@ -1968,6 +1968,7 @@ mod tests {
                 "author": "R. Writer",
                 "format": "epub",
                 "tags": ["sea", "quiet"],
+                "has_description": true,
                 "description": "Twelve chapters",
                 "language": "de",
                 "page_count": 240,
@@ -2067,6 +2068,11 @@ mod tests {
                 };
                 let series_book = book("/books/Berserk v03.cbz", Some(series));
                 let loose_book = book("/books/Loose.cbz", None);
+                conn.execute(
+                    "UPDATE books SET description = 'Guts returns.' WHERE id = ?1",
+                    [series_book],
+                )
+                .unwrap();
                 let alice_id: i64 = conn
                     .query_row("SELECT id FROM users WHERE username = 'alice'", [], |row| {
                         row.get(0)
@@ -2101,6 +2107,8 @@ mod tests {
                     book["series_name"].clone(),
                     book["volume_number"].clone(),
                     book["progress"].clone(),
+                    book["has_description"].clone(),
+                    book.get("description").is_some(),
                 )
             })
             .collect();
@@ -2112,15 +2120,19 @@ mod tests {
                     serde_json::Value::Null,
                     3.into(),
                     serde_json::json!({ "position": 7, "total": 20, "finished": false }),
+                    false.into(),
+                    false,
                 ),
                 (
                     series_book.into(),
                     "Berserk".into(),
                     3.into(),
                     serde_json::json!({ "position": 3, "total": 10, "finished": false }),
+                    true.into(),
+                    false,
                 ),
             ],
-            "the most recently read first"
+            "the most recently read first; a list says whether a book is described, never how"
         );
         let (_, _, body) = call(&app, authorized("GET", "/api/v1/books/started", &bob, None)).await;
         assert_eq!(json(&body), serde_json::json!([]));

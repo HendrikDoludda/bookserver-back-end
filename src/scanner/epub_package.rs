@@ -1,4 +1,5 @@
-//! The cover and the authors an EPUB's package document names, read without the rest of the book.
+//! The cover, the authors and the description an EPUB's package document names, read without the
+//! rest of the book.
 
 use std::{collections::HashMap, path::Path, str};
 
@@ -54,18 +55,67 @@ pub fn cover_image(path: &Path) -> Result<Option<(Vec<u8>, &'static str)>, Cover
 /// The authors the package document of the EPUB at `path` names, in its order: each `dc:creator`
 /// whose role is `aut` or not stated. `None` when the EPUB can't be read.
 pub fn creators(path: &Path) -> Option<Vec<String>> {
-    let read = || -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    read_package(path, authors_in)
+}
+
+/// The description the package document of the EPUB at `path` states in its first
+/// `dc:description`, as written; `None` when it states none, or the EPUB can't be read.
+pub fn description(path: &Path) -> Option<String> {
+    read_package(path, description_in).flatten()
+}
+
+/// What `read` makes of the package document of the EPUB at `path` — `T`'s default when its
+/// container names none; `None`, which is logged, when the EPUB can't be read.
+fn read_package<T: Default>(
+    path: &Path,
+    read: impl Fn(&str) -> Result<T, quick_xml::Error>,
+) -> Option<T> {
+    let read_all = || -> Result<T, Box<dyn std::error::Error>> {
         let mut archive = book_pages::open_archive(path)?;
         let container = book_pages::read_entry(&mut archive, CONTAINER, MAX_XML_BYTES)?;
         let Some(package) = package_path(str::from_utf8(&container)?)? else {
-            return Ok(Vec::new());
+            return Ok(T::default());
         };
         let document = book_pages::read_entry(&mut archive, &package, MAX_XML_BYTES)?;
-        Ok(authors_in(str::from_utf8(&document)?)?)
+        Ok(read(str::from_utf8(&document)?)?)
     };
-    read()
+    read_all()
         .inspect_err(|error| warn!("the package document of {path:?} can't be read: {error}"))
         .ok()
+}
+
+/// The text of the package document's first `dc:description`, its entities resolved and its
+/// CDATA kept — often escaped HTML, which the caller makes plain text of; `None` without one.
+fn description_in(xml: &str) -> Result<Option<String>, quick_xml::Error> {
+    let mut reader = Reader::from_str(xml);
+    // How many elements deep inside the description the reader is; `None` outside it.
+    let mut depth: Option<usize> = None;
+    let mut text = String::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(element) => match depth.as_mut() {
+                Some(depth) => *depth += 1,
+                None if element.local_name().as_ref() == b"description" => depth = Some(0),
+                None => {}
+            },
+            Event::Text(part) if depth.is_some() => text.push_str(&part.decode()?),
+            Event::CData(part) if depth.is_some() => text.push_str(&part.decode()?),
+            Event::GeneralRef(reference) if depth.is_some() => {
+                if let Some(character) = reference.resolve_char_ref()? {
+                    text.push(character);
+                } else if let Some(entity) = resolve_predefined_entity(&reference.decode()?) {
+                    text.push_str(entity);
+                }
+            }
+            Event::End(_) => match depth.as_mut() {
+                Some(0) => return Ok(Some(text)),
+                Some(depth) => *depth -= 1,
+                None => {}
+            },
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+    }
 }
 
 /// What the package document's text is being read for.
@@ -631,6 +681,50 @@ mod tests {
             authors(r#"<dc:creator>Tom &amp; Jerry &#233;crivains &#x41;</dc:creator>"#),
             ["Tom & Jerry écrivains A"]
         );
+    }
+
+    fn described(metadata: &str) -> Option<String> {
+        description_in(&package_document(metadata, "")).unwrap()
+    }
+
+    #[test]
+    fn the_first_description_is_read_with_its_entities_cdata_and_inner_markup_as_text() {
+        assert_eq!(
+            described(
+                r#"<dc:description>Paul &amp; the &lt;b&gt;spice&lt;/b&gt; &#233;</dc:description>
+                   <dc:description>A second one</dc:description>"#
+            )
+            .as_deref(),
+            Some("Paul & the <b>spice</b> é")
+        );
+        assert_eq!(
+            described("<dc:description><![CDATA[<p>Arrakis</p>]]></dc:description>").as_deref(),
+            Some("<p>Arrakis</p>")
+        );
+        assert_eq!(
+            described("<dc:description>Desert <i>planet</i> tale</dc:description>").as_deref(),
+            Some("Desert planet tale"),
+            "an inner element doesn't end it"
+        );
+        assert_eq!(described("<dc:description/>"), None);
+        assert_eq!(described(""), None);
+    }
+
+    #[test]
+    fn the_description_of_an_epub_on_disk_is_read_and_an_unreadable_one_has_none() {
+        let dir = TempDir::new();
+        let epub = dir.write_epub(
+            "dune.epub",
+            "OEBPS/content.opf",
+            &package_document("<dc:description>Spice.</dc:description>", ""),
+            &[],
+        );
+        let silent = dir.write_epub("silent.epub", "content.opf", &package_document("", ""), &[]);
+        let broken = dir.write("broken.epub", b"not an archive");
+
+        assert_eq!(description(&epub).as_deref(), Some("Spice."));
+        assert_eq!(description(&silent), None);
+        assert_eq!(description(&broken), None);
     }
 
     #[test]

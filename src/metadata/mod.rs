@@ -13,7 +13,7 @@ pub mod merge;
 pub mod metadata_jobs;
 mod metron;
 mod openlibrary;
-mod plain_text;
+pub(crate) mod plain_text;
 pub mod provider_keys;
 mod rate_limit;
 mod wikidata;

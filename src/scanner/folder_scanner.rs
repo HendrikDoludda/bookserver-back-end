@@ -31,7 +31,7 @@ use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
 use crate::scanner::cover_image_retriever::{cover_for, Covers, DEFAULT_IMAGE};
 use crate::scanner::heartbeat::Heartbeat;
-use crate::scanner::{authors, comic_info};
+use crate::scanner::{authors, comic_info, descriptions};
 
 /// How much of a file is hashed between two signs of life: a read crawling at 5 KB/s still beats
 /// well within the 2 minutes after which a scan counts as stalled.
@@ -558,7 +558,8 @@ fn store(
 }
 
 /// Stores `found` as a new book of the directory: in the row of a book it is a moved copy of,
-/// else in a new one. Its file is read first — hash, cover, reading direction, author — and one
+/// else in a new one. Its file is read first — hash, cover, reading direction, author,
+/// description — and one
 /// transaction then finds or makes its series and inserts it, so a failure leaves neither behind.
 fn add(
     db: &Database,
@@ -588,13 +589,14 @@ fn add(
     let reading_direction = comic_info::reading_direction(&found.format, &found.path);
     let author =
         authors::in_file(&found.format, &found.path).unwrap_or_else(|| UNKNOWN_AUTHOR.to_string());
+    let description = descriptions::in_file(&found.format, &found.path);
 
     let mut book = BookMetadata {
         title: parsed.title,
         author,
         format: found.format.clone(),
         tags: vec![],
-        description: None,
+        description,
         file_path,
         language: BookLanguage::Other("Unknown".to_string()),
         page_count: None,
@@ -721,8 +723,8 @@ fn take_over(
 
 /// Brings the stored book up to date with its file: one whose fingerprint is unchanged isn't read,
 /// one only touched takes its new fingerprint and time, and one changed its new contents — under
-/// the same id. A book read while it is `Unknown Author` takes the author its file names; one
-/// set by hand or a provider stays. A book without a cover tries again for one. A name that parses differently than
+/// the same id. A book read while it is `Unknown Author` takes the author its file names, and one
+/// read without a description the one its file states; one set by hand or a provider stays. A book without a cover tries again for one. A name that parses differently than
 /// when it was stored — the rules changed since — gives the book its new title and numbers, in the
 /// series of `directory_id` that title finds.
 fn refresh(
@@ -750,6 +752,12 @@ fn refresh(
                 if let Some(author) = authors::in_file(&found.format, &found.path) {
                     updated = true;
                     changes.set(BookDatabaseColumns::Author, author);
+                }
+            }
+            if book.description.is_none() {
+                if let Some(description) = descriptions::in_file(&found.format, &found.path) {
+                    updated = true;
+                    changes.set(BookDatabaseColumns::Description, Some(description));
                 }
             }
             if book.file_hash.as_ref() != Some(&contents.hash) {
@@ -3349,5 +3357,132 @@ mod tests {
         ));
 
         assert_eq!(stored_author(&temp.db, &epub), "Sylvia Plath");
+    }
+
+    fn stored_description(db: &Database, file_path: &Path) -> Option<String> {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT description FROM books WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    fn epub_about(dir: &TempDir, name: &str, description: &str) -> PathBuf {
+        dir.write_epub(
+            name,
+            "content.opf",
+            &package_document(
+                &format!("<dc:description>{description}</dc:description>"),
+                "",
+            ),
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_new_book_takes_the_description_its_file_states_and_a_pdf_none() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_about(&dir, "Dune.epub", "&lt;p&gt;Spice.&lt;/p&gt;");
+        let cbz = dir.write_cbz(
+            "Saga 001.cbz",
+            &[
+                ("001.jpg", b"not a picture"),
+                (
+                    "ComicInfo.xml",
+                    b"<ComicInfo><Summary>Alana and Marko flee.</Summary></ComicInfo>",
+                ),
+            ],
+        );
+        let pdf = dir.write("Article.pdf", b"%PDF-1.4 /Subject (Physics)");
+        let silent = dir.write_cbz("Pluto v01.cbz", &[("001.jpg", b"not a picture")]);
+
+        for book in [&epub, &cbz, &pdf, &silent] {
+            store(&temp.db, &covers, directory, &found(book)).unwrap();
+        }
+
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("Spice.")
+        );
+        assert_eq!(
+            stored_description(&temp.db, &cbz).as_deref(),
+            Some("Alana and Marko flee.")
+        );
+        assert_eq!(stored_description(&temp.db, &pdf), None);
+        assert_eq!(stored_description(&temp.db, &silent), None);
+    }
+
+    #[test]
+    fn a_stored_book_read_again_takes_its_file_s_description_only_while_it_has_none() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_about(&dir, "Dune.epub", "Spice.");
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+
+        // As migration 17 leaves a book stored before descriptions were read.
+        sql(
+            &temp.db,
+            "UPDATE books SET description = NULL, fingerprint = NULL",
+        );
+        assert!(matches!(
+            store(&temp.db, &covers, directory, &found(&epub)).unwrap(),
+            Stored::Updated(None)
+        ));
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("Spice.")
+        );
+
+        sql(
+            &temp.db,
+            "UPDATE books SET description = 'From a provider', fingerprint = NULL",
+        );
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("From a provider")
+        );
+
+        sql(&temp.db, "UPDATE books SET description = NULL");
+        assert!(matches!(
+            store(&temp.db, &covers, directory, &found(&epub)).unwrap(),
+            Stored::Unchanged
+        ));
+        assert_eq!(
+            stored_description(&temp.db, &epub),
+            None,
+            "a file whose fingerprint is unchanged isn't read"
+        );
+    }
+
+    #[test]
+    fn a_changed_file_never_replaces_the_description_a_book_has() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_about(&dir, "Dune.epub", "Spice.");
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+
+        epub_about(&dir, "Dune.epub", "A new edition's blurb.");
+        assert!(matches!(
+            store(&temp.db, &covers, directory, &found(&epub)).unwrap(),
+            Stored::Updated(None)
+        ));
+
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("Spice.")
+        );
     }
 }

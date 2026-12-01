@@ -1,6 +1,6 @@
 # Volume descriptions
 
-State: not started
+State: in progress
 
 Each book can carry a description of its own — what one volume or issue is about. The scan reads
 it from the file, and a series matched online fills its books' from the provider's issues or
@@ -8,9 +8,9 @@ volumes. Every user opens it from a book's long-press or right-click menu, offer
 book has one.
 
 ## Build
-- [ ] 2.5 h · `scanner/descriptions.rs`: a book's description as its file states it — an EPUB's `dc:description`, a CBZ's or image folder's ComicInfo `<Summary>`, never a PDF's — as plain text, cut to 10 000 characters; read for a new book, and for a changed one only while it has none [BE]
-- [ ] 0.5 h · Migration 0017: fingerprints cleared for EPUB, CBZ and image books without a description, so the next scan reads each once [DB]
-- [ ] 1 h · Book lists (`GET /series/{id}/books`, the started books) send `has_description` instead of the description; `GET /books/{id}` keeps it [BE]
+- [x] 2.5 h · `scanner/descriptions.rs`: a book's description as its file states it — an EPUB's `dc:description`, a CBZ's or image folder's ComicInfo `<Summary>`, never a PDF's — as plain text, cut to 10 000 characters; read for a new book, and for a changed one only while it has none [BE]
+- [x] 0.5 h · Migration 0017: fingerprints cleared for EPUB, CBZ and image books without a description, so the next scan reads each once [DB]
+- [x] 1 h · Book lists (`GET /series/{id}/books`, the started books) send `has_description` instead of the description; `GET /books/{id}` keeps it [BE]
 - [ ] 0.5 h · Texts for the Info entry and sheet, English and German [BE]
 - [ ] 2 h · Info in a book card's menu, for every user, only when the book has a description: its title, volume number and description in a bottom sheet, loaded from `GET /books/{id}` [FE]
 - [ ] 1 h · A `#` before a file name's number marks its volume number — `Saga #12` is 12, as `Saga 012` is — so such issues can match theirs [BE]

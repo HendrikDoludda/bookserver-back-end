@@ -117,6 +117,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0016_metadata_provider_keys.sql"),
         step: None,
     },
+    Migration {
+        version: 17,
+        name: "read_descriptions",
+        sql: include_str!("../../migrations/0017_read_descriptions.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -1654,9 +1660,11 @@ mod tests {
             ("named epub", "Sylvia Plath", "epub"),
             ("merged cbz", "Kentarou Miura", "cbz"),
         ] {
+            // Described, so migration 17, which runs too, leaves their fingerprints alone.
             conn.execute(
-                "INSERT INTO books (title, author, format, language, tags, file_path, fingerprint) \
-                 VALUES (?1, ?2, ?3, 'en', '', ?1, 'size and time')",
+                "INSERT INTO books (title, author, format, language, tags, file_path, \
+                 description, fingerprint) \
+                 VALUES (?1, ?2, ?3, 'en', '', ?1, 'Described', 'size and time')",
                 [title, author, format],
             )
             .unwrap();
@@ -1777,6 +1785,67 @@ mod tests {
         cache("anilist", "media:30002").unwrap();
         cache("mangadex", "search:berserk").unwrap();
         assert!(cache("anilist", "search:berserk").is_err());
+    }
+
+    #[test]
+    fn the_books_still_without_a_description_whose_file_can_state_one_are_read_again_once() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the sixteenth schema left it.
+        for migration in &MIGRATIONS[..16] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=16 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        for (title, description, format) in [
+            ("silent epub", None, "epub"),
+            ("silent cbz", None, "cbz"),
+            ("silent folder", None, "image_comic"),
+            ("silent pdf", None, "pdf"),
+            ("described epub", Some("Spice."), "epub"),
+            ("described cbz", Some("From a provider"), "cbz"),
+        ] {
+            conn.execute(
+                "INSERT INTO books (title, author, format, language, tags, file_path, \
+                 description, fingerprint) \
+                 VALUES (?1, 'Someone', ?2, 'en', '', ?1, ?3, 'size and time')",
+                params![title, format, description],
+            )
+            .unwrap();
+        }
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 17));
+        let fingerprints: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT title, fingerprint FROM books ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let kept = Some("size and time".to_string());
+        assert_eq!(
+            fingerprints,
+            [
+                ("silent epub".to_string(), None),
+                ("silent cbz".to_string(), None),
+                ("silent folder".to_string(), None),
+                ("silent pdf".to_string(), kept.clone()),
+                ("described epub".to_string(), kept.clone()),
+                ("described cbz".to_string(), kept),
+            ]
+        );
     }
 
     #[test]

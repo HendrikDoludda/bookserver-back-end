@@ -205,6 +205,7 @@ pub async fn retrieve_metadata(
         })
         .await?;
     Ok(Json(BookDetails {
+        description: book.description.clone(),
         book: BookSummary::from(book),
         reading_mode,
         progress,

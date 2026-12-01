@@ -1,6 +1,7 @@
 pub mod authors;
 pub mod comic_info;
 pub mod cover_image_retriever;
+pub mod descriptions;
 pub mod epub_package;
 pub mod folder_scanner;
 pub mod folder_watch;

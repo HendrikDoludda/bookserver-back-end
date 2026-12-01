@@ -1,0 +1,16 @@
+# Volume descriptions — checks
+
+Stop and restart the server first — `cargo run` rebuilds it, and migration 17 runs at start. Every
+command needs an admin's `session_token`: the answer of [`login`](run-deploy/local.md#commands).
+Then scan every folder again — [`scan`](run-deploy/local.md#commands) — and wait until
+[`scan-status`](run-deploy/local.md#commands) shows `"current":null`: the scan reads each EPUB, CBZ
+and image folder still without a description once, so a large library takes a while.
+
+`PASTE_SERIES_ID` is the `id` of a series holding an EPUB made with Calibre — it writes the book's
+blurb as `dc:description` — or a CBZ tagged with ComicTagger or ComicRack, which write a `<Summary>`,
+in `curl http://localhost:8080/api/v1/series -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`.
+
+- [ ] The series' book list says which books have a description — `"has_description":true` for those, `false` for the others and for every PDF — and carries no `"description"` at all: `curl http://localhost:8080/api/v1/series/PASTE_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] One book with `"has_description":true` answers its description as plain text — no `<p>` or `&amp;` left — `PASTE_BOOK_ID` its `id` in the list above: `curl http://localhost:8080/api/v1/books/PASTE_BOOK_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] A second scan right after reads no file again — `scan-status`'s `last` shows them `unchanged`: [`scan`](run-deploy/local.md#commands), then [`scan-status`](run-deploy/local.md#commands)
+- [ ] The app's series screens and readers still open and show their books as before
