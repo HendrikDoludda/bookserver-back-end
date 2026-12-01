@@ -329,6 +329,47 @@ pub fn sealed_key(
     ))
 }
 
+/// The contact an admin set in the app; `None` when there is none.
+pub fn stored_contact(conn: &Connection) -> Result<Option<String>, DatabaseError> {
+    conn.query_row(
+        "SELECT contact FROM metadata_contact WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(logged(
+        "reading",
+        "metadata_contact",
+        DatabaseError::QueryFailure,
+    ))
+}
+
+/// Keeps `contact` as the one the admin set in the app, at `now`, in place of any before.
+pub fn keep_contact(conn: &Connection, contact: &str, now: i64) -> Result<(), DatabaseError> {
+    conn.execute(
+        "INSERT INTO metadata_contact (id, contact, set_at) VALUES (1, ?1, ?2) \
+         ON CONFLICT (id) DO UPDATE SET contact = excluded.contact, set_at = excluded.set_at",
+        params![contact, now],
+    )
+    .map(|_| ())
+    .map_err(logged(
+        "inserting into",
+        "metadata_contact",
+        DatabaseError::InsertionFailure,
+    ))
+}
+
+/// Forgets the contact set in the app, if there is one.
+pub fn forget_contact(conn: &Connection) -> Result<(), DatabaseError> {
+    conn.execute("DELETE FROM metadata_contact", [])
+        .map(|_| ())
+        .map_err(logged(
+            "deleting from",
+            "metadata_contact",
+            DatabaseError::OperationFailure,
+        ))
+}
+
 /// Forgets `provider`'s key, if it has one.
 pub fn forget_key(conn: &Connection, provider: MetadataProvider) -> Result<(), DatabaseError> {
     conn.execute(
@@ -675,5 +716,22 @@ mod tests {
             matched_with_undescribed_volumes(&conn, Some(1)).unwrap(),
             [(1, MetadataProvider::Wikidata, "Q3790673".to_string())]
         );
+    }
+
+    #[test]
+    fn the_contact_set_in_the_app_is_kept_replaced_and_forgotten() {
+        let conn = memory_connection();
+        assert_eq!(stored_contact(&conn).unwrap(), None);
+
+        keep_contact(&conn, "first@example.org", NOW).unwrap();
+        keep_contact(&conn, "second@example.org", NOW + 1).unwrap();
+        assert_eq!(
+            stored_contact(&conn).unwrap().as_deref(),
+            Some("second@example.org")
+        );
+
+        forget_contact(&conn).unwrap();
+        forget_contact(&conn).unwrap();
+        assert_eq!(stored_contact(&conn).unwrap(), None);
     }
 }

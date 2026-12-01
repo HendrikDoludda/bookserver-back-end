@@ -1,16 +1,17 @@
 //! The providers as an admin manages them: the list, with whether each takes a key and has one,
-//! and setting or removing a provider's key.
+//! setting or removing a provider's key, and the contact the providers that ask for one are told.
 
 use std::{sync::Arc, time::SystemTime};
 
 use crate::{
-    data_models::metadata_model::ProviderSummary,
+    config::checked_contact,
+    data_models::metadata_model::{MetadataContact, ProviderSummary},
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, MetadataError},
     metadata::{
         provider_keys::{ProviderKey, ProviderKeyCipher},
-        provider_list, MetadataProvider,
+        provider_list, MetadataProvider, MetadataProviders,
     },
 };
 
@@ -57,6 +58,51 @@ pub async fn remove_key(db: Arc<Database>, name: &str) -> Result<(), AppErrors> 
     db.transact(move |conn| Ok(db_metadata::forget_key(conn, provider)?))
         .await?;
     tracing::info!("{} has no key any more", provider.as_str());
+    Ok(())
+}
+
+/// The contact the providers that ask for one are told, and where it comes from.
+pub fn contact(providers: &MetadataProviders) -> MetadataContact {
+    match providers.contact().current() {
+        Some((contact, from)) => MetadataContact {
+            contact: Some(contact),
+            from: Some(from),
+        },
+        None => MetadataContact {
+            contact: None,
+            from: None,
+        },
+    }
+}
+
+/// `given` — once it can be a contact — as the one the admin set in the app, set at `now`, in place
+/// of any before: kept first, then named by the next request. Refused with `InvalidContact` for one
+/// that can't be.
+pub async fn set_contact(
+    db: Arc<Database>,
+    providers: &MetadataProviders,
+    given: &str,
+    now: SystemTime,
+) -> Result<(), AppErrors> {
+    let contact = checked_contact(given).ok_or(MetadataError::InvalidContact)?;
+    let kept = contact.clone();
+    let now = convert_system_time_to_unix_time(now);
+    db.transact(move |conn| Ok(db_metadata::keep_contact(conn, &kept, now)?))
+        .await?;
+    providers.contact().set_in_app(Some(contact));
+    tracing::info!("The metadata contact was set in the app");
+    Ok(())
+}
+
+/// The contact set in the app removed, if there is one: the start-up setting's counts again.
+pub async fn remove_contact(
+    db: Arc<Database>,
+    providers: &MetadataProviders,
+) -> Result<(), AppErrors> {
+    db.transact(|conn| Ok(db_metadata::forget_contact(conn)?))
+        .await?;
+    providers.contact().set_in_app(None);
+    tracing::info!("The metadata contact set in the app was removed");
     Ok(())
 }
 

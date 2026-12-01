@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    metadata::{Candidate, MetadataProvider},
+    metadata::{contact::ContactSource, Candidate, MetadataProvider},
     models::LibraryType,
 };
 
@@ -23,6 +23,20 @@ pub struct ProviderSummary {
 #[derive(Deserialize)]
 pub struct ProviderKeyChange {
     pub key: String,
+}
+
+/// `GET /api/v1/metadata/contact`: the contact the providers that ask for one are told, and where
+/// it comes from — `app`, `server` for the start-up setting — both `null` without one.
+#[derive(Debug, Serialize)]
+pub struct MetadataContact {
+    pub contact: Option<String>,
+    pub from: Option<ContactSource>,
+}
+
+/// `PUT /api/v1/metadata/contact`: the contact the admin sets in the app.
+#[derive(Debug, Deserialize)]
+pub struct MetadataContactChange {
+    pub contact: String,
 }
 
 /// The query of `GET /api/v1/series/{id}/metadata/candidates`.

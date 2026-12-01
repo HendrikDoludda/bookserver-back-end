@@ -1,8 +1,10 @@
 use anyhow::Context;
 use bookserver_backend::app_state::AppState;
 use bookserver_backend::config;
+use bookserver_backend::database_related_scripts::db_metadata;
 use bookserver_backend::database_related_scripts::db_users;
 use bookserver_backend::db::Database;
+use bookserver_backend::metadata::contact::Contact;
 use bookserver_backend::metadata::metadata_jobs::MetadataJobs;
 use bookserver_backend::metadata::provider_keys::ProviderKeyCipher;
 use bookserver_backend::metadata::MetadataProviders;
@@ -77,8 +79,15 @@ async fn main() -> anyhow::Result<()> {
             .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
     );
 
-    let metadata = MetadataProviders::new(metadata_contact.as_deref(), provider_keys.clone())
-        .context("Failed to set up the HTTP client for the metadata providers")?;
+    let contact_in_app = Arc::clone(&db)
+        .read(|conn| Ok(db_metadata::stored_contact(conn)?))
+        .await
+        .context("Failed to read the metadata contact set in the app")?;
+    let metadata = MetadataProviders::new(
+        Contact::new(metadata_contact, contact_in_app),
+        provider_keys.clone(),
+    )
+    .context("Failed to set up the HTTP client for the metadata providers")?;
 
     let state = AppState {
         db,

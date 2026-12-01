@@ -470,6 +470,8 @@ pub enum MetadataError {
     ProviderKeyRefused,
     #[error("The provider answers only with a key, and none is set")]
     ProviderKeyMissing,
+    #[error("A metadata contact is 1 to 200 printable ASCII characters")]
+    InvalidContact,
 }
 
 impl MetadataError {
@@ -495,6 +497,7 @@ impl MetadataError {
             MetadataError::KeyNotSealed => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             MetadataError::ProviderKeyRefused => (StatusCode::BAD_GATEWAY, "provider_key_refused"),
             MetadataError::ProviderKeyMissing => (StatusCode::CONFLICT, "provider_key_missing"),
+            MetadataError::InvalidContact => (StatusCode::BAD_REQUEST, "invalid_metadata_contact"),
         }
     }
 }
@@ -913,6 +916,11 @@ mod tests {
                 MetadataError::ProviderKeyMissing.into(),
                 StatusCode::CONFLICT,
                 "provider_key_missing",
+            ),
+            (
+                MetadataError::InvalidContact.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_metadata_contact",
             ),
             (
                 DatabaseError::EntryNotFound.into(),

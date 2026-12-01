@@ -7,7 +7,8 @@ use axum::{extract::State, http::StatusCode, Json};
 use crate::{
     data_models::metadata_model::{
         BulkPassMode, BulkPassScope, BulkPassStatus, CandidatesQuery, MetadataCandidates,
-        MetadataSourceChoice, ProviderKeyChange, ProviderSummary,
+        MetadataContact, MetadataContactChange, MetadataSourceChoice, ProviderKeyChange,
+        ProviderSummary,
     },
     db::Database,
     error_types::AppErrors,
@@ -28,6 +29,39 @@ pub async fn list_metadata_providers(
     State(db): State<Arc<Database>>,
 ) -> Result<Json<Vec<ProviderSummary>>, AppErrors> {
     Ok(Json(metadata_providers::summaries(db).await?))
+}
+
+/// `GET /api/v1/metadata/contact`: the contact Open Library's and Wikimedia's requests name, and
+/// where it comes from — `app` or `server`, the start-up setting — both `null` without one.
+pub async fn get_metadata_contact(
+    _admin: AdminSession,
+    State(providers): State<MetadataProviders>,
+) -> Json<MetadataContact> {
+    Json(metadata_providers::contact(&providers))
+}
+
+/// `PUT /api/v1/metadata/contact` with `{"contact"}`: the contact the admin sets in the app, in
+/// place of any before and over the start-up setting's; the next request names it. 204; 400
+/// `invalid_metadata_contact` for one that isn't 1 to 200 printable ASCII characters once trimmed.
+pub async fn set_metadata_contact(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(providers): State<MetadataProviders>,
+    JsonBody(change): JsonBody<MetadataContactChange>,
+) -> Result<StatusCode, AppErrors> {
+    metadata_providers::set_contact(db, &providers, &change.contact, SystemTime::now()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/v1/metadata/contact`: the contact set in the app is removed, and the start-up
+/// setting's — if there is one — counts again. 204, also when none was set.
+pub async fn remove_metadata_contact(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(providers): State<MetadataProviders>,
+) -> Result<StatusCode, AppErrors> {
+    metadata_providers::remove_contact(db, &providers).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PUT /api/v1/metadata/providers/{name}/key` with `{"key"}`: the key the provider answers the

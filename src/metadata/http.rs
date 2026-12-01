@@ -10,7 +10,8 @@ use reqwest::{
 use serde::Serialize;
 
 use super::{
-    provider_keys::ProviderKey, rate_limit::RateLimit, Caller, KeyPlacement, MetadataProvider,
+    contact::Contact, provider_keys::ProviderKey, rate_limit::RateLimit, Caller, KeyPlacement,
+    MetadataProvider,
 };
 use crate::error_types::MetadataError;
 
@@ -40,15 +41,15 @@ pub fn client(timeout: Duration) -> reqwest::Result<Client> {
         .build()
 }
 
-/// One provider's address, the client it is reached with, its pace, and the User-Agent its
-/// requests carry when it isn't the client's.
+/// One provider's address, the client it is reached with, its pace, and the contact its requests
+/// name when it asks for one.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
     provider: MetadataProvider,
     url: String,
     client: Client,
     rate: RateLimit,
-    user_agent: Option<HeaderValue>,
+    contact: Option<Contact>,
 }
 
 impl Endpoint {
@@ -59,17 +60,23 @@ impl Endpoint {
             url: url.to_string(),
             client,
             rate: RateLimit::new(interval),
-            user_agent: None,
+            contact: None,
         }
     }
 
-    /// The same endpoint, its requests naming `contact` in their User-Agent; `None` leaves it the
-    /// client's.
-    pub fn with_contact(mut self, contact: Option<&str>) -> Self {
-        self.user_agent = contact.and_then(|contact| {
-            HeaderValue::from_str(&format!("{USER_AGENT_NAME} ({contact})")).ok()
-        });
+    /// The same endpoint, its requests naming `contact` in their User-Agent whenever it is set, and
+    /// then going out `interval` apart.
+    pub fn with_contact(mut self, contact: &Contact, interval: Duration) -> Self {
+        self.rate = self.rate.faster_with(contact, interval);
+        self.contact = Some(contact.clone());
         self
+    }
+
+    /// The User-Agent its requests carry in place of the client's — the server's name and the
+    /// contact as it is set now; `None` for the client's.
+    fn user_agent(&self) -> Option<HeaderValue> {
+        let (contact, _) = self.contact.as_ref()?.current()?;
+        HeaderValue::from_str(&format!("{USER_AGENT_NAME} ({contact})")).ok()
     }
 
     /// The same provider at `url`, sharing this endpoint's turns and User-Agent: for a provider
@@ -156,8 +163,8 @@ impl Endpoint {
             .take_turn(caller.max_wait())
             .await
             .map_err(|retry_after| MetadataError::RateLimited { retry_after })?;
-        let request = match &self.user_agent {
-            Some(user_agent) => request.header(USER_AGENT, user_agent.clone()),
+        let request = match self.user_agent() {
+            Some(user_agent) => request.header(USER_AGENT, user_agent),
             None => request,
         };
         let response = request.send().await.map_err(|err| self.failed(err))?;
@@ -188,10 +195,9 @@ impl Endpoint {
 
     /// The User-Agent its requests carry in place of the client's; `None` for the client's.
     #[cfg(test)]
-    pub fn own_user_agent(&self) -> Option<&str> {
-        self.user_agent
-            .as_ref()
-            .and_then(|value| value.to_str().ok())
+    pub fn own_user_agent(&self) -> Option<String> {
+        self.user_agent()
+            .and_then(|value| value.to_str().ok().map(str::to_string))
     }
 
     /// Logs why the provider can't be used now, and answers `ProviderUnavailable`.
@@ -276,7 +282,10 @@ mod tests {
             client,
             Duration::from_secs(2),
         )
-        .with_contact(Some("admin@example.org"));
+        .with_contact(
+            &Contact::new(Some("admin@example.org".to_string()), None),
+            Duration::from_secs(2),
+        );
         let second = first.sharing_turns("https://two.example");
         let start = tokio::time::Instant::now();
 
@@ -287,6 +296,68 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(4));
         assert_eq!(second.url, "https://two.example");
         assert_eq!(second.own_user_agent(), first.own_user_agent());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_contact_set_while_the_server_runs_is_named_and_quickens_the_next_turn() {
+        let contact = Contact::new(None, None);
+        let endpoint = Endpoint::new(
+            MetadataProvider::Wikidata,
+            "https://www.wikidata.org",
+            client(TIMEOUT).unwrap(),
+            Duration::from_secs(7),
+        )
+        .with_contact(&contact, Duration::from_secs(1));
+        assert_eq!(endpoint.own_user_agent(), None);
+        assert_eq!(endpoint.interval(), Duration::from_secs(7));
+        let start = tokio::time::Instant::now();
+
+        endpoint.rate.take_turn(None).await.unwrap();
+        contact.set_in_app(Some("app@example.org".to_string()));
+        endpoint.rate.take_turn(None).await.unwrap();
+        endpoint.rate.take_turn(None).await.unwrap();
+
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(8),
+            "the turn taken before still waits 7 s, the one after 1"
+        );
+        assert_eq!(
+            endpoint.own_user_agent().as_deref(),
+            Some(concat!(
+                "bookserver/",
+                env!("CARGO_PKG_VERSION"),
+                " (app@example.org)"
+            ))
+        );
+        contact.set_in_app(None);
+        assert_eq!(endpoint.own_user_agent(), None);
+        assert_eq!(endpoint.interval(), Duration::from_secs(7));
+    }
+
+    #[tokio::test]
+    async fn each_request_names_the_contact_as_it_is_set_when_it_goes_out() {
+        let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
+        let contact = Contact::new(Some("server@example.org".to_string()), None);
+        let endpoint = endpoint(MetadataProvider::OpenLibrary, &stub.url)
+            .with_contact(&contact, Duration::ZERO);
+
+        endpoint.get_json("/a", &[], Caller::Admin).await.unwrap();
+        contact.set_in_app(Some("app@example.org".to_string()));
+        endpoint.get_json("/b", &[], Caller::Admin).await.unwrap();
+
+        let agents: Vec<Option<String>> = stub
+            .seen()
+            .into_iter()
+            .map(|request| request.user_agent)
+            .collect();
+        assert_eq!(
+            agents,
+            [
+                Some(format!("{USER_AGENT_NAME} (server@example.org)")),
+                Some(format!("{USER_AGENT_NAME} (app@example.org)")),
+            ]
+        );
     }
 
     fn endpoint(provider: MetadataProvider, url: &str) -> Endpoint {

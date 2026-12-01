@@ -271,14 +271,21 @@ fn metadata_contact_from(
     if name == CONTACT_SETTINGS[0] && set(CONTACT_SETTINGS[1]).is_some() {
         tracing::warn!("OPENLIBRARY_CONTACT is left unread: METADATA_CONTACT is set");
     }
+    checked_contact(&contact)
+        .map(Some)
+        .ok_or(ApplicationSetUpErrors::InvalidSetting(name))
+}
+
+/// `given`, trimmed, when it can be a contact in a User-Agent: 1 to `MAX_CONTACT_CHARS` printable
+/// ASCII characters; `None` when it can't.
+pub fn checked_contact(given: &str) -> Option<String> {
+    let contact = given.trim();
     // A line break, or any other control character, would end the header and start another.
     let printable = contact
         .chars()
         .all(|character| (' '..='~').contains(&character));
-    if !printable || contact.chars().count() > MAX_CONTACT_CHARS {
-        return Err(ApplicationSetUpErrors::InvalidSetting(name));
-    }
-    Ok(Some(contact))
+    (printable && (1..=MAX_CONTACT_CHARS).contains(&contact.chars().count()))
+        .then(|| contact.to_string())
 }
 
 #[cfg(test)]

@@ -7,16 +7,19 @@ use std::{
 
 use tokio::time::{sleep_until, Instant};
 
+use super::contact::Contact;
 use crate::scanner::lock;
 
 /// A provider's `Retry-After` is followed up to this, so a wrong value can't silence it for days.
 const LONGEST_DEFER: Duration = Duration::from_secs(60 * 60);
 
-/// Hands out a provider's turns: each at least `interval` after the one before, and none before
-/// the time the provider last asked to wait for. Clones share their turns.
+/// Hands out a provider's turns: each at least `interval` after the one before — the faster one
+/// while the contact it follows is set — and none before the time the provider last asked to wait
+/// for. Clones share their turns.
 #[derive(Debug, Clone)]
 pub struct RateLimit {
     interval: Duration,
+    faster: Option<(Duration, Contact)>,
     next: Arc<Mutex<Instant>>,
 }
 
@@ -25,7 +28,22 @@ impl RateLimit {
     pub fn new(interval: Duration) -> Self {
         RateLimit {
             interval,
+            faster: None,
             next: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+
+    /// The same turns, `interval` apart whenever `contact` is set.
+    pub fn faster_with(mut self, contact: &Contact, interval: Duration) -> Self {
+        self.faster = Some((interval, contact.clone()));
+        self
+    }
+
+    /// How far apart its turns go out now.
+    pub fn interval(&self) -> Duration {
+        match &self.faster {
+            Some((faster, contact)) if contact.is_set() => *faster,
+            _ => self.interval,
         }
     }
 
@@ -40,17 +58,11 @@ impl RateLimit {
             if max_wait.is_some_and(|max_wait| wait > max_wait) {
                 return Err(wait);
             }
-            *next = turn + self.interval;
+            *next = turn + self.interval();
             turn
         };
         sleep_until(turn).await;
         Ok(())
-    }
-
-    /// How far apart its turns go out.
-    #[cfg(test)]
-    pub fn interval(&self) -> Duration {
-        self.interval
     }
 
     /// Whether it hands out the same turns as `other`.

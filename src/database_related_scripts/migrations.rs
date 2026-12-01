@@ -123,6 +123,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0017_read_descriptions.sql"),
         step: None,
     },
+    Migration {
+        version: 18,
+        name: "metadata_contact",
+        sql: include_str!("../../migrations/0018_metadata_contact.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -1846,6 +1852,23 @@ mod tests {
                 ("described cbz".to_string(), kept),
             ]
         );
+    }
+
+    #[test]
+    fn the_server_keeps_one_metadata_contact() {
+        let conn = memory_connection();
+        let contact = |id: i64, contact: Option<&str>| {
+            conn.execute(
+                "INSERT INTO metadata_contact (id, contact, set_at) VALUES (?1, ?2, 0)",
+                params![id, contact],
+            )
+        };
+
+        contact(1, Some("admin@example.org")).unwrap();
+        assert!(contact(1, Some("other@example.org")).is_err(), "one row");
+        assert!(contact(2, Some("other@example.org")).is_err(), "only row 1");
+        conn.execute("DELETE FROM metadata_contact", []).unwrap();
+        assert!(contact(1, None).is_err());
     }
 
     #[test]

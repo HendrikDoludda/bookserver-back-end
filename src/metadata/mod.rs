@@ -5,6 +5,7 @@ mod anilist;
 mod answer;
 pub mod bulk_pass;
 mod comicvine;
+pub mod contact;
 mod cover;
 mod http;
 mod mangadex;
@@ -36,6 +37,7 @@ use crate::{
     models::{BookSeriesMetadata, LibraryType},
     scanner::folder_scanner::match_key,
 };
+use contact::Contact;
 use cover::{CoverHost, FetchedCover};
 use http::Endpoint;
 use provider_keys::{ProviderKey, ProviderKeyCipher, SealedKey};
@@ -434,28 +436,24 @@ pub struct MetadataProviders {
     wikipedia: Endpoint,
     /// Opens a provider's stored key just before a request to it.
     keys: ProviderKeyCipher,
+    /// The contact Open Library's and Wikimedia's requests name, which an admin can change while
+    /// the server runs.
+    contact: Contact,
 }
 
 impl MetadataProviders {
     /// The providers at their own addresses, the requests of those that ask for a contact naming
-    /// `contact` when there is one, Open Library's at the pace that allows; the keys of those
-    /// that answer only with one opened through `keys`.
-    pub fn new(contact: Option<&str>, keys: ProviderKeyCipher) -> reqwest::Result<Self> {
+    /// `contact` whenever it is set, at the faster pace that allows; the keys of those that answer
+    /// only with one opened through `keys`.
+    pub fn new(contact: Contact, keys: ProviderKeyCipher) -> reqwest::Result<Self> {
         let client = http::client(http::TIMEOUT)?;
-        let (openlibrary_interval, wikidata_interval) = match contact {
-            Some(_) => (
-                openlibrary::INTERVAL_WITH_CONTACT,
-                wikidata::INTERVAL_WITH_CONTACT,
-            ),
-            None => (openlibrary::INTERVAL, wikidata::INTERVAL),
-        };
         let wikidata = Endpoint::new(
             MetadataProvider::Wikidata,
             wikidata::URL,
             client.clone(),
-            wikidata_interval,
+            wikidata::INTERVAL,
         )
-        .with_contact(contact);
+        .with_contact(&contact, wikidata::INTERVAL_WITH_CONTACT);
         Ok(MetadataProviders {
             anilist: Endpoint::new(
                 MetadataProvider::AniList,
@@ -517,9 +515,9 @@ impl MetadataProviders {
                 MetadataProvider::OpenLibrary,
                 openlibrary::URL,
                 client.clone(),
-                openlibrary_interval,
+                openlibrary::INTERVAL,
             )
-            .with_contact(contact),
+            .with_contact(&contact, openlibrary::INTERVAL_WITH_CONTACT),
             openlibrary_covers: CoverHost::new(
                 MetadataProvider::OpenLibrary,
                 openlibrary::COVER_ORIGIN,
@@ -528,7 +526,13 @@ impl MetadataProviders {
             wikipedia: wikidata.sharing_turns(wikidata::WIKIPEDIA_URL),
             wikidata,
             keys,
+            contact,
         })
+    }
+
+    /// The contact the requests of the providers that ask for one name.
+    pub fn contact(&self) -> &Contact {
+        &self.contact
     }
 
     /// Every provider and its image host at `url` — a test's stand-in — with no pause between
@@ -556,7 +560,8 @@ impl MetadataProviders {
         let client = http::client(timeout).expect("build the HTTP client");
         let endpoint = |provider| Endpoint::new(provider, url, client.clone(), Duration::ZERO);
         let covers = |provider| CoverHost::new(provider, cover_origin, client.clone());
-        let wikidata = endpoint(MetadataProvider::Wikidata).with_contact(contact);
+        let contact = Contact::new(contact.map(str::to_string), None);
+        let wikidata = endpoint(MetadataProvider::Wikidata).with_contact(&contact, Duration::ZERO);
         MetadataProviders {
             anilist: endpoint(MetadataProvider::AniList),
             anilist_covers: covers(MetadataProvider::AniList),
@@ -568,11 +573,13 @@ impl MetadataProviders {
             comicvine_search: endpoint(MetadataProvider::ComicVine),
             comicvine_volumes: endpoint(MetadataProvider::ComicVine),
             comicvine_covers: covers(MetadataProvider::ComicVine),
-            openlibrary: endpoint(MetadataProvider::OpenLibrary).with_contact(contact),
+            openlibrary: endpoint(MetadataProvider::OpenLibrary)
+                .with_contact(&contact, Duration::ZERO),
             openlibrary_covers: covers(MetadataProvider::OpenLibrary),
             wikidata: wikidata.clone(),
             wikipedia: wikidata.sharing_turns(&format!("{url}/wikipedia")),
             keys: crate::test_support::test_provider_keys(),
+            contact,
         }
     }
 
@@ -1788,23 +1795,41 @@ mod tests {
 
     #[test]
     fn with_a_contact_open_library_and_wikimedia_name_it_and_go_faster_and_anilist_neither() {
-        let anonymous = MetadataProviders::new(None, test_provider_keys()).unwrap();
-        let named =
-            MetadataProviders::new(Some("admin@example.org"), test_provider_keys()).unwrap();
+        let anonymous =
+            MetadataProviders::new(Contact::new(None, None), test_provider_keys()).unwrap();
+        let named = MetadataProviders::new(
+            Contact::new(Some("admin@example.org".to_string()), None),
+            test_provider_keys(),
+        )
+        .unwrap();
         let contact = format!("{} (admin@example.org)", http::USER_AGENT_NAME);
+        let named_at_its_pace = |providers: &MetadataProviders, named: bool| {
+            let (agent, open_library, wikimedia) = if named {
+                (
+                    Some(contact.clone()),
+                    Duration::from_millis(334),
+                    Duration::from_secs(1),
+                )
+            } else {
+                (None, Duration::from_secs(1), Duration::from_secs(7))
+            };
+            assert_eq!(providers.openlibrary.interval(), open_library);
+            assert_eq!(providers.openlibrary.own_user_agent(), agent);
+            for endpoint in [&providers.wikidata, &providers.wikipedia] {
+                assert_eq!(endpoint.interval(), wikimedia);
+                assert_eq!(endpoint.own_user_agent(), agent);
+            }
+        };
 
-        assert_eq!(anonymous.openlibrary.interval(), Duration::from_secs(1));
-        assert_eq!(anonymous.openlibrary.own_user_agent(), None);
-        assert_eq!(named.openlibrary.interval(), Duration::from_millis(334));
-        assert_eq!(named.openlibrary.own_user_agent(), Some(contact.as_str()));
-        for wikimedia in [&anonymous.wikidata, &anonymous.wikipedia] {
-            assert_eq!(wikimedia.interval(), Duration::from_secs(7));
-            assert_eq!(wikimedia.own_user_agent(), None);
-        }
-        for wikimedia in [&named.wikidata, &named.wikipedia] {
-            assert_eq!(wikimedia.interval(), Duration::from_secs(1));
-            assert_eq!(wikimedia.own_user_agent(), Some(contact.as_str()));
-        }
+        named_at_its_pace(&anonymous, false);
+        named_at_its_pace(&named, true);
+        anonymous
+            .clone()
+            .contact()
+            .set_in_app(Some("admin@example.org".to_string()));
+        named_at_its_pace(&anonymous, true);
+        anonymous.contact().set_in_app(None);
+        named_at_its_pace(&anonymous, false);
         for providers in [&anonymous, &named] {
             assert!(providers.wikidata.shares_turns_with(&providers.wikipedia));
             assert!(

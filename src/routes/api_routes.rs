@@ -30,9 +30,10 @@ use crate::{
         },
         locales::{get_translations, list_locales},
         metadata::{
-            choose_metadata_source, get_metadata_candidates, list_metadata_providers,
-            metadata_scan_status, rematch_library_metadata, remove_provider_key, scan_all_metadata,
-            scan_library_metadata, set_provider_key,
+            choose_metadata_source, get_metadata_candidates, get_metadata_contact,
+            list_metadata_providers, metadata_scan_status, rematch_library_metadata,
+            remove_metadata_contact, remove_provider_key, scan_all_metadata, scan_library_metadata,
+            set_metadata_contact, set_provider_key,
         },
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -121,6 +122,12 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/metadata/providers", get(list_metadata_providers))
         .route(
+            "/metadata/contact",
+            get(get_metadata_contact)
+                .put(set_metadata_contact)
+                .delete(remove_metadata_contact),
+        )
+        .route(
             "/metadata/providers/{name}/key",
             put(set_provider_key).delete(remove_provider_key),
         )
@@ -180,7 +187,8 @@ mod tests {
 
     use crate::{
         app_state::AppState,
-        metadata::{MetadataProvider, MetadataProviders},
+        database_related_scripts::db_metadata,
+        metadata::{contact::ContactSource, MetadataProvider, MetadataProviders},
         routes::{
             auth::{hash_secret, hash_token},
             email_helper::Mailer,
@@ -188,7 +196,7 @@ mod tests {
         scanner::folder_watch::FolderWatch,
         test_support::{
             capture_logs_of, code_in, encoded_image, insert_texts, insert_user, test_provider_keys,
-            ProviderStub, TempDatabase, TempDir, TEST_SETUP_CODE,
+            unused_port, ProviderStub, TempDatabase, TempDir, TEST_SETUP_CODE,
         },
     };
 
@@ -3762,6 +3770,9 @@ mod tests {
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/metadata/providers"),
+        ("GET", "/api/v1/metadata/contact"),
+        ("PUT", "/api/v1/metadata/contact"),
+        ("DELETE", "/api/v1/metadata/contact"),
         ("PUT", "/api/v1/metadata/providers/metron/key"),
         ("DELETE", "/api/v1/metadata/providers/metron/key"),
         ("GET", "/api/v1/search"),
@@ -5863,6 +5874,188 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(sealed_key(&temp, "comicvine"), None);
+    }
+
+    /// The contact the app set, as the database keeps it.
+    fn stored_contact(temp: &TempDatabase) -> Option<String> {
+        temp.db
+            .read_now(|conn| Ok(db_metadata::stored_contact(conn)?))
+            .unwrap()
+    }
+
+    /// What `GET /api/v1/metadata/contact` answers.
+    async fn contact_shown(app: &Router, admin: &str) -> serde_json::Value {
+        let (status, _, body) = call(
+            app,
+            authorized("GET", "/api/v1/metadata/contact", admin, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        json(&body)
+    }
+
+    #[tokio::test]
+    async fn an_admin_sets_and_removes_the_metadata_contact_which_reaches_the_providers_at_once_and_is_never_logged(
+    ) {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let state = temp.state(Mailer::Disabled);
+        let providers = state.metadata.clone();
+        let app = set_up_routes().with_state(state);
+        let uri = "/api/v1/metadata/contact";
+        let body = |contact: &str| Some(serde_json::json!({ "contact": contact }));
+
+        for (method, sent) in [
+            ("GET", None),
+            ("PUT", body("bob@example.org")),
+            ("DELETE", None),
+        ] {
+            let (status, _, _) = call(&app, authorized(method, uri, &member, sent)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+        }
+        assert_eq!(stored_contact(&temp), None);
+        assert_eq!(
+            contact_shown(&app, &admin).await,
+            serde_json::json!({ "contact": null, "from": null })
+        );
+
+        let ((status, _, answer), logs) = capture_logs_of(call(
+            &app,
+            authorized("PUT", uri, &admin, body("  alice@example.org  ")),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(answer.is_empty());
+        assert!(
+            logs.contains("The metadata contact was set in the app"),
+            "{logs}"
+        );
+        assert!(!logs.contains("alice@example.org"), "{logs}");
+        assert_eq!(stored_contact(&temp).as_deref(), Some("alice@example.org"));
+        assert_eq!(
+            providers.contact().current(),
+            Some(("alice@example.org".to_string(), ContactSource::App)),
+            "the providers name it from the next request on"
+        );
+        assert_eq!(
+            contact_shown(&app, &admin).await,
+            serde_json::json!({ "contact": "alice@example.org", "from": "app" })
+        );
+
+        let (status, _, _) = call(
+            &app,
+            authorized("PUT", uri, &admin, body("https://example.org/alice")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            stored_contact(&temp).as_deref(),
+            Some("https://example.org/alice")
+        );
+
+        for _ in 0..2 {
+            let (status, _, _) = call(&app, authorized("DELETE", uri, &admin, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "also with none left");
+        }
+        assert_eq!(stored_contact(&temp), None);
+        assert_eq!(providers.contact().current(), None);
+        assert_eq!(
+            contact_shown(&app, &admin).await,
+            serde_json::json!({ "contact": null, "from": null })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_start_up_settings_contact_counts_while_the_app_has_none() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let nowhere = format!("http://127.0.0.1:{}", unused_port());
+        let app = set_up_routes().with_state(AppState {
+            metadata: MetadataProviders::at_with(
+                &nowhere,
+                &nowhere,
+                Some("server@example.org"),
+                Duration::from_secs(5),
+            ),
+            ..temp.state(Mailer::Disabled)
+        });
+        let uri = "/api/v1/metadata/contact";
+        let server = serde_json::json!({ "contact": "server@example.org", "from": "server" });
+
+        assert_eq!(contact_shown(&app, &admin).await, server);
+
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                uri,
+                &admin,
+                Some(serde_json::json!({ "contact": "app@example.org" })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            contact_shown(&app, &admin).await,
+            serde_json::json!({ "contact": "app@example.org", "from": "app" }),
+            "the app's wins"
+        );
+
+        let (status, _, _) = call(&app, authorized("DELETE", uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(contact_shown(&app, &admin).await, server);
+    }
+
+    #[tokio::test]
+    async fn a_contact_that_cannot_be_one_is_refused_and_nothing_is_kept() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = "/api/v1/metadata/contact";
+
+        let too_long = format!("{}@example.org", "a".repeat(190));
+        for refused in [
+            "",
+            "   ",
+            too_long.as_str(),
+            "jörg@example.org",
+            "alice@example.org\r\nX-Injected: 1",
+            "tab\tinside@example.org",
+        ] {
+            let (status, _, answer) = call(
+                &app,
+                authorized(
+                    "PUT",
+                    uri,
+                    &admin,
+                    Some(serde_json::json!({ "contact": refused })),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused:?}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "invalid_metadata_contact" }),
+                "{refused:?}"
+            );
+        }
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                uri,
+                &admin,
+                Some(serde_json::json!({ "email": "alice@example.org" })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(stored_contact(&temp), None);
+        assert_eq!(
+            contact_shown(&app, &admin).await,
+            serde_json::json!({ "contact": null, "from": null })
+        );
     }
 
     #[tokio::test]

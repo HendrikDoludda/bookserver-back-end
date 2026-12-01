@@ -19,6 +19,8 @@
   "invalid_external_id": "This isn't an entry number the online source uses.",
   "@invalid_external_id": "The app sent an id in a form the source doesn't use, usually because the app is outdated.",
   "invalid_locale": "This language isn't available.",
+  "invalid_metadata_contact": "This doesn't look like an email address or website. Use 1 to 200 characters, without accented letters.",
+  "@invalid_metadata_contact": "The contact an admin enters so Open Library and Wikipedia can reach whoever runs the server.",
   "invalid_metadata_provider": "This online source doesn't describe this type of library.",
   "@invalid_metadata_provider": "An admin picked a source for a library, or for one series' lookup, that its library type doesn't have.",
   "invalid_name": "A name needs 1 to 200 characters.",
