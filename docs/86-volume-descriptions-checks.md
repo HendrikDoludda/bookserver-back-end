@@ -14,3 +14,14 @@ in `curl http://localhost:8080/api/v1/series -H 'Authorization: Bearer PASTE_SES
 - [ ] One book with `"has_description":true` answers its description as plain text — no `<p>` or `&amp;` left — `PASTE_BOOK_ID` its `id` in the list above: `curl http://localhost:8080/api/v1/books/PASTE_BOOK_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] A second scan right after reads no file again — `scan-status`'s `last` shows them `unchanged`: [`scan`](run-deploy/local.md#commands), then [`scan-status`](run-deploy/local.md#commands)
 - [ ] The app's series screens and readers still open and show their books as before
+
+## Info in the app
+
+Start the app (`flutter run -d macos` in the app's folder); when macOS asks for the keychain, enter
+your Mac password and click Always Allow. Any user sees Info, not only an admin.
+
+- [ ] Long-press — or right-click — a book of that series whose list said `"has_description":true`: the menu offers Info above Mark read
+- [ ] Info opens a sheet from the bottom with the book's title, its volume and its description; a long one scrolls inside the sheet, and dragging the sheet down closes it
+- [ ] A book without a description — a PDF, say — offers only Mark read
+- [ ] Continue reading: a started book with a description offers Info there too
+- [ ] Settings → Language → Deutsch: the menu reads "Info" and "Als gelesen markieren"
