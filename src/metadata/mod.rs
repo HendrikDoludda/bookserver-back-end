@@ -140,6 +140,11 @@ impl MetadataProvider {
         }
     }
 
+    /// Whether it describes a series' volumes one by one, which `volume_descriptions` asks for.
+    pub fn describes_volumes(self) -> bool {
+        self == MetadataProvider::Wikidata
+    }
+
     /// Whether it answers only with the admin's own key.
     pub fn needs_key(self) -> bool {
         self.key_placement().is_some()

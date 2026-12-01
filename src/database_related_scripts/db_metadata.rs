@@ -184,6 +184,53 @@ fn series_without_a_match(
     rows.collect::<Result<_, _>>().map_err(failed())
 }
 
+/// The series of `library_id`, or of any library when `None`, matched to an entry of a provider
+/// that describes volumes and holding a numbered book still without a description — each with its
+/// match's provider and entry, by id. A match under a name no provider has any more is left out.
+pub fn matched_with_undescribed_volumes(
+    conn: &Connection,
+    library_id: Option<i64>,
+) -> Result<Vec<(i64, MetadataProvider, String)>, DatabaseError> {
+    let failed = || {
+        logged(
+            "reading",
+            "series_metadata_sources",
+            DatabaseError::QueryFailure,
+        )
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT DISTINCT sources.series_id, sources.provider, sources.external_id \
+             FROM series_metadata_sources AS sources \
+             JOIN library_elements ON library_elements.series_id = sources.series_id \
+             WHERE (?1 IS NULL OR library_elements.library_id = ?1) \
+             AND EXISTS (SELECT 1 FROM books WHERE books.series = sources.series_id \
+             AND books.volume_number IS NOT NULL \
+             AND (books.description IS NULL OR trim(books.description) = '')) \
+             ORDER BY sources.series_id",
+        )
+        .map_err(failed())?;
+    let rows = statement
+        .query_map([library_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(failed())?;
+    let rows: Vec<(i64, String, String)> = rows.collect::<Result<_, _>>().map_err(failed())?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(series_id, provider, external_id)| {
+            let provider = MetadataProvider::from_name(&provider)?;
+            provider
+                .describes_volumes()
+                .then_some((series_id, provider, external_id))
+        })
+        .collect())
+}
+
 /// The score of each series of `library_id` whose match has one, by series id.
 pub fn scores_in_library(
     conn: &Connection,
@@ -572,5 +619,61 @@ mod tests {
         .unwrap();
 
         assert!(providers_with_keys(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_matched_series_with_undescribed_volumes_are_those_a_volume_describing_provider_matched()
+    {
+        let conn = memory_connection();
+        conn.execute_batch(
+            "INSERT INTO library (id, library_name, library_type) VALUES (1, 'Comics', 'comics'), \
+             (2, 'Manga', 'manga'); \
+             INSERT INTO series (id, name, match_key) VALUES (1, 'Saga', 'saga'), \
+             (2, 'Described', 'described'), (3, 'Unnumbered', 'unnumbered'), \
+             (4, 'Berserk', 'berserk'), (5, 'Elsewhere', 'elsewhere'), (6, 'Unmatched', 'unmatched'); \
+             INSERT INTO library_elements (library_id, series_id) VALUES (1, 1), (1, 2), (1, 3), \
+             (2, 4), (2, 5), (1, 6); \
+             INSERT INTO series_metadata_sources (series_id, provider, external_id, matched_by, matched_at) \
+             VALUES (1, 'wikidata', 'Q3790673', 'admin', 0), (2, 'wikidata', 'Q2', 'auto', 0), \
+             (3, 'wikidata', 'Q3', 'auto', 0), (4, 'anilist', '30002', 'auto', 0), \
+             (5, 'wikidata', 'Q5', 'auto', 0);",
+        )
+        .unwrap();
+        for (series, volume, description) in [
+            (1, Some(1), Some("Described")),
+            (1, Some(2), None),
+            (1, Some(3), None),
+            (2, Some(1), Some("Described")),
+            (3, None, None),
+            (4, Some(1), None),
+            (5, Some(1), Some(" ")),
+            (6, Some(1), None),
+        ] {
+            conn.execute(
+                "INSERT INTO books (title, author, format, language, tags, file_path, series, \
+                 volume_number, description) VALUES ('B', 'A', 'cbz', 'en', '', ?1, ?2, ?3, ?4)",
+                params![
+                    format!("/b/{series}-{volume:?}"),
+                    series,
+                    volume,
+                    description
+                ],
+            )
+            .unwrap();
+        }
+
+        let all = matched_with_undescribed_volumes(&conn, None).unwrap();
+        assert_eq!(
+            all,
+            [
+                (1, MetadataProvider::Wikidata, "Q3790673".to_string()),
+                (5, MetadataProvider::Wikidata, "Q5".to_string()),
+            ],
+            "each once; described, unnumbered, AniList's and unmatched series left out"
+        );
+        assert_eq!(
+            matched_with_undescribed_volumes(&conn, Some(1)).unwrap(),
+            [(1, MetadataProvider::Wikidata, "Q3790673".to_string())]
+        );
     }
 }

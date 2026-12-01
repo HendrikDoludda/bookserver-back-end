@@ -13,7 +13,7 @@ use std::{
 use rusqlite::Connection;
 
 use super::{
-    clear,
+    clear, clear_with_provider,
     merge::{merge, MatchedBy, MergeMode},
     metadata_jobs::{MetadataJobs, ProgressReporter},
     provider_of_library, volumes, Caller, Candidate, ClearedSeries, Kept, MetadataProvider,
@@ -82,7 +82,8 @@ fn merge_mode(mode: BulkPassMode) -> MergeMode {
 /// Deletes the cached answers no longer fresh, then looks up each series in `scope` that `mode`
 /// picks — never matched, or not matched by an admin — one after another at its provider's pace,
 /// and reports after each. A provider that failed `FAILURES_IN_A_ROW` lookups in a row is asked no
-/// more: its series left count as failed, and the others' are looked up as before.
+/// more: its series left count as failed, and the others' are looked up as before. A fill then
+/// describes the volumes added to series matched before it, through their match.
 async fn run(
     db: Arc<Database>,
     providers: MetadataProviders,
@@ -100,13 +101,20 @@ async fn run(
         .transact(move |conn| {
             db_metadata::delete_expired(conn, started)?;
             Ok(match mode {
-                BulkPassMode::FillGaps => db_metadata::unmatched_series(conn, library_id)?,
-                BulkPassMode::Rematch => db_metadata::rematch_series(conn, library_id)?,
+                BulkPassMode::FillGaps => (
+                    db_metadata::unmatched_series(conn, library_id)?,
+                    // Listed now, so a series this pass matches — described with its match — isn't
+                    // asked again.
+                    db_metadata::matched_with_undescribed_volumes(conn, library_id)?,
+                ),
+                BulkPassMode::Rematch => {
+                    (db_metadata::rematch_series(conn, library_id)?, Vec::new())
+                }
             })
         })
         .await;
     // Logged where it became a `DatabaseError`.
-    let Ok(series_ids) = listed else {
+    let Ok((series_ids, undescribed)) = listed else {
         return BulkPassOutcome::Failed;
     };
 
@@ -155,6 +163,7 @@ async fn run(
         }
         reporter.report(progress);
     }
+    describe_matched(&db, &providers, undescribed, &given_up).await;
     if given_up.is_empty() {
         BulkPassOutcome::Completed
     } else {
@@ -336,6 +345,54 @@ async fn look_up_and_merge(
     .await;
     volumes::log_described(&cleared, described);
     Ok(SeriesOutcome::Matched)
+}
+
+/// Describes the volumes of `listed`, series matched before the pass, each through its match. A
+/// provider in `given_up`, or one that fails here, is asked for no further series, which is logged.
+async fn describe_matched(
+    db: &Arc<Database>,
+    providers: &MetadataProviders,
+    listed: Vec<(i64, MetadataProvider, String)>,
+    given_up: &HashSet<MetadataProvider>,
+) {
+    let mut failed = given_up.clone();
+    for (series_id, provider, external_id) in listed {
+        if failed.contains(&provider) {
+            continue;
+        }
+        let cleared = Arc::clone(db)
+            .read(move |conn| clear_with_provider(conn, series_id, Some(provider)))
+            .await;
+        // Sensitive since, its key gone, or none of its libraries' types has the provider any more:
+        // left as it is.
+        let Ok(cleared) = cleared else {
+            continue;
+        };
+        let described = volumes::describe(
+            db,
+            providers,
+            &cleared,
+            &external_id,
+            Caller::BulkPass,
+            SystemTime::now(),
+        )
+        .await;
+        let provider_failed = matches!(
+            described,
+            Err(AppErrors::Metadata(
+                MetadataError::ProviderUnavailable
+                    | MetadataError::RateLimited { .. }
+                    | MetadataError::ProviderKeyRefused
+            ))
+        );
+        volumes::log_described(&cleared, described);
+        if provider_failed && failed.insert(provider) {
+            tracing::warn!(
+                "The bulk pass describes no more volumes through {}: it failed",
+                provider.as_str()
+            );
+        }
+    }
 }
 
 /// The candidates whose title matches `name` best: the exact matches, else the loose ones, else
@@ -1106,6 +1163,167 @@ mod tests {
             description.as_deref(),
             Some("The lead of Saga, Volume One.")
         );
+    }
+
+    /// Two comics series matched to Wikidata before the pass, "Saga" (Q3790673) and "Paper Girls"
+    /// (Q2), each with volume 1 described and volume 2 not.
+    fn matched_comics(temp: &TempDatabase, matched_by: &str) -> [i64; 2] {
+        let matched_by = matched_by.to_string();
+        temp.db
+            .setup_new_transaction(move |conn| {
+                let comics = library(conn, "comics", false);
+                let mut ids = [0; 2];
+                for (index, (name, entry)) in [("Saga", "Q3790673"), ("Paper Girls", "Q2")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let id = series(conn, name, false, &[comics]);
+                    conn.execute(
+                        "INSERT INTO series_metadata_sources \
+                         (series_id, provider, external_id, matched_by, matched_at) \
+                         VALUES (?1, 'wikidata', ?2, ?3, 0)",
+                        params![id, entry, matched_by],
+                    )
+                    .unwrap();
+                    for (volume, description) in [(1, Some("From the file")), (2, None)] {
+                        conn.execute(
+                            "INSERT INTO books (title, author, format, language, tags, \
+                             file_path, series, volume_number, description) \
+                             VALUES (?1, 'Unknown Author', 'cbz', 'en', '', ?2, ?3, ?4, ?5)",
+                            params![
+                                name,
+                                format!("/{name} #{volume}.cbz"),
+                                id,
+                                volume,
+                                description
+                            ],
+                        )
+                        .unwrap();
+                    }
+                    ids[index] = id;
+                }
+                Ok(ids)
+            })
+            .unwrap()
+    }
+
+    /// Volume 2's description in the series `series`.
+    fn second_volume(temp: &TempDatabase, series: i64) -> Option<String> {
+        temp.db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT description FROM books WHERE series = ?1 AND volume_number = 2",
+                        [series],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    /// Wikidata's and Wikipedia's stand-in for the parts of any series: part 2 of each, its article
+    /// named after the series' item.
+    async fn second_parts() -> ProviderStub {
+        let parameter = |uri: &str, name: &str| {
+            reqwest::Url::parse(&format!("http://stub{uri}"))
+                .unwrap()
+                .query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        ProviderStub::routing(move |uri| {
+            let answer = |body: Value| (StatusCode::OK, body.to_string()).into_response();
+            if uri.starts_with("/wikipedia/") {
+                let titles = parameter(uri, "titles").unwrap_or_default();
+                let pages: Vec<Value> = titles
+                    .split('|')
+                    .map(|title| json!({ "title": title, "extract": format!("The lead of {title}.") }))
+                    .collect();
+                return answer(json!({ "query": { "pages": pages } }));
+            }
+            if parameter(uri, "list").as_deref() == Some("search") {
+                let series = parameter(uri, "srsearch").unwrap_or_default().replace("haswbstatement:P179=", "");
+                return answer(json!({ "query": { "search": [{ "title": format!("Q9{}", &series[1..]) }] } }));
+            }
+            let id = parameter(uri, "ids").unwrap_or_default();
+            let series = format!("Q{}", &id[2..]);
+            answer(json!({ "entities": { id.clone(): {
+                "claims": { "P179": [{
+                    "mainsnak": { "datavalue": { "value": { "id": series } } },
+                    "rank": "normal",
+                    "qualifiers": { "P1545": [{ "datavalue": { "value": "2" } }] },
+                }] },
+                "sitelinks": { "enwiki": { "title": format!("Volume 2 of {series}") } },
+            } } }))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_fill_describes_the_new_volumes_of_series_matched_before_through_their_match() {
+        let temp = TempDatabase::open();
+        let [saga, paper_girls] = matched_comics(&temp, "admin");
+        let stub = second_parts().await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::Completed);
+        assert_eq!(
+            last.progress,
+            counted(0, 0, 0, 0, 0, 0),
+            "nothing looked up again"
+        );
+        assert_eq!(
+            second_volume(&temp, saga).as_deref(),
+            Some("The lead of Volume 2 of Q3790673.")
+        );
+        assert_eq!(
+            second_volume(&temp, paper_girls).as_deref(),
+            Some("The lead of Volume 2 of Q2.")
+        );
+        assert!(
+            stub.seen()
+                .iter()
+                .all(|request| !request.uri.contains("generator=search")),
+            "no series is searched for: each goes through its match"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rematch_describes_only_the_series_it_looks_up() {
+        let temp = TempDatabase::open();
+        let [saga, _] = matched_comics(&temp, "admin");
+        let stub = second_parts().await;
+
+        pass_in(
+            &temp,
+            providers_at(&stub),
+            BulkPassScope::All,
+            BulkPassMode::Rematch,
+        )
+        .await;
+
+        assert_eq!(second_volume(&temp, saga), None);
+        assert!(stub.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_provider_failing_to_describe_volumes_is_asked_for_no_further_series() {
+        let temp = TempDatabase::open();
+        let [saga, paper_girls] = matched_comics(&temp, "auto");
+        let stub = ProviderStub::answering(StatusCode::SERVICE_UNAVAILABLE, &[], "").await;
+
+        let last = pass(&temp, providers_at(&stub), BulkPassScope::All).await;
+
+        assert_eq!(last.outcome, BulkPassOutcome::Completed);
+        assert_eq!(
+            stub.seen().len(),
+            1,
+            "Paper Girls isn't asked for after Saga failed"
+        );
+        assert_eq!(second_volume(&temp, saga), None);
+        assert_eq!(second_volume(&temp, paper_girls), None);
     }
 
     #[tokio::test]
