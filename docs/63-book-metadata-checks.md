@@ -27,3 +27,17 @@ Stop the server and start it with `METADATA_CONTACT=PASTE_CONTACT cargo run`, th
 - [ ] The contact answers `{"contact":"PASTE_CONTACT","from":"server"}`: `curl http://localhost:8080/api/v1/metadata/contact -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] One set in the app wins — the curl above then answers `{"contact":"app@example.org","from":"app"}`: `curl -X PUT http://localhost:8080/api/v1/metadata/contact -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"contact":"app@example.org"}' -w '%{http_code}\n'`
 - [ ] Removing it brings the start-up one back — the curl above answers `"from":"server"` again: `curl -X DELETE http://localhost:8080/api/v1/metadata/contact -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '%{http_code}\n'`
+
+## Your contact in the app
+
+Start the server with plain [`run`](run-deploy/local.md#commands) again, and the app
+(`flutter run -d macos` in the app's folder), signed in as an admin; when macOS asks for the
+keychain, enter your Mac password and click Always Allow.
+
+- [ ] Manage → Online sources shows "Your contact" first, above the sources, with "None yet: lookups at Open Library and Wikimedia go slower"
+- [ ] Tapping it opens its screen: Save stays greyed out until something is typed, what you type stays readable, and there is no "Remove contact"
+- [ ] A contact with an "ö" is refused with "This doesn't look like an email address or website…", and the screen stays
+- [ ] Saving your contact closes the screen, and the row shows it with "Set in the app"; opening it again shows it in the field, with "Remove contact"
+- [ ] "Remove contact" asks first; Remove brings back "None yet…"
+- [ ] Started with `METADATA_CONTACT=PASTE_CONTACT cargo run`, the row shows that contact with "Set when the server was started"; its screen shows it above an empty field, says one saved here takes its place, and offers no "Remove contact"
+- [ ] Settings → Language → Deutsch: Online-Quellen → "Dein Kontakt", "Beim Start des Servers eingetragen"
