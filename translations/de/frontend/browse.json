@@ -8,6 +8,7 @@
   "books_none_match": "Kein Buch passt zu diesen Filtern.",
   "chapter": "Kapitel {number}",
   "clear_filters": "Filter zurücksetzen",
+  "details_from": "Details von {provider}",
   "filters_not_loaded": "Die Tags und Autoren konnten nicht geladen werden.",
   "finished": "Gelesen",
   "jump_to_letter": "Serien, die mit {letter} beginnen",
@@ -16,7 +17,15 @@
   "mark_not_saved": "Das Buch konnte nicht markiert werden.",
   "mark_read": "Als gelesen markieren",
   "mark_unread": "Als ungelesen markieren",
+  "metron_licence": "Daten von Metron, unter CC BY-SA 4.0",
   "more": "Mehr",
+  "provider_anilist": "AniList",
+  "provider_comicvine": "Comic Vine",
+  "provider_mangadex": "MangaDex",
+  "provider_mangaupdates": "MangaUpdates",
+  "provider_metron": "Metron",
+  "provider_openlibrary": "Open Library",
+  "provider_wikidata": "Wikidata",
   "reload": "Neu laden",
   "score": "Wertung {score}/100",
   "series_count": {
@@ -38,6 +47,7 @@
   "tag": "Tag",
   "volume": "Band {number}",
   "volume_chapter": "Band {volume}, Kapitel {chapter}",
+  "wikipedia_licence": "Beschreibung aus der Wikipedia, unter CC BY-SA 4.0",
   "year_from": "Ab {start}",
   "years": "{start}–{end}"
 }

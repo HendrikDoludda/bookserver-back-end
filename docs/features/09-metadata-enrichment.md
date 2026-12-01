@@ -1,6 +1,6 @@
 # Metadata enrichment
 
-State: in progress
+State: completed
 
 Fill in what filenames can't tell — descriptions, covers, tags, release years, authors — from
 online databases. Each library type has providers to choose from — per library, and per lookup —
@@ -50,7 +50,7 @@ overrides that: its metadata is entered by hand ([66](66-manual-metadata-editing
 - [x] 0.5 h · `GET /metadata/providers`, admin only: each provider's name and the library types it describes, most specialised first [BE]
 - [x] 1.5 h · A lookup may name its provider — `GET /series/{id}/metadata/candidates?provider=` and `PUT /series/{id}/metadata_source` `{"provider"}`, left out the series' own; one no library of the series has → 400 `invalid_metadata_provider`, after the sensitive check; the candidates answer lists `providers`, every one the series may use, its own first [BE]
 - [x] 0.5 h · `GET /series/{id}` sends `metadata_provider`: its match's provider, or null [BE]
-- [ ] 0.5 h · Texts for the provider pickers, the provider names and the credit line, English and German [BE]
-- [ ] 1.5 h · Provider picker on the admin's library form: the chosen type's providers from `GET /metadata/providers`, saved with the form; a type change resets it [FE]
-- [ ] 1.5 h · Provider picker on the candidates screen, from the answer's `providers`: a change searches again, and the confirm names it [FE]
-- [ ] 1 h · The series screen credits its match's provider — "Details from {provider}", linking to the provider's site; Wikidata's adds Wikipedia's CC BY-SA 4.0, Metron's its CC BY-SA 4.0 [FE]
+- [x] 0.5 h · Texts for the provider pickers, the provider names and the credit line, English and German [BE]
+- [x] 1.5 h · Provider picker on the admin's library form, for a saved library of a type a provider covers: the chosen type's providers from `GET /metadata/providers`, a keyed one without its key marked, saved with the form only when picked; a type change shows the new type's default and sends none; an older server's 404 shows no picker [FE]
+- [x] 1.5 h · Provider picker on the candidates screen, from the answer's `providers`: a change searches again, and the confirm names it [FE]
+- [x] 1 h · The series screen credits its match's provider — "Details from {provider}", linking to the provider's site; Wikidata's adds Wikipedia's CC BY-SA 4.0, Metron's its CC BY-SA 4.0 [FE]

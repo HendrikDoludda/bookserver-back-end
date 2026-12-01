@@ -1,6 +1,6 @@
 # Manga metadata
 
-State: in progress
+State: completed
 
 Manga libraries get their metadata from AniList, MangaDex, MangaUpdates or Wikidata
 ([63](63-book-metadata.md)), through the [metadata enrichment](09-metadata-enrichment.md) flow.
