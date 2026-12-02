@@ -2,10 +2,19 @@
 
 | Feature | Tier | State | Doc |
 |---|---|---|---|
+| Book chapters | F1 | not started | [15-book-chapters](features/15-book-chapters.md) |
+| EPUB reading improvements | F1 | blocked | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
+| Sidebar and home shortcuts | F1 | not started | [19-sidebar-and-home-shortcuts](features/19-sidebar-and-home-shortcuts.md) |
+| Series page layout | F1 | not started | [44-series-page-layout](features/44-series-page-layout.md) |
+| Series search in the library form | F1 | not started | [45-series-search](features/45-series-search.md) |
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
+| Two-page spreads | F1 | not started | [88-two-page-spreads](features/88-two-page-spreads.md) |
+| Reading mode per library | F1 | not started | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | not started | [11-search](features/11-search.md) |
+| Display titles | 3 | not started | [17-display-titles](features/17-display-titles.md) |
+| Book file info | 3 | not started | [18-book-file-info](features/18-book-file-info.md) |
 | Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
 | Sorting, filtering, paging & A–Z bar | 3 | completed | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
 | Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |
@@ -56,4 +65,5 @@
 | Per-library permissions | optional | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Offline download | — | not started | [39-offline-download](features/39-offline-download.md) |
+| Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
 | Bugfixes | ongoing | not started | [99-bugfixes](features/99-bugfixes.md) |
