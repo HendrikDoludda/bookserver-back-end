@@ -33,3 +33,17 @@ Stop and restart the server first if it still runs an older build — `cargo run
 - [ ] Confirming Wikidata's entry — the match that replaces the most — keeps both. It answers `204`: `curl -X PUT http://localhost:8080/api/v1/series/PASTE_HP_SERIES_ID/metadata_source -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"external_id":"Q8337","provider":"wikidata"}' -w ' %{http_code}\n'`; the book's answer above still shows `"author":"Robert Galbraith"`, the other volumes in the books list above show `"author":"J. K. Rowling"`, and the series' answer shows `"description":"Seven years at Hogwarts."` with `"metadata_provider":"wikidata"`: `curl http://localhost:8080/api/v1/series/PASTE_HP_SERIES_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] Emptied, the next match fills them. Empty both — `curl -X PATCH http://localhost:8080/api/v1/books/PASTE_HP_BOOK_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"authors":null}' -w '\n'` and `curl -X PATCH http://localhost:8080/api/v1/series/PASTE_HP_SERIES_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"description":null}' -w '\n'` — then confirm again with the command above: the book's answer shows `"author":"J. K. Rowling"`, the series' a description from Wikipedia ("Harry Potter is a series of seven children's fantasy novels…"), both with `"hand_edited":[]`
 - [ ] A description past 10 000 characters answers `{"error":"invalid_description"}`: `curl -X PATCH http://localhost:8080/api/v1/series/PASTE_HP_SERIES_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d "{\"description\":\"$(printf 'x%.0s' $(seq 10001))\"}" -w '\n'`
+
+## In the app
+
+Run the app on this Mac — [`run-macos`](../../bookserver-front-end/docs/run-deploy/local.md#commands)
+in the app's folder — signed in to this server as an admin; a new build asks for the keychain:
+enter your Mac password and click Always Allow. Edit is in a book card's long-press or right-click
+menu, inside a series and in Continue reading.
+
+- [ ] In Harry Potter, Edit on volume 1 — the card with "Harry Potter 01 (test file)" under it — opens its form with that title, its authors separated by commas, its tags and volume 1, as the server holds them
+- [ ] A title typed there — `The Boy Who Lived` — and saved shows under that card's volume once the form closes; Edit again shows "Set by hand: scans and online sources leave it as it is. Empty it to let them fill it." (German: "Von Hand gesetzt: …") under Title, and under no other field
+- [ ] Emptying the title and saving, then a [`scan`](run-deploy/local.md#commands), gives the card "Harry Potter 01 (test file)" back from the file, and Edit shows no note under Title any more
+- [ ] A chapter typed as `12,5` and saved names the card's chapter 12.5 (12,5 in German); emptying the chapter and saving takes it off again
+- [ ] The Harry Potter series' form — Edit in its card's menu — shows the note under a description typed and saved there, and once a book's cover is chosen there and saved, "Chosen by hand: online sources leave it as it is. Choose Automatic to let them change it." (German: "Von Hand gewählt: …") under Cover
+- [ ] A member's long press on a book offers Info and the read mark, but no Edit — sign in as a member to check
