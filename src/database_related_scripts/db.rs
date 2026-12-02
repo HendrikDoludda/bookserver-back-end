@@ -41,9 +41,12 @@ const BOOK_READING_ORDER: &str = "volume_number IS NULL, volume_number, \
 /// Settings every connection needs. SQLite applies them per connection, not per file,
 /// so a connection that skips this runs without foreign keys.
 pub fn configure(conn: &Connection) -> Result<()> {
+    // `recursive_triggers`: a REPLACE fires the delete triggers of the row it replaces only while
+    // it is on; off, the search index would keep the words of a book or series that is gone.
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;
+        PRAGMA recursive_triggers = ON;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA busy_timeout = 5000;
@@ -1091,6 +1094,18 @@ mod tests {
         let temp = TempDatabase::open();
         let conn = temp.db.pool.get().unwrap();
         assert_eq!(foreign_keys_setting(&conn), 1);
+    }
+
+    #[test]
+    fn every_connection_fires_the_triggers_of_a_rows_replace() {
+        let recursive = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA recursive_triggers", [], |row| row.get(0))
+                .unwrap()
+        };
+        let temp = TempDatabase::open();
+
+        assert_eq!(recursive(&memory_connection()), 1);
+        assert_eq!(recursive(&temp.db.pool.get().unwrap()), 1);
     }
 
     #[test]

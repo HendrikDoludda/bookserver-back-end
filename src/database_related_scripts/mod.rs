@@ -8,6 +8,7 @@ pub mod db_metadata;
 pub mod db_reading_modes;
 pub mod db_reading_progress;
 pub mod db_search;
+pub mod db_search_index;
 pub mod db_translations;
 pub mod db_update;
 pub mod db_users;

@@ -141,6 +141,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0020_hand_edited.sql"),
         step: None,
     },
+    Migration {
+        version: 21,
+        name: "search_index",
+        sql: include_str!("../../migrations/0021_search_index.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -1868,6 +1874,57 @@ mod tests {
                 ("described epub".to_string(), kept.clone()),
                 ("described cbz".to_string(), kept),
             ]
+        );
+    }
+
+    #[test]
+    fn a_database_of_the_twentieth_schema_gets_a_search_index_of_its_books_and_series() {
+        use crate::database_related_scripts::db_search_index::{matching_books, matching_series};
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the twentieth schema left it.
+        for migration in &MIGRATIONS[..20] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=20 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        let berserk = insert_series(&conn, "berserk");
+        let book = insert_full_book(&conn, "/books/Berserk v01.cbz", Some(berserk)).unwrap();
+        conn.execute(
+            "INSERT INTO books (title, author, format, language, tags, file_path) \
+             VALUES ('Untitled', 'Unknown Author', 'pdf', 'en', '', '/books/Untitled.pdf')",
+            [],
+        )
+        .unwrap();
+        let before = book_rows(&conn);
+        let found =
+            |conn: &Connection, expression: &str| matching_books(conn, expression, 10).unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 21));
+        assert_eq!(book_rows(&conn), before, "no book changed");
+        assert_eq!(found(&conn, "\"berserk\" \"miura\" \"dark\" \"3\""), [book]);
+        assert!(found(&conn, "\"unknown\"").is_empty());
+        assert_eq!(
+            matching_series(&conn, "\"berserk\"", 10).unwrap(),
+            [berserk]
+        );
+        let added = insert_full_book(&conn, "/books/Berserk v02.cbz", Some(berserk)).unwrap();
+        assert_eq!(
+            found(&conn, "\"berserk\"").len(),
+            2,
+            "its triggers index book {added} too"
         );
     }
 
