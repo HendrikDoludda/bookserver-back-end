@@ -14,6 +14,7 @@ use crate::{
         merge::{merge, MatchedBy, MergeMode},
         volumes, Caller, Kept, MetadataProvider, MetadataProviders, TitleMatch,
     },
+    models::{BookSeriesMetadata, HandField},
     scanner::cover_image_retriever::Covers,
 };
 
@@ -63,9 +64,9 @@ pub async fn candidates(
 }
 
 /// Matches the series to the entry `external_id` of `provider` — by default its own — as an admin
-/// confirms a candidate: every field the entry has replaces the series' and its books', and its
-/// cover, fetched into `covers`, the series' own. A cover that can't be fetched is logged and left
-/// out.
+/// confirms a candidate: every field the entry has replaces the series' and its books' but one set
+/// by hand, and its cover, fetched into `covers`, the series' own — none is fetched for a series
+/// whose cover is set by hand. A cover that can't be fetched is logged and left out.
 pub async fn confirm(
     db: Arc<Database>,
     providers: &MetadataProviders,
@@ -83,7 +84,20 @@ pub async fn confirm(
         .await?;
     let cleared = series.clone();
     let fetched = match &entry.cover_url {
-        Some(cover_url) => providers.fetch_cover(&series, cover_url).await,
+        Some(cover_url) => {
+            let chosen = Arc::clone(&db)
+                .read(move |conn| {
+                    let stored =
+                        Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+                    Ok(stored.hand_edited.contains(HandField::Cover))
+                })
+                .await?;
+            if chosen {
+                None
+            } else {
+                providers.fetch_cover(&series, cover_url).await
+            }
+        }
         None => None,
     };
     let naming = covers.hold_naming().await;

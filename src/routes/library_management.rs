@@ -19,6 +19,7 @@ use crate::{
         SeriesMatchKey, WithId,
     },
     routes::covers,
+    scanner::descriptions::MAX_DESCRIPTION_CHARS,
 };
 
 /// Room for any real title, while a pasted page of text is still refused.
@@ -37,11 +38,22 @@ pub fn checked_name(name: &str) -> Result<String, LibraryError> {
     }
 }
 
+/// Refuses a library's or a series' description past the 10 000 characters a book's may have.
+fn checked_description(description: Option<&str>) -> Result<(), LibraryError> {
+    match description {
+        Some(text) if text.chars().count() > MAX_DESCRIPTION_CHARS => {
+            Err(LibraryError::InvalidDescription)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Creates a library, holding no series yet, and answers it.
 pub async fn create_library(
     db: Arc<Database>,
     new: NewLibrary,
 ) -> Result<WithId<LibrarySummary>, AppErrors> {
+    checked_description(new.description.as_deref())?;
     let library = LibraryMetadata {
         name: checked_name(&new.name)?,
         library_type: new.library_type,
@@ -85,6 +97,7 @@ pub async fn change_library(
         return Err(AppErrors::InvalidRequest);
     }
     let name = name.as_deref().map(checked_name).transpose()?;
+    checked_description(description.as_ref().and_then(|text| text.as_deref()))?;
 
     db.transact(move |conn| {
         // Read first: an unknown id answers 404 instead of quietly changing nothing.
@@ -220,6 +233,7 @@ pub async fn change_series(
     let name = name.as_deref().map(checked_name).transpose()?;
     // A hand-set field always holds a value, so a fill can never write one: blank counts as `null`.
     let description = description.map(|text| text.filter(|text| !text.trim().is_empty()));
+    checked_description(description.as_ref().and_then(|text| text.as_deref()))?;
     let mut years_sent = [start_release_year, end_release_year]
         .into_iter()
         .flatten()
@@ -331,22 +345,31 @@ pub async fn merge_series(
     .await
 }
 
-/// Gives the kept series the merged one's description, cover and release years where it has none.
+/// Gives the kept series the merged one's description, cover and release years where it has none,
+/// each still set by hand if it was.
 fn fill_empty_fields(
     conn: &Connection,
     into_id: i64,
     kept: &BookSeriesMetadata,
     merged: &BookSeriesMetadata,
 ) -> Result<(), AppErrors> {
+    let mut marks = kept.hand_edited.clone();
+    let mut take_marks = |fields: &[HandField]| {
+        for field in fields {
+            marks.set(*field, merged.hand_edited.contains(*field));
+        }
+    };
     let mut columns = Vec::new();
     let mut values: Vec<&dyn ToSql> = Vec::new();
     if kept.description.is_none() && merged.description.is_some() {
         columns.push(SeriesDatabaseColumns::Description);
         values.push(&merged.description);
+        take_marks(&[HandField::Description]);
     }
     if kept.cover_image.is_none() && merged.cover_image.is_some() {
         columns.push(SeriesDatabaseColumns::CoverImage);
         values.push(&merged.cover_image);
+        take_marks(&[HandField::Cover]);
     }
     // As a pair: the kept series' first year with the merged one's last could be out of order.
     let kept_has_years = kept.start_release_year.is_some() || kept.end_release_year.is_some();
@@ -356,8 +379,12 @@ fn fill_empty_fields(
         values.push(&merged.start_release_year);
         columns.push(SeriesDatabaseColumns::EndReleaseYear);
         values.push(&merged.end_release_year);
+        take_marks(&[HandField::StartReleaseYear, HandField::EndReleaseYear]);
     }
+    let marks = marks.stored();
     if !columns.is_empty() {
+        columns.push(SeriesDatabaseColumns::HandEdited);
+        values.push(&marks);
         Database::update_multiple_values_with_connection::<BookSeriesMetadata>(
             conn, &columns, &values, into_id,
         )?;
@@ -1371,6 +1398,131 @@ mod tests {
                 None
             ),
             "years move only as a pair"
+        );
+    }
+
+    fn mark(temp: &TempDatabase, series_id: i64, fields: &str) {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "UPDATE series SET hand_edited = ?1 WHERE id = ?2",
+                    rusqlite::params![fields, series_id],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_merge_carries_the_marks_of_what_it_fills_and_the_kept_series_keeps_its_own() {
+        let temp = TempDatabase::open();
+        let empty = add_full_series(&temp, None, None, (None, None));
+        let merged = add_full_series(
+            &temp,
+            Some("Typed by hand"),
+            Some("found.png"),
+            (Some(1989), Some(2021)),
+        );
+        mark(&temp, merged, "description,start_release_year");
+        merge_series(temp.db.clone(), empty, merged).await.unwrap();
+
+        let typed = add_full_series(
+            &temp,
+            Some("Typed for the kept one"),
+            None,
+            (Some(2000), None),
+        );
+        mark(&temp, typed, "description");
+        let merged = add_full_series(
+            &temp,
+            Some("Found online"),
+            Some("chosen.png"),
+            (Some(1989), Some(2021)),
+        );
+        mark(&temp, merged, "cover,start_release_year,end_release_year");
+        merge_series(temp.db.clone(), typed, merged).await.unwrap();
+
+        let stored = |id| {
+            let series = temp.db.get_entry::<BookSeriesMetadata>(id).unwrap();
+            (series.description, series.hand_edited.stored())
+        };
+        assert_eq!(
+            stored(empty),
+            (
+                Some("Typed by hand".to_string()),
+                "description,start_release_year".to_string()
+            ),
+            "the cover and the end year it took were never set by hand"
+        );
+        assert_eq!(
+            stored(typed),
+            (
+                Some("Typed for the kept one".to_string()),
+                "description,cover".to_string()
+            ),
+            "the years it didn't take bring no marks"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_library_or_series_description_past_10_000_characters_is_refused() {
+        fn refused<T>(result: Result<T, AppErrors>) -> bool {
+            matches!(
+                result,
+                Err(AppErrors::Library(LibraryError::InvalidDescription))
+            )
+        }
+        let temp = TempDatabase::open();
+        let longest = "é".repeat(MAX_DESCRIPTION_CHARS);
+        let too_long = "x".repeat(MAX_DESCRIPTION_CHARS + 1);
+        let described = |text: &str| NewLibrary {
+            description: Some(text.to_string()),
+            ..new_library("Favourites")
+        };
+
+        assert!(refused(
+            create_library(temp.db.clone(), described(&too_long)).await
+        ));
+        let library = create_library(temp.db.clone(), described(&longest))
+            .await
+            .unwrap()
+            .id;
+        assert!(refused(
+            change_library(
+                temp.db.clone(),
+                library,
+                changes(None, None, Some(Some(&too_long)))
+            )
+            .await
+        ));
+        let berserk = add_series_row(&temp, "berserk");
+        assert!(refused(
+            change_series(
+                temp.db.clone(),
+                berserk,
+                series_changes(None, Some(Some(&too_long)), None, None)
+            )
+            .await
+        ));
+        let series = change_series(
+            temp.db.clone(),
+            berserk,
+            series_changes(None, Some(Some(&longest)), None, None),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            series.data.description.as_deref(),
+            Some(longest.as_str()),
+            "characters are counted, not bytes"
+        );
+        let library = temp.db.get_entry::<LibraryMetadata>(library).unwrap();
+        assert_eq!(
+            library.description.as_deref(),
+            Some(longest.as_str()),
+            "a refused change stores nothing"
         );
     }
 

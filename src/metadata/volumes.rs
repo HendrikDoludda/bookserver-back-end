@@ -452,6 +452,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fields_set_by_hand_stay_and_a_volume_set_by_hand_takes_that_volumes_details() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_with(
+            &temp,
+            &[
+                (Some(1), Some("Typed by hand"), Some("Typed by hand")),
+                (None, None, None),
+            ],
+        );
+        // As `PATCH /books/{id}` sets them: the first book's name and description, the second's
+        // volume.
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "UPDATE books SET hand_edited = 'display_title,description' \
+                     WHERE volume_number = 1",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE books SET volume_number = 3, hand_edited = 'volume_number' \
+                     WHERE volume_number IS NULL",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+
+        describe_through(&temp, &stub, &series).await;
+
+        assert_eq!(
+            books(&temp),
+            [
+                (Some(1), some("Typed by hand"), some("Typed by hand")),
+                (
+                    Some(3),
+                    some("The lead of Prisoner of Azkaban."),
+                    some("Harry Potter and the Prisoner of Azkaban")
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_series_whose_books_are_all_described_asks_for_parts_to_name_them_but_no_leads() {
         let temp = TempDatabase::open();
         let stub = harry_potter().await;

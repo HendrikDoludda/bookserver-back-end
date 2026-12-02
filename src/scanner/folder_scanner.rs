@@ -23,7 +23,7 @@ use walkdir::WalkDir;
 use crate::book_pages;
 use crate::data_models::models::{
     BookDatabaseColumns, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, DatabaseTypes,
-    Directory, HandEdited, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId,
+    Directory, HandEdited, HandField, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId,
     UNKNOWN_AUTHOR,
 };
 use crate::data_models::scan_model::{
@@ -699,8 +699,8 @@ struct Place<'a> {
 }
 
 /// Moves the row `id`, stored at `old_path`, to `place`: the same id — so the same reading state —
-/// with the new path, directory, name and numbers, in the series its name finds in that directory.
-/// `None` when the row changed since it was picked.
+/// with the new path, directory, name and numbers but those set by hand, in the series its name
+/// finds in that directory. `None` when the row changed since it was picked.
 fn take_over(
     db: &Database,
     heartbeat: &Heartbeat,
@@ -727,10 +727,7 @@ fn take_over(
             BookDatabaseColumns::Format,
             place.found.format.as_str().to_string(),
         );
-        changes.set(BookDatabaseColumns::Title, parsed.title.clone());
-        changes.set(BookDatabaseColumns::VolumeNumber, parsed.volume_number);
-        changes.set(BookDatabaseColumns::ChapterNumber, parsed.chapter_number);
-        changes.set(BookDatabaseColumns::PageNumber, parsed.page_number);
+        set_parsed(&mut changes, parsed, &row.hand_edited);
         changes.set(BookDatabaseColumns::Series, series);
         changes.set(BookDatabaseColumns::Fingerprint, place.fingerprint.clone());
         changes.set(
@@ -751,8 +748,9 @@ fn take_over(
 /// A book whose `details_version` is below `DETAILS_VERSION` has all of them read once more,
 /// without hashing its file. A name that parses differently than when it was stored — the rules
 /// changed since — gives the book its new title and numbers, in the series of `directory_id` that
-/// title finds. A change the row no longer allows when it is written — a field filled meanwhile — is
-/// left out.
+/// title finds; a number set by hand neither counts as parsing differently nor changes. A change
+/// the row no longer allows when it is written — a field filled or set by hand meanwhile — is left
+/// out.
 fn refresh(
     db: &Database,
     covers: &Covers,
@@ -832,15 +830,9 @@ fn refresh(
         }
     }
     let parsed = found.parsed_name();
-    let reparsed = parsed.title != book.title
-        || parsed.volume_number != book.volume_number
-        || parsed.chapter_number != book.chapter_number
-        || parsed.page_number != book.page_number;
+    let reparsed = parses_differently(&parsed, book);
     if reparsed {
-        changes.set(BookDatabaseColumns::Title, parsed.title.clone());
-        changes.set(BookDatabaseColumns::VolumeNumber, parsed.volume_number);
-        changes.set(BookDatabaseColumns::ChapterNumber, parsed.chapter_number);
-        changes.set(BookDatabaseColumns::PageNumber, parsed.page_number);
+        set_parsed(&mut changes, &parsed, &book.hand_edited);
     }
     if changes.is_empty() {
         return Ok(Stored::Unchanged);
@@ -906,14 +898,38 @@ fn fill(changes: &mut Changes, book: &BookMetadata, details: &FileDetails) {
     }
 }
 
+/// Whether `parsed`, the book's file name read now, gives it another title or number than `book`
+/// holds — a number set by hand left aside.
+fn parses_differently(parsed: &ParsedName, book: &BookMetadata) -> bool {
+    let by_hand = |field| book.hand_edited.contains(field);
+    parsed.title != book.title
+        || (!by_hand(HandField::VolumeNumber) && parsed.volume_number != book.volume_number)
+        || (!by_hand(HandField::ChapterNumber) && parsed.chapter_number != book.chapter_number)
+        || parsed.page_number != book.page_number
+}
+
+/// Sets in `changes` the title and numbers `parsed` gives a book, but a number `by_hand` holds.
+fn set_parsed(changes: &mut Changes, parsed: &ParsedName, by_hand: &HandEdited) {
+    changes.set(BookDatabaseColumns::Title, parsed.title.clone());
+    if !by_hand.contains(HandField::VolumeNumber) {
+        changes.set(BookDatabaseColumns::VolumeNumber, parsed.volume_number);
+    }
+    if !by_hand.contains(HandField::ChapterNumber) {
+        changes.set(BookDatabaseColumns::ChapterNumber, parsed.chapter_number);
+    }
+    changes.set(BookDatabaseColumns::PageNumber, parsed.page_number);
+}
+
 /// Whether the change of `column` that the scan made of `read`, the book's row as it was read,
-/// still holds for `row`, the row now: a field filled meanwhile keeps its value, and the details
-/// count as read only while they are as they were read.
+/// still holds for `row`, the row now: a field filled or set by hand meanwhile keeps its value,
+/// and the details count as read only while they are as they were read.
 fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMetadata) -> bool {
     match column {
         BookDatabaseColumns::DisplayTitle => row.display_title.is_none(),
         BookDatabaseColumns::Author => row.author == UNKNOWN_AUTHOR,
         BookDatabaseColumns::Description => row.description.is_none(),
+        BookDatabaseColumns::VolumeNumber => !row.hand_edited.contains(HandField::VolumeNumber),
+        BookDatabaseColumns::ChapterNumber => !row.hand_edited.contains(HandField::ChapterNumber),
         BookDatabaseColumns::DetailsVersion => {
             row.details_version == read.details_version
                 && row.display_title == read.display_title
@@ -4016,6 +4032,163 @@ mod tests {
         assert_eq!(next, Ok(Stored::Updated(None)));
         assert_eq!(stored_author(&temp.db, &epub), "Frank Herbert");
         assert_eq!(stored_details(&temp.db, &epub), titled("Dune"));
+    }
+
+    /// The volume, chapter and page stored for the book at `file_path`.
+    fn numbers(db: &Database, file_path: &Path) -> (Option<i64>, Option<f64>, Option<i64>) {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT volume_number, chapter_number, page_number FROM books \
+                     WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn numbers_set_by_hand_stay_and_count_as_no_new_parse_while_the_title_still_parses() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let book = own_cbz(&dir, "Berserk_v01_c003.cbz");
+        store(&temp.db, &covers, directory, &found(&book)).unwrap();
+        let series = series_of(&temp.db, &book);
+        // As `PATCH /books/{id}` sets them.
+        sql(
+            &temp.db,
+            "UPDATE books SET volume_number = 41, chapter_number = 351.5, \
+             hand_edited = 'volume_number,chapter_number'",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&book));
+
+        assert_eq!(again, Ok(Stored::Unchanged), "no new parse");
+        assert_eq!(numbers(&temp.db, &book), (Some(41), Some(351.5), None));
+
+        // As older name rules stored the title and a page: both parse again.
+        sql(
+            &temp.db,
+            "UPDATE books SET title = 'Berserk Old Rules', page_number = 9",
+        );
+        let reparsed = store(&temp.db, &covers, directory, &found(&book));
+
+        assert_eq!(reparsed, Ok(Stored::Updated(None)));
+        assert_eq!(
+            title_and_volume(&temp.db, &book),
+            ("Berserk".to_string(), Some(41))
+        );
+        assert_eq!(numbers(&temp.db, &book), (Some(41), Some(351.5), None));
+        assert_eq!(
+            series_of(&temp.db, &book),
+            series,
+            "its name still places it"
+        );
+    }
+
+    #[test]
+    fn only_the_number_set_by_hand_stays_the_other_parses_again() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let book = own_cbz(&dir, "Berserk_v01_c003.cbz");
+        store(&temp.db, &covers, directory, &found(&book)).unwrap();
+        sql(
+            &temp.db,
+            "UPDATE books SET volume_number = 41, chapter_number = 7, \
+             hand_edited = 'volume_number'",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&book));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        assert_eq!(numbers(&temp.db, &book), (Some(41), Some(3.0), None));
+    }
+
+    #[test]
+    fn a_moved_book_keeps_its_numbers_set_by_hand() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        let berserk = own_cbz(&dir, "Berserk_v01_c003.cbz");
+        let monster = own_cbz(&dir, "Monster_v01_c005.cbz");
+        scan_all(&temp.db, &covers);
+        let ids = [&berserk, &monster].map(|book| row_id(&temp.db, book));
+        sql(
+            &temp.db,
+            "UPDATE books SET volume_number = 41, hand_edited = 'volume_number' \
+             WHERE title = 'Berserk'",
+        );
+        sql(
+            &temp.db,
+            "UPDATE books SET chapter_number = 99.5, hand_edited = 'chapter_number' \
+             WHERE title = 'Monster'",
+        );
+
+        let moves = [
+            (
+                &berserk,
+                dir.path().join("Berserk").join("Berserk_v02_c004.cbz"),
+            ),
+            (
+                &monster,
+                dir.path().join("Monster").join("Monster_v03_c006.cbz"),
+            ),
+        ];
+        for (from, to) in &moves {
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::rename(from, to).unwrap();
+        }
+        let report = scan_all(&temp.db, &covers);
+
+        assert_eq!(changes_of(&report), (0, 2, 0));
+        assert_eq!(
+            moves.each_ref().map(|(_, to)| row_id(&temp.db, to)),
+            ids,
+            "the same rows"
+        );
+        assert_eq!(
+            numbers(&temp.db, &moves[0].1),
+            (Some(41), Some(4.0), None),
+            "the chapter, not set by hand, takes the new name's"
+        );
+        assert_eq!(numbers(&temp.db, &moves[1].1), (Some(3), Some(99.5), None));
+    }
+
+    #[test]
+    fn a_number_set_by_hand_while_the_file_was_read_keeps_its_value() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let book = own_cbz(&dir, "Berserk_v01_c003.cbz");
+        store(&temp.db, &covers, directory, &found(&book)).unwrap();
+        // As older name rules stored them: the scan parses both again.
+        sql(
+            &temp.db,
+            "UPDATE books SET volume_number = 7, chapter_number = 8",
+        );
+        let read = row_as_read(&temp.db, &book);
+        // Set by hand while the scan reads the file.
+        sql(
+            &temp.db,
+            "UPDATE books SET volume_number = 41, hand_edited = 'volume_number'",
+        );
+
+        refresh_from(&temp.db, &covers, directory, &book, read).unwrap();
+
+        assert_eq!(
+            numbers(&temp.db, &book),
+            (Some(41), Some(3.0), None),
+            "the chapter still parses again"
+        );
     }
 
     #[test]

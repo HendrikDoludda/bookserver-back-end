@@ -607,6 +607,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_scan_keeps_what_was_set_by_hand_and_reads_an_emptied_field_back_from_the_file() {
+        use crate::{
+            data_models::scan_model::ScanScope,
+            models::Directory,
+            scanner::{cover_image_retriever::Covers, folder_scanner, heartbeat::Heartbeat},
+            test_support::{package_document, TempDir},
+        };
+        let temp = TempDatabase::open();
+        let folder = TempDir::new();
+        folder.write_epub(
+            "Dune.epub",
+            "content.opf",
+            &package_document(
+                "<dc:title>Dune</dc:title><dc:creator>Frank Herbert</dc:creator>\
+                 <dc:description>Spice.</dc:description>",
+                "",
+            ),
+            &[],
+        );
+        temp.db
+            .insert(&Directory {
+                path: folder.path().to_string_lossy().into_owned(),
+                library_id: None,
+                created_at: std::time::SystemTime::now(),
+            })
+            .unwrap();
+        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        // The scan blocks on the cover folder's naming, which only a blocking thread may.
+        let scan = || {
+            let (db, covers) = (Arc::clone(&temp.db), covers.clone());
+            tokio::task::spawn_blocking(move || {
+                folder_scanner::scan(
+                    &db,
+                    &covers,
+                    &ScanScope::All,
+                    &Heartbeat::default(),
+                    &mut |_| {},
+                )
+                .unwrap()
+            })
+        };
+        scan().await.unwrap();
+        let book: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row("SELECT id FROM books", [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap();
+
+        let typed = BookChanges {
+            display_title: Some(Some("Dune, Typed".to_string())),
+            description: Some(Some("Typed by hand.".to_string())),
+            authors: Some(None),
+            ..BookChanges::default()
+        };
+        change_book(temp.db.clone(), 1, book, typed).await.unwrap();
+        let report = scan().await.unwrap();
+
+        assert_eq!(report.updated, 1, "the emptied authors were read again");
+        let book = stored(&temp, book);
+        assert_eq!(book.author, "Frank Herbert");
+        assert_eq!(book.display_title.as_deref(), Some("Dune, Typed"));
+        assert_eq!(book.description.as_deref(), Some("Typed by hand."));
+        assert_eq!(
+            book.hand_edited,
+            marked(&[HandField::DisplayTitle, HandField::Description])
+        );
+    }
+
+    #[tokio::test]
     async fn an_unknown_book_or_a_value_past_its_limit_changes_nothing() {
         let temp = TempDatabase::open();
         let book = add_book(&temp, "cbz", "/books/Berserk v01.cbz");

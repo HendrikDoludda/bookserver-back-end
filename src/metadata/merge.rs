@@ -8,7 +8,7 @@ use crate::{
     db::Database,
     error_types::AppErrors,
     models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, SeriesDatabaseColumns,
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, SeriesDatabaseColumns,
         UNKNOWN_AUTHOR,
     },
     routes::{covers::series_cover, library_management::RELEASE_YEARS},
@@ -23,7 +23,8 @@ pub enum MatchedBy {
     Auto,
 }
 
-/// Which of the series' and its books' fields a merged entry writes.
+/// Which of the series' and its books' fields a merged entry writes — in every mode, never one set
+/// by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeMode {
     /// Only the empty ones; the cover only for a series that shows none.
@@ -46,9 +47,9 @@ impl MatchedBy {
 
 /// Merges `candidate`, an entry of the series' provider, into the series — description, release
 /// years and `cover`, the file name of the entry's cover fetched into the cover folder — and its
-/// books — author and tags — writing the fields `mode` names, and records the match as made by
-/// `matched_by`. A series "shows no cover" when it has neither its own nor a book's. Meant for one
-/// transaction; a series' name and its books' languages never change.
+/// books — author and tags — writing the fields `mode` names but those set by hand, and records the
+/// match as made by `matched_by`. A series "shows no cover" when it has neither its own nor a
+/// book's. Meant for one transaction; a series' name and its books' languages never change.
 pub fn merge(
     conn: &Connection,
     cleared: &ClearedSeries,
@@ -65,14 +66,17 @@ pub fn merge(
     let replace = mode != MergeMode::FillGaps;
 
     let stored = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+    let by_hand = &stored.hand_edited;
     let description = candidate
         .description
         .as_ref()
+        .filter(|_| !by_hand.contains(HandField::Description))
         .filter(|_| replace || is_blank(stored.description.as_deref()));
     let (start, end) = release_years(&stored, candidate, replace);
     let cover = match cover {
         Some(cover)
-            if mode == MergeMode::ReplaceAll || series_cover(conn, series_id)?.is_none() =>
+            if !by_hand.contains(HandField::Cover)
+                && (mode == MergeMode::ReplaceAll || series_cover(conn, series_id)?.is_none()) =>
         {
             Some(cover)
         }
@@ -108,13 +112,19 @@ pub fn merge(
     for book in Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)? {
         let mut columns = Vec::new();
         let mut values: Vec<&dyn ToSql> = Vec::new();
+        let by_hand = &book.data.hand_edited;
         let unnamed = is_blank(Some(&book.data.author)) || book.data.author == UNKNOWN_AUTHOR;
-        if let Some(author) = author.as_ref().filter(|_| replace || unnamed) {
+        if let Some(author) = author
+            .as_ref()
+            .filter(|_| !by_hand.contains(HandField::Authors))
+            .filter(|_| replace || unnamed)
+        {
             columns.push(BookDatabaseColumns::Author);
             values.push(author);
         }
         if let Some(tags) = tags
             .as_ref()
+            .filter(|_| !by_hand.contains(HandField::Tags))
             .filter(|_| replace || book.data.tags.is_empty())
         {
             columns.push(BookDatabaseColumns::Tags);
@@ -139,20 +149,30 @@ pub fn merge(
     Ok(())
 }
 
-/// The release years to write, `None` for the stored one to stay. A year outside 1–9999 is left
-/// out, and both are when the series would end before it starts.
+/// The release years to write, `None` for the stored one to stay. A year outside 1–9999 or set by
+/// hand is left out, and both are when the series would end before it starts — a year set by hand
+/// counted as it is stored.
 fn release_years(
     stored: &BookSeriesMetadata,
     candidate: &Candidate,
     replace: bool,
 ) -> (Option<i64>, Option<i64>) {
-    let take = |had: Option<i64>, offered: Option<i64>| {
+    let take = |field: HandField, had: Option<i64>, offered: Option<i64>| {
         offered
             .filter(|year| RELEASE_YEARS.contains(year))
+            .filter(|_| !stored.hand_edited.contains(field))
             .filter(|_| replace || had.is_none())
     };
-    let start = take(stored.start_release_year, candidate.start_year);
-    let end = take(stored.end_release_year, candidate.end_year);
+    let start = take(
+        HandField::StartReleaseYear,
+        stored.start_release_year,
+        candidate.start_year,
+    );
+    let end = take(
+        HandField::EndReleaseYear,
+        stored.end_release_year,
+        candidate.end_year,
+    );
     match (
         start.or(stored.start_release_year),
         end.or(stored.end_release_year),
@@ -599,6 +619,94 @@ mod tests {
             Some("His name is Guts."),
             "the other fields are still merged"
         );
+    }
+
+    /// Marks the series' `fields` set by hand, and gives it its own cover.
+    fn set_by_hand(conn: &Connection, series: i64, fields: &str) {
+        conn.execute(
+            "UPDATE series SET hand_edited = ?1, cover_image = 'chosen.png' WHERE id = ?2",
+            params![fields, series],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn no_merge_writes_a_field_set_by_hand_in_any_mode() {
+        for how in [CONFIRM, REMATCH, FILL] {
+            let conn = memory_connection();
+            let series = manga_series(&conn, Some("Typed by hand"), (Some(1990), Some(2021)));
+            set_by_hand(
+                &conn,
+                series,
+                "description,start_release_year,end_release_year,cover",
+            );
+            let typed = book(&conn, series, "Vol 1", "Kentaro Miura", "Seinen");
+            conn.execute(
+                "UPDATE books SET hand_edited = 'authors,tags' WHERE id = ?1",
+                [typed],
+            )
+            .unwrap();
+            let found = book(&conn, series, "Vol 2", "Unknown Author", "");
+
+            merged_with_cover(&conn, series, &berserk(), Some("fetched.jpg"), how);
+
+            let mode = how.1;
+            assert_eq!(
+                series_row(&conn, series),
+                (
+                    "My Berserk".to_string(),
+                    Some("Typed by hand".to_string()),
+                    Some(1990),
+                    Some(2021)
+                ),
+                "{mode:?}"
+            );
+            assert_eq!(
+                covers_of(&conn, series).0.as_deref(),
+                Some("chosen.png"),
+                "{mode:?}"
+            );
+            assert_eq!(
+                book_row(&conn, typed),
+                texts(("Kentaro Miura", "Seinen", "ja")),
+                "{mode:?}"
+            );
+            assert_eq!(
+                book_row(&conn, found),
+                texts(("Kentarou Miura, Studio Gaga", "Action,Dark Fantasy", "ja")),
+                "{mode:?}: what isn't set by hand is merged"
+            );
+            assert_eq!(source(&conn, series).unwrap().1, "30002", "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_year_set_by_hand_stays_and_the_entry_s_other_year_must_fit_it() {
+        let conn = memory_connection();
+        let late_start = manga_series(&conn, None, (Some(2005), None));
+        set_by_hand(&conn, late_start, "start_release_year");
+        let early_start = manga_series(&conn, None, (Some(1985), None));
+        set_by_hand(&conn, early_start, "start_release_year");
+        let ends = Candidate {
+            start_year: Some(1989),
+            end_year: Some(2003),
+            ..berserk()
+        };
+
+        for series in [late_start, early_start] {
+            merged(&conn, series, &ends, REMATCH);
+        }
+
+        let years = |series| {
+            let row = series_row(&conn, series);
+            (row.2, row.3)
+        };
+        assert_eq!(
+            years(late_start),
+            (Some(2005), None),
+            "2003 would end before the start set by hand"
+        );
+        assert_eq!(years(early_start), (Some(1985), Some(2003)));
     }
 
     #[test]

@@ -407,6 +407,8 @@ pub enum LibraryError {
     SeriesNotEmpty,
     #[error("A book's details are past their limits, or a number is below 0")]
     InvalidBookDetails,
+    #[error("A library's or a series' description is longer than 10 000 characters")]
+    InvalidDescription,
 }
 
 impl LibraryError {
@@ -416,6 +418,7 @@ impl LibraryError {
             LibraryError::InvalidReleaseYears => (StatusCode::BAD_REQUEST, "invalid_release_years"),
             LibraryError::SeriesNotEmpty => (StatusCode::CONFLICT, "series_not_empty"),
             LibraryError::InvalidBookDetails => (StatusCode::BAD_REQUEST, "invalid_book_details"),
+            LibraryError::InvalidDescription => (StatusCode::BAD_REQUEST, "invalid_description"),
         }
     }
 }
@@ -838,6 +841,11 @@ mod tests {
                 LibraryError::InvalidBookDetails.into(),
                 StatusCode::BAD_REQUEST,
                 "invalid_book_details",
+            ),
+            (
+                LibraryError::InvalidDescription.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_description",
             ),
             (
                 DirectoryError::NotFound.into(),

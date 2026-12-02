@@ -983,6 +983,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_description_past_10_000_characters_answers_400_for_a_library_and_a_series() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = scanned_series(&temp, "berserk");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let body = serde_json::json!({ "name": "Manga", "library_type": "manga" });
+        let (status, _, created) = call(
+            &app,
+            authorized("POST", "/api/v1/libraries", &admin, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let library = json(&created)["id"].as_i64().unwrap();
+        let too_long = "x".repeat(10_001);
+
+        for (method, uri, body) in [
+            (
+                "POST",
+                "/api/v1/libraries".to_string(),
+                serde_json::json!({ "name": "Comics", "library_type": "comics", "description": too_long }),
+            ),
+            (
+                "PATCH",
+                format!("/api/v1/libraries/{library}"),
+                serde_json::json!({ "description": too_long }),
+            ),
+            (
+                "PATCH",
+                format!("/api/v1/series/{berserk}"),
+                serde_json::json!({ "description": too_long }),
+            ),
+        ] {
+            let (status, _, answer) =
+                call(&app, authorized(method, &uri, &admin, Some(body))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "invalid_description" }),
+                "{method} {uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_admin_merges_a_series_into_another_over_http() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
@@ -5525,6 +5569,73 @@ mod tests {
         let (status, _, shown) = call(&app, authorized("GET", &cover, &admin, None)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(shown, png);
+    }
+
+    #[tokio::test]
+    async fn a_confirm_fetches_no_cover_for_a_series_whose_cover_is_set_by_hand() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = series_in_library(&temp, "My Berserk", "manga", false);
+        let volume: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, \
+                     series, cover_image) VALUES ('My Berserk', 'Unknown Author', 'cbz', 'ja', \
+                     '', '/manga/My Berserk v01.cbz', ?1, 'volume.png')",
+                    [berserk],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let png = encoded_image(image::ImageFormat::Png, 2, 3);
+        let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
+        let entry = entry_with_cover(&format!("{}/bx30002.png", images.url));
+        let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
+        let app = set_up_routes().with_state(AppState {
+            metadata: MetadataProviders::at_with_covers(
+                &api.url,
+                &images.url,
+                Duration::from_secs(5),
+            ),
+            ..temp.state(Mailer::Disabled)
+        });
+        let cover = format!("/api/v1/series/{berserk}/cover");
+        let body = serde_json::json!({ "book_id": volume });
+        let (status, _, _) = call(&app, authorized("PUT", &cover, &admin, Some(body))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let body = serde_json::json!({ "external_id": "30002" });
+        let source = format!("/api/v1/series/{berserk}/metadata_source");
+        let (status, _, _) = call(&app, authorized("PUT", &source, &admin, Some(body))).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(images.requests().is_empty(), "no cover was fetched");
+        let (_, _, series) = call(
+            &app,
+            authorized("GET", &format!("/api/v1/series/{berserk}"), &admin, None),
+        )
+        .await;
+        assert_eq!(json(&series)["hand_edited"], serde_json::json!(["cover"]));
+        assert_eq!(
+            json(&series)["description"],
+            "His name is Guts.\n(Source: Dark Horse)",
+            "the rest of the entry is merged"
+        );
+        let stored: Option<String> = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT cover_image FROM series WHERE id = ?1",
+                        [berserk],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("volume.png"));
     }
 
     #[tokio::test]
