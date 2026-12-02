@@ -6,7 +6,108 @@ use rusqlite::{params, Connection};
 
 use crate::{database_related_scripts::db::logged, error_types::DatabaseError};
 
+/// The series in a library that `?1`, an FTS5 expression, finds: those whose name matches, as
+/// `by_name`; then those not among them that one of the `?3` best books matching `?2` belongs to,
+/// as `by_books`, each with its best book's rank — every hit in `hits`.
+const SERIES_HITS: &str = "
+    WITH in_library AS (SELECT series_id FROM library_elements),
+    by_name AS (
+        SELECT rowid AS series_id, rank FROM series_fts
+        WHERE series_fts MATCH ?1 AND rowid IN in_library
+    ),
+    by_books AS (
+        SELECT books.series AS series_id, min(found.rank) AS rank
+        FROM (
+            SELECT rowid AS id, rank FROM books_fts WHERE books_fts MATCH ?2
+            ORDER BY rank LIMIT ?3
+        ) AS found
+        JOIN books ON books.id = found.id
+        WHERE books.series IN in_library
+        GROUP BY books.series
+    ),
+    hits AS (
+        SELECT series_id, 0 AS through_books, rank FROM by_name
+        UNION ALL
+        SELECT series_id, 1, rank FROM by_books
+        WHERE series_id NOT IN (SELECT series_id FROM by_name)
+    )";
+
+/// The ids of at most `limit` series in a library that `expression`, an FTS5 expression, finds,
+/// best first: those whose name matches, then those a book of matches on its title, authors or
+/// tags — of the `books_considered` best such books —, by their best book.
+pub fn series_hits(
+    conn: &Connection,
+    expression: &str,
+    books_considered: usize,
+    limit: usize,
+) -> Result<Vec<i64>, DatabaseError> {
+    ids(
+        conn,
+        &format!(
+            "{SERIES_HITS} SELECT series_id FROM hits \
+             ORDER BY through_books, rank, series_id LIMIT ?4"
+        ),
+        expression,
+        books_considered,
+        limit,
+        "series_fts",
+    )
+}
+
+/// The ids of at most `limit` books whose words match `expression`, an FTS5 expression, best first:
+/// only those of a series in a library, and of none [`series_hits`] finds — all of them, not only
+/// those it sends.
+pub fn book_hits(
+    conn: &Connection,
+    expression: &str,
+    books_considered: usize,
+    limit: usize,
+) -> Result<Vec<i64>, DatabaseError> {
+    ids(
+        conn,
+        &format!(
+            "{SERIES_HITS} SELECT found.id FROM (
+                SELECT rowid AS id, rank FROM books_fts WHERE books_fts MATCH ?1
+            ) AS found
+            JOIN books ON books.id = found.id
+            WHERE books.series IN in_library
+            AND books.series NOT IN (SELECT series_id FROM hits)
+            ORDER BY found.rank, found.id LIMIT ?4"
+        ),
+        expression,
+        books_considered,
+        limit,
+        "books_fts",
+    )
+}
+
+/// The ids a search query answers: its `?1` is `expression`, `?2` the same restricted to a book's
+/// title, authors and tags.
+fn ids(
+    conn: &Connection,
+    sql: &str,
+    expression: &str,
+    books_considered: usize,
+    limit: usize,
+    table: &'static str,
+) -> Result<Vec<i64>, DatabaseError> {
+    let through_books = format!("{{title author tags}} : ({expression})");
+    let books_considered = i64::try_from(books_considered).unwrap_or(i64::MAX);
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    conn.prepare_cached(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(
+                    params![expression, through_books, books_considered, limit],
+                    |row| row.get(0),
+                )?
+                .collect()
+        })
+        .map_err(logged("searching", table, DatabaseError::QueryFailure))
+}
+
 /// The ids of at most `limit` books whose words match `expression`, an FTS5 query, best first.
+#[cfg(test)]
 pub fn matching_books(
     conn: &Connection,
     expression: &str,
@@ -22,6 +123,7 @@ pub fn matching_books(
 }
 
 /// The ids of at most `limit` series whose name matches `expression`, an FTS5 query, best first.
+#[cfg(test)]
 pub fn matching_series(
     conn: &Connection,
     expression: &str,
@@ -36,6 +138,7 @@ pub fn matching_series(
     )
 }
 
+#[cfg(test)]
 fn matching(
     conn: &Connection,
     sql: &str,

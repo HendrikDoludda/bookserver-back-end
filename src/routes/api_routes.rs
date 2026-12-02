@@ -19,15 +19,15 @@ use crate::{
             resend_verification_code, sign_in, sign_up, verify_email,
         },
         directories::{add_directory, list_directories, remove_directory},
-        helpers::{method_not_allowed, not_found, not_implemented, ping_server},
+        helpers::{method_not_allowed, not_found, ping_server},
         library::{
             add_library, add_series_to_library, choose_library_cover, choose_series_cover,
             delete_library, delete_series, get_cover, get_libraries, get_library_authors,
             get_library_tags, get_page, get_pages, get_progress, get_series, get_series_children,
             get_series_in_library, list_series, merge_series, remove_series_from_library,
             request_file, reset_library_cover, reset_series_cover, retrieve_metadata,
-            save_progress, set_reading_mode, started_books, update_book, update_library,
-            update_series,
+            save_progress, search_catalog, set_reading_mode, started_books, update_book,
+            update_library, update_series,
         },
         locales::{get_translations, list_locales},
         metadata::{
@@ -132,7 +132,7 @@ pub fn set_up_routes() -> Router<AppState> {
             "/metadata/providers/{name}/key",
             put(set_provider_key).delete(remove_provider_key),
         )
-        .route("/search", get(not_implemented))
+        .route("/search", get(search_catalog))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
         .route("/auth/verify_email/resend", post(resend_verification_code))
@@ -348,20 +348,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_unbuilt_route_answers_501_json() {
+    async fn a_route_not_built_yet_answers_501_json_to_a_logged_in_caller_only() {
+        use crate::routes::api_caller::helpers::not_implemented;
+        use axum::routing::get;
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = Router::new()
+            .route("/api/v1/unbuilt", get(not_implemented))
+            .with_state(temp.state(Mailer::Disabled));
 
-        for (method, uri) in [("GET", "/api/v1/search")] {
-            let (status, _, body) = call(&app, authorized(method, uri, &member, None)).await;
-            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
-            assert_eq!(
-                json(&body),
-                serde_json::json!({ "error": "not_implemented" }),
-                "{method} {uri}"
-            );
-        }
+        let (status, _, body) =
+            call(&app, authorized("GET", "/api/v1/unbuilt", &member, None)).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "not_implemented" })
+        );
+        let (status, _, _) = call(&app, bare("GET", "/api/v1/unbuilt")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -1024,6 +1028,132 @@ mod tests {
                 "{method} {uri}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_search_answers_the_series_and_the_books_it_found_as_their_lists_send_them() {
+        let temp = TempDatabase::open();
+        let (berserk, goblet) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Shelf', 'books')",
+                    [],
+                )
+                .unwrap();
+                let shelf = conn.last_insert_rowid();
+                let series = |name: &str| {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                        .unwrap();
+                    let id = conn.last_insert_rowid();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [shelf, id],
+                    )
+                    .unwrap();
+                    id
+                };
+                let berserk = series("Berserk");
+                let potter = series("Harry Potter");
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, series, \
+                     volume_number) VALUES ('Berserk', 'Kentaro Miura', 'cbz', 'ja', '', \
+                     '/b1.cbz', ?1, 1)",
+                    [berserk],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO books (title, display_title, author, format, language, tags, \
+                     file_path, series, volume_number) VALUES ('Harry Potter', \
+                     'Harry Potter and the Goblet of Fire', 'J. K. Rowling', 'epub', 'en', '', \
+                     '/hp4.epub', ?1, 4)",
+                    [potter],
+                )
+                .unwrap();
+                Ok((berserk, conn.last_insert_rowid()))
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        let (status, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/search?query=%20miura%20", &member, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({
+                "series": [{
+                    "id": berserk,
+                    "name": "Berserk",
+                    "start_release_year": null,
+                    "end_release_year": null,
+                    "book_count": 1,
+                    "finished_count": 0,
+                    "score": null,
+                    "initial": "B",
+                    "library_ids": [1],
+                }],
+                "books": [],
+            })
+        );
+
+        let (_, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/search?query=goblet", &member, None),
+        )
+        .await;
+        let answer = json(&body);
+        assert_eq!(answer["series"], serde_json::json!([]));
+        assert_eq!(answer["books"][0]["id"], goblet);
+        assert_eq!(answer["books"][0]["series_name"], "Harry Potter");
+        assert_eq!(
+            answer["books"][0]["display_title"],
+            "Harry Potter and the Goblet of Fire"
+        );
+        assert_eq!(
+            answer["books"][0]["progress"],
+            serde_json::json!({ "position": null, "total": null, "finished": false })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_search_without_a_query_or_with_one_of_no_or_too_many_characters_answers_400() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let too_long = format!("/api/v1/search?query={}", "x".repeat(201));
+
+        for uri in [
+            "/api/v1/search",
+            "/api/v1/search?query=",
+            "/api/v1/search?query=%20%20",
+            too_long.as_str(),
+        ] {
+            let (status, _, body) = call(&app, authorized("GET", uri, &member, None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "invalid_request" }),
+                "{uri}"
+            );
+        }
+        let (status, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/search?query=%3F%21", &member, None),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "signs alone are a search that finds nothing"
+        );
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "series": [], "books": [] })
+        );
     }
 
     #[tokio::test]

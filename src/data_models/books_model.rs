@@ -7,7 +7,7 @@ use crate::{
     metadata::{provider_of_library, MetadataProvider},
     models::{
         BookMetadata, BookSeriesMetadata, Directory, HandEdited, LibraryMetadata, LibraryType,
-        ReadingMode, ReadingProgress,
+        ReadingMode, ReadingProgress, WithId,
     },
 };
 
@@ -289,6 +289,29 @@ pub struct LibrarySeries {
     pub score: Option<i64>,
     /// `A` to `Z`, or `#`, as `browse::initial` files its name.
     pub initial: char,
+}
+
+/// `GET /api/v1/search?query=`: the words to look for.
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub query: String,
+}
+
+/// One series as `GET /search` finds it: as a library's series list sends it, with the libraries
+/// it is in.
+#[derive(Debug, Serialize)]
+pub struct FoundSeries {
+    #[serde(flatten)]
+    pub series: LibrarySeries,
+    pub library_ids: Vec<i64>,
+}
+
+/// `GET /search`'s answer: the series and the books a search found, best first.
+#[derive(Debug, Serialize)]
+pub struct SearchResults {
+    pub series: Vec<WithId<FoundSeries>>,
+    /// As `GET /books/started` sends a book: with its series' name and the caller's progress.
+    pub books: Vec<WithId<StartedBook>>,
 }
 
 /// One series as `GET /series/{id}` answers it: its summary, how many of its books the calling user

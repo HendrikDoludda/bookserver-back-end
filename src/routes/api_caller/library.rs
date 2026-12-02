@@ -17,8 +17,9 @@ use crate::{
     data_models::books_model::{
         BookChanges, BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
         LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange,
-        ReadingModeChange, ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice,
-        SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
+        ReadingModeChange, ReadingModeSetting, SearchQuery, SearchResults, SeriesBook,
+        SeriesChanges, SeriesCoverChoice, SeriesDetails, SeriesListQuery, SeriesListing,
+        SeriesMerge, SeriesSummary, StartedBook,
     },
     database_related_scripts::db_reading_progress,
     db::{convert_system_time_to_unix_time, Database},
@@ -28,7 +29,7 @@ use crate::{
     },
     routes::{
         book_management, browse, covers::CoverKind, library_management, reading_modes,
-        reading_progress, served_files,
+        reading_progress, search, served_files,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
@@ -212,6 +213,19 @@ pub async fn update_book(
 ) -> Result<Json<BookDetails>, AppErrors> {
     Ok(Json(
         book_management::change_book(db, admin.0.user_id, id, changes).await?,
+    ))
+}
+
+/// `GET /api/v1/search?query=`: the series and the books the words of `query` find for the calling
+/// user, at most 50 of each, best first. 400 `invalid_request` for a query of no or more than 200
+/// characters once trimmed.
+pub async fn search_catalog(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    QueryParams(query): QueryParams<SearchQuery>,
+) -> Result<Json<SearchResults>, AppErrors> {
+    Ok(Json(
+        search::search(db, session.0.user_id, &query.query).await?,
     ))
 }
 

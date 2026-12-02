@@ -96,15 +96,7 @@ pub async fn series_of_library(
                 .into_iter()
                 .map(|one| WithId {
                     id: one.id,
-                    data: LibrarySeries {
-                        initial: initial(&one.data.name),
-                        name: one.data.name,
-                        start_release_year: one.data.start_release_year,
-                        end_release_year: one.data.end_release_year,
-                        book_count: book_counts.get(&one.id).copied().unwrap_or(0),
-                        finished_count: finished_counts.get(&one.id).copied().unwrap_or(0),
-                        score: scores.get(&one.id).copied(),
-                    },
+                    data: library_series(one.data, one.id, &book_counts, &finished_counts, &scores),
                 })
                 .collect::<Vec<_>>();
             Ok((series, newest_books, books))
@@ -130,6 +122,26 @@ pub async fn series_of_library(
         .collect();
     order_series(&mut series, sort, &newest_books);
     Ok(page.cut(series))
+}
+
+/// The series `series_id` as a library's series list sends it: its number of books, how many of
+/// them the user finished and its score taken from those maps, each by series id.
+pub(crate) fn library_series(
+    series: BookSeriesMetadata,
+    series_id: i64,
+    book_counts: &HashMap<i64, i64>,
+    finished_counts: &HashMap<i64, i64>,
+    scores: &HashMap<i64, i64>,
+) -> LibrarySeries {
+    LibrarySeries {
+        initial: initial(&series.name),
+        name: series.name,
+        start_release_year: series.start_release_year,
+        end_release_year: series.end_release_year,
+        book_count: book_counts.get(&series_id).copied().unwrap_or(0),
+        finished_count: finished_counts.get(&series_id).copied().unwrap_or(0),
+        score: scores.get(&series_id).copied(),
+    }
 }
 
 /// A series' books as `GET /series/{id}/books` lists them — each with the user's progress in it —

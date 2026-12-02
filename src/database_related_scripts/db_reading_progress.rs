@@ -150,6 +150,67 @@ pub fn finished_per_series_in_library(
     )
 }
 
+/// How many books of each series the user finished, by series id; a series they finished none of
+/// is absent.
+pub fn finished_per_series(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<HashMap<i64, i64>, DatabaseError> {
+    counts_by_id(
+        conn,
+        "SELECT books.series, COUNT(*) FROM reading_progress \
+         JOIN books ON books.id = reading_progress.book_id \
+         WHERE reading_progress.user_id = ?1 AND reading_progress.finished = 1 \
+         AND books.series IS NOT NULL \
+         GROUP BY books.series",
+        params![user_id],
+        "reading_progress",
+    )
+}
+
+/// The user's progress in each of `book_ids` that they have any in, by book id.
+pub fn of_books(
+    conn: &Connection,
+    user_id: i64,
+    book_ids: &[i64],
+) -> Result<HashMap<i64, ReadingProgress>, DatabaseError> {
+    if book_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // One placeholder per id after the user's: "?2, ?3, ?4".
+    let placeholders = (2..=book_ids.len() + 1)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT book_id, position, total, finished FROM reading_progress \
+             WHERE user_id = ?1 AND book_id IN ({placeholders})"
+        ))
+        .map_err(logged(
+            "reading",
+            "reading_progress",
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+    let values: Vec<i64> = std::iter::once(user_id)
+        .chain(book_ids.iter().copied())
+        .collect();
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((row.get::<_, i64>("book_id")?, progress_of_row(row)?))
+        })
+        .map_err(logged(
+            "reading",
+            "reading_progress",
+            DatabaseError::QueryFailure,
+        ))?;
+    rows.collect::<Result<HashMap<_, _>, _>>().map_err(logged(
+        "reading",
+        "reading_progress",
+        DatabaseError::NextRowFailure,
+    ))
+}
+
 /// How many books of each library the user finished, by library id — a book whose series is in
 /// two libraries counts in both; a library they finished none of is absent.
 pub fn finished_per_library(

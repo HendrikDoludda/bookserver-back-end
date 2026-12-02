@@ -41,6 +41,11 @@
   "provider_wikidata": "Wikidata",
   "reload": "Neu laden",
   "score": "Wertung {score}/100",
+  "search": "Suchen",
+  "search_books": "Bücher",
+  "search_field": "Serien, Bücher, Autoren oder Tags",
+  "search_none": "Nichts gefunden. Versuche weniger Wörter oder den Anfang eines Worts.",
+  "search_series": "Serien",
   "series_count": {
     "one": "{count} Serie",
     "other": "{count} Serien"

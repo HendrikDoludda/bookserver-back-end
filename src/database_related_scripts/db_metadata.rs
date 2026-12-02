@@ -233,6 +233,24 @@ pub fn matched_with_unfilled_volumes(
         .collect())
 }
 
+/// The score of each series whose match has one, by series id.
+pub fn scores(conn: &Connection) -> Result<HashMap<i64, i64>, DatabaseError> {
+    let failed = || {
+        logged(
+            "reading",
+            "series_metadata_sources",
+            DatabaseError::QueryFailure,
+        )
+    };
+    let mut statement = conn
+        .prepare("SELECT series_id, score FROM series_metadata_sources WHERE score IS NOT NULL")
+        .map_err(failed())?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(failed())?;
+    rows.collect::<Result<_, _>>().map_err(failed())
+}
+
 /// The score of each series of `library_id` whose match has one, by series id.
 pub fn scores_in_library(
     conn: &Connection,
