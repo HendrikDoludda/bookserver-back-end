@@ -127,7 +127,7 @@ impl Extract for BookMetadata {
     const COLUMNS: &'static str = "id, title, author, format, language, cover_image, \
         description, tags, file_path, page_count, volume_number, chapter_number, \
         page_number, file_hash, last_modified, file_size, series, reading_direction, \
-        directory_id, fingerprint, display_title, word_count, details_version";
+        directory_id, fingerprint, display_title, word_count, details_version, hand_edited";
 }
 
 impl Extract for Directory {
@@ -140,7 +140,7 @@ impl Extract for BookSeriesMetadata {
     const TABLE: &'static str = "series";
     const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, name, match_key, description, cover_image, \
-        start_release_year, end_release_year, is_sensitive";
+        start_release_year, end_release_year, is_sensitive, hand_edited";
 }
 
 impl Extract for LibraryMetadata {

@@ -23,7 +23,8 @@ use walkdir::WalkDir;
 use crate::book_pages;
 use crate::data_models::models::{
     BookDatabaseColumns, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, DatabaseTypes,
-    Directory, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId, UNKNOWN_AUTHOR,
+    Directory, HandEdited, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId,
+    UNKNOWN_AUTHOR,
 };
 use crate::data_models::scan_model::{
     ScanFailure, ScanProblem, ScanProgress, ScanReport, ScanScope,
@@ -631,6 +632,7 @@ fn add(
         directory_id: Some(directory_id),
         fingerprint,
         details_version: if details.measured { DETAILS_VERSION } else { 0 },
+        hand_edited: HandEdited::default(),
     };
     transaction(db, heartbeat, move |conn| {
         // Another scan may have stored it since the check above.
@@ -1123,6 +1125,7 @@ fn series_for(conn: &Connection, title: &str, directory_id: i64) -> Result<i64, 
             start_release_year: None,
             end_release_year: None,
             is_sensitive: false,
+            hand_edited: HandEdited::default(),
         },
     )?;
     if let Some(library_id) = directory.library_id {

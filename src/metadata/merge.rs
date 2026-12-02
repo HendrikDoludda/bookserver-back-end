@@ -164,7 +164,7 @@ fn release_years(
 
 /// `tags` as `books.tags` stores them: joined by commas — so a comma inside a tag becomes a
 /// space — each trimmed, and each once whatever its case; `None` for none.
-fn stored_tags(tags: &[String]) -> Option<String> {
+pub(crate) fn stored_tags(tags: &[String]) -> Option<String> {
     let mut kept: Vec<String> = Vec::new();
     for tag in tags {
         let tag = tag.replace(',', " ");

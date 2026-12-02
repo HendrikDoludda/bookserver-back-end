@@ -10,8 +10,8 @@ use crate::{
     metadata::MetadataProvider,
     models::{
         BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer, Directory,
-        EmailCode, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes, Sessions,
-        UserMetadata, UserSettings, TOTP,
+        EmailCode, HandEdited, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes,
+        Sessions, UserMetadata, UserSettings, TOTP,
     },
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -55,6 +55,7 @@ impl FromRow for BookMetadata {
             directory_id: row.get("directory_id")?,
             fingerprint: row.get("fingerprint")?,
             details_version: row.get("details_version")?,
+            hand_edited: HandEdited::read(&row.get::<_, String>("hand_edited")?),
         })
     }
 }
@@ -91,6 +92,7 @@ impl FromRow for BookSeriesMetadata {
             start_release_year: row.get("start_release_year")?,
             end_release_year: row.get("end_release_year")?,
             is_sensitive: row.get("is_sensitive")?,
+            hand_edited: HandEdited::read(&row.get::<_, String>("hand_edited")?),
         })
     }
 }

@@ -20,7 +20,7 @@
 | Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | completed | [64-manga-metadata](features/64-manga-metadata.md) |
 | Comic metadata | 3 | in progress | [65-comic-metadata](features/65-comic-metadata.md) |
-| Manual metadata editing | 3 | not started | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
+| Manual metadata editing | 3 | in progress | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
 | Downloadable builds | 3 | in progress | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Volume descriptions | 3 | in progress | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |

@@ -6,8 +6,8 @@ use crate::{
     db::checked_unix_time,
     metadata::{provider_of_library, MetadataProvider},
     models::{
-        BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, LibraryType, ReadingMode,
-        ReadingProgress,
+        BookMetadata, BookSeriesMetadata, Directory, HandEdited, LibraryMetadata, LibraryType,
+        ReadingMode, ReadingProgress,
     },
 };
 
@@ -111,6 +111,24 @@ pub struct SeriesChanges {
     pub start_release_year: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present")]
     pub end_release_year: Option<Option<i64>>,
+}
+
+/// `PATCH /api/v1/books/{id}`: a field left out stays as it is, a value sets it by hand, and `null`
+/// clears it.
+#[derive(Debug, Default, Deserialize)]
+pub struct BookChanges {
+    #[serde(default, deserialize_with = "present")]
+    pub display_title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub authors: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "present")]
+    pub description: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub tags: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "present")]
+    pub volume_number: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "present")]
+    pub chapter_number: Option<Option<f64>>,
 }
 
 /// `POST /api/v1/directories`: the folder's path on the server, and whether a library of its own
@@ -224,6 +242,8 @@ pub struct BookDetails {
     /// above it.
     pub file_name: Option<String>,
     pub description: Option<String>,
+    /// Its fields an admin set by hand, by name.
+    pub hand_edited: HandEdited,
     pub reading_mode: ReadingMode,
     pub progress: ReadingProgress,
 }
@@ -286,6 +306,8 @@ pub struct SeriesDetails {
     pub authors: Vec<String>,
     /// Each tag once, in the order its books first carry it.
     pub tags: Vec<String>,
+    /// Its fields an admin set by hand, by name.
+    pub hand_edited: HandEdited,
 }
 
 /// How `GET /libraries/{id}/series` orders a library's series, as its `sort` names it.
@@ -412,7 +434,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::models::{BookFormat, BookLanguage};
+    use crate::models::{BookFormat, BookLanguage, HandEdited};
 
     /// A book the way the scanner writes one when a file tells it nothing more.
     fn scanned_book() -> BookMetadata {
@@ -439,6 +461,7 @@ mod tests {
             directory_id: Some(2),
             fingerprint: Some("1234:5678".to_string()),
             details_version: 1,
+            hand_edited: HandEdited::default(),
         }
     }
 

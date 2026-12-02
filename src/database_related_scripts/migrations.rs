@@ -135,6 +135,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0019_book_details.sql"),
         step: None,
     },
+    Migration {
+        version: 20,
+        name: "hand_edited",
+        sql: include_str!("../../migrations/0020_hand_edited.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -411,6 +417,7 @@ mod tests {
             ("books", "tags"),
             ("books", "file_path"),
             ("books", "details_version"),
+            ("books", "hand_edited"),
             ("library", "library_name"),
             ("library", "library_type"),
             ("library", "is_sensitive"),
@@ -418,6 +425,7 @@ mod tests {
             ("series", "name"),
             ("series", "match_key"),
             ("series", "is_sensitive"),
+            ("series", "hand_edited"),
             ("directories", "path"),
             ("directories", "created_at"),
         ];
@@ -1864,6 +1872,57 @@ mod tests {
     }
 
     #[test]
+    fn a_database_of_the_nineteenth_schema_keeps_its_books_and_series_nothing_set_by_hand() {
+        use rusqlite::types::Value;
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the nineteenth schema left it.
+        for migration in &MIGRATIONS[..19] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=19 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        let berserk = insert_series(&conn, "berserk");
+        insert_full_book(&conn, "/books/Berserk v01.cbz", Some(berserk)).unwrap();
+        let before = book_rows(&conn);
+        let series_columns = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT name FROM pragma_table_info('series')")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let series_before = series_columns(&conn).len();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 20));
+        let after = book_rows(&conn);
+        assert_eq!(
+            after[0][..before[0].len()],
+            before[0][..],
+            "every column kept"
+        );
+        assert_eq!(after[0][before[0].len()..], [Value::Text(String::new())]);
+        assert_eq!(series_columns(&conn).len(), series_before + 1);
+        let marks: String = conn
+            .query_row("SELECT hand_edited FROM series", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(marks, "", "nothing set by hand yet");
+    }
+
+    #[test]
     fn a_database_of_the_eighteenth_schema_keeps_its_books_their_details_still_to_read() {
         use rusqlite::types::Value;
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1898,7 +1957,7 @@ mod tests {
         for (before, after) in before.iter().zip(&after) {
             assert_eq!(after[..before.len()], before[..], "every column kept");
             assert_eq!(
-                after[before.len()..],
+                after[before.len()..before.len() + 3],
                 [Value::Null, Value::Null, Value::Integer(0)],
                 "no display title or word count yet, and details still to read"
             );

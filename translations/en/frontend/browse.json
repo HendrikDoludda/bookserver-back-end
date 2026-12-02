@@ -26,7 +26,7 @@
   "@format_image_comic": "A book's format on its Info sheet: a folder of page images.",
   "format_pdf": "PDF",
   "info": "Info",
-  "@info": "In a book card's long-press or right-click menu, offered only when the book has a description; opens it in a sheet.",
+  "@info": "In a book card's long-press or right-click menu, offered for every book; opens a sheet with its file, its length and its description.",
   "info_file": "File",
   "@info_file": "On a book's Info sheet, before the name of its file — or of its folder, for an image folder.",
   "info_format": "Format",
@@ -49,8 +49,6 @@
   "@metron_licence": "Under details from Metron, whose data may be shared under this licence; tapping it opens the licence.",
   "more": "More",
   "@more": "Shows the whole of a series' description, cut to its first lines.",
-  "no_description": "This book has no description.",
-  "@no_description": "In the Info sheet, when the description was removed after the list loaded.",
   "page_count": {
     "one": "{count} page",
     "other": "{count} pages",

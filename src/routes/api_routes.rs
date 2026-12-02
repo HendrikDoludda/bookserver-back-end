@@ -26,7 +26,8 @@ use crate::{
             get_library_tags, get_page, get_pages, get_progress, get_series, get_series_children,
             get_series_in_library, list_series, merge_series, remove_series_from_library,
             request_file, reset_library_cover, reset_series_cover, retrieve_metadata,
-            save_progress, set_reading_mode, started_books, update_library, update_series,
+            save_progress, set_reading_mode, started_books, update_book, update_library,
+            update_series,
         },
         locales::{get_translations, list_locales},
         metadata::{
@@ -104,7 +105,7 @@ pub fn set_up_routes() -> Router<AppState> {
         )
         .route("/series/{id}/metadata_source", put(choose_metadata_source))
         .route("/books/started", get(started_books))
-        .route("/books/{id}", get(retrieve_metadata))
+        .route("/books/{id}", get(retrieve_metadata).patch(update_book))
         .route("/books/{id}/file", get(request_file))
         .route("/books/{id}/pages", get(get_pages))
         .route("/books/{id}/pages/{number}", get(get_page))
@@ -869,6 +870,116 @@ mod tests {
             call(&app, authorized("DELETE", &monster_uri, &admin, None)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
+    }
+
+    #[tokio::test]
+    async fn an_admin_edits_a_book_and_the_answers_show_what_was_set_by_hand() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let berserk = scanned_series(&temp, "berserk");
+        scanned_book(&temp, berserk, "/books/Berserk v01.cbz");
+        let book: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row("SELECT id FROM books", [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/books/{book}");
+
+        let body = serde_json::json!({
+            "authors": ["Kentaro Miura", "Miura, Kentaro"],
+            "tags": ["Dark Fantasy"],
+            "volume_number": 1,
+        });
+        let (status, _, changed) = call(&app, authorized("PATCH", &uri, &admin, Some(body))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, shown) = call(&app, authorized("GET", &uri, &member, None)).await;
+        assert_eq!(
+            json(&changed),
+            json(&shown),
+            "a change answers the book as GET does"
+        );
+        assert_eq!(json(&shown)["author"], "Kentaro Miura, Miura Kentaro");
+        assert_eq!(json(&shown)["tags"], serde_json::json!(["Dark Fantasy"]));
+        assert_eq!(
+            json(&shown)["hand_edited"],
+            serde_json::json!(["authors", "tags", "volume_number"])
+        );
+
+        let body = serde_json::json!({ "authors": null });
+        let (status, _, changed) = call(&app, authorized("PATCH", &uri, &admin, Some(body))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&changed)["author"], "Unknown Author");
+        assert_eq!(
+            json(&changed)["hand_edited"],
+            serde_json::json!(["tags", "volume_number"])
+        );
+
+        let series_uri = format!("/api/v1/series/{berserk}");
+        let body = serde_json::json!({ "description": "Dark fantasy" });
+        let (status, _, _) = call(&app, authorized("PATCH", &series_uri, &admin, Some(body))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, series) = call(&app, authorized("GET", &series_uri, &member, None)).await;
+        assert_eq!(
+            json(&series)["hand_edited"],
+            serde_json::json!(["description"])
+        );
+
+        let too_long = "x".repeat(501);
+        for (uri, body, status, key) in [
+            (
+                uri.clone(),
+                serde_json::json!({}),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                uri.clone(),
+                serde_json::json!({ "volume_number": 1.5 }),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                uri.clone(),
+                serde_json::json!({ "volume_number": -1 }),
+                StatusCode::BAD_REQUEST,
+                "invalid_book_details",
+            ),
+            (
+                uri.clone(),
+                serde_json::json!({ "display_title": too_long }),
+                StatusCode::BAD_REQUEST,
+                "invalid_book_details",
+            ),
+            (
+                format!("/api/v1/books/{}", book + 100),
+                serde_json::json!({ "tags": ["Seinen"] }),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+        ] {
+            let (answered, _, answer) =
+                call(&app, authorized("PATCH", &uri, &admin, Some(body.clone()))).await;
+            assert_eq!(answered, status, "{body}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": key }), "{body}");
+        }
+
+        let body = serde_json::json!({ "tags": ["Seinen"] });
+        let (status, _, answer) = call(&app, authorized("PATCH", &uri, &member, Some(body))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
+
+        let (_, _, shown) = call(&app, authorized("GET", &uri, &member, None)).await;
+        assert_eq!(json(&shown)["tags"], serde_json::json!(["Dark Fantasy"]));
+        assert_eq!(
+            json(&shown)["volume_number"],
+            1,
+            "a refused change stores nothing"
+        );
     }
 
     #[tokio::test]
@@ -1838,6 +1949,7 @@ mod tests {
                 "score": 87,
                 "authors": ["Naoki Urasawa", "Takashi Nagasaki"],
                 "tags": ["Sci-Fi", "Mystery", "Drama"],
+                "hand_edited": [],
             })
         );
 
@@ -1880,6 +1992,7 @@ mod tests {
                 "score": null,
                 "authors": [],
                 "tags": [],
+                "hand_edited": [],
             })
         );
 
@@ -1954,11 +2067,12 @@ mod tests {
                     "INSERT INTO books (title, author, format, language, cover_image, \
                      description, tags, file_path, page_count, volume_number, chapter_number, \
                      file_hash, last_modified, file_size, display_title, details_version, \
-                     word_count) \
+                     word_count, hand_edited) \
                      VALUES ('A Quiet Sea', 'R. Writer', 'epub', 'de', \
                      './cover_images/abc123.jpg', 'Twelve chapters', 'sea,quiet', \
                      '/Users/someone/books/A Quiet Sea v03 c12.epub', 240, 3, 12, 'abc123', \
-                     1700000000, 1048576, 'A Quiet Sea, Book Three: The Tide', 1, 81250)",
+                     1700000000, 1048576, 'A Quiet Sea, Book Three: The Tide', 1, 81250, \
+                     'tags,authors')",
                     [],
                 )
                 .unwrap();
@@ -1983,6 +2097,7 @@ mod tests {
                 "has_description": true,
                 "file_name": "A Quiet Sea v03 c12.epub",
                 "description": "Twelve chapters",
+                "hand_edited": ["authors", "tags"],
                 "language": "de",
                 "page_count": 240,
                 "word_count": 81250,
@@ -3763,6 +3878,7 @@ mod tests {
         ("PUT", "/api/v1/series/1/metadata_source"),
         ("GET", "/api/v1/books/started"),
         ("GET", "/api/v1/books/1"),
+        ("PATCH", "/api/v1/books/1"),
         ("GET", "/api/v1/books/1/file"),
         ("GET", "/api/v1/books/1/pages"),
         ("GET", "/api/v1/books/1/pages/1"),

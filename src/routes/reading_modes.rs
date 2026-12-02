@@ -55,7 +55,7 @@ pub async fn set_mode(
 mod tests {
     use super::*;
     use crate::{
-        models::{BookLanguage, ReadingDirection},
+        models::{BookLanguage, HandEdited, ReadingDirection},
         test_support::{insert_user, memory_connection, TempDatabase},
     };
 
@@ -94,6 +94,7 @@ mod tests {
             directory_id: None,
             fingerprint: None,
             details_version: 0,
+            hand_edited: HandEdited::default(),
         }
     }
 

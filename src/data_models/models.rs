@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::time::SystemTime;
+use std::{collections::BTreeSet, time::SystemTime};
 
 use crate::metadata::MetadataProvider;
 
@@ -307,6 +307,93 @@ pub struct Place {
 /// The author of a book the scanner found no author for.
 pub const UNKNOWN_AUTHOR: &str = "Unknown Author";
 
+/// A field of a book or a series an admin can set by hand, by the name the API gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandField {
+    DisplayTitle,
+    Authors,
+    Description,
+    Tags,
+    VolumeNumber,
+    ChapterNumber,
+    StartReleaseYear,
+    EndReleaseYear,
+    Cover,
+}
+
+impl HandField {
+    const ALL: [HandField; 9] = [
+        HandField::DisplayTitle,
+        HandField::Authors,
+        HandField::Description,
+        HandField::Tags,
+        HandField::VolumeNumber,
+        HandField::ChapterNumber,
+        HandField::StartReleaseYear,
+        HandField::EndReleaseYear,
+        HandField::Cover,
+    ];
+
+    /// The name it is stored and sent under.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HandField::DisplayTitle => "display_title",
+            HandField::Authors => "authors",
+            HandField::Description => "description",
+            HandField::Tags => "tags",
+            HandField::VolumeNumber => "volume_number",
+            HandField::ChapterNumber => "chapter_number",
+            HandField::StartReleaseYear => "start_release_year",
+            HandField::EndReleaseYear => "end_release_year",
+            HandField::Cover => "cover",
+        }
+    }
+}
+
+/// The fields of a book or a series set by hand, which no scan or online match writes. Stored as
+/// their names joined by ",", as `tags` are; a name this version doesn't know is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandEdited(BTreeSet<HandField>);
+
+impl HandEdited {
+    pub fn contains(&self, field: HandField) -> bool {
+        self.0.contains(&field)
+    }
+
+    /// Marks `field` set by hand, or unmarks it when `by_hand` is false.
+    pub fn set(&mut self, field: HandField, by_hand: bool) {
+        if by_hand {
+            self.0.insert(field);
+        } else {
+            self.0.remove(&field);
+        }
+    }
+
+    /// As a `hand_edited` column stores it.
+    pub fn stored(&self) -> String {
+        self.0
+            .iter()
+            .map(|field| field.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The fields `stored`, a `hand_edited` column, names.
+    pub fn read(stored: &str) -> Self {
+        HandEdited(
+            stored
+                .split(',')
+                .filter_map(|name| {
+                    HandField::ALL
+                        .into_iter()
+                        .find(|field| field.as_str() == name.trim())
+                })
+                .collect(),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookMetadata {
     /// Parsed from the file's name: it decides the book's series and numbers.
@@ -341,6 +428,8 @@ pub struct BookMetadata {
     pub fingerprint: Option<String>,
     /// The scanner's `DETAILS_VERSION` when it last read the file's details; 0 before any did.
     pub details_version: i64,
+    /// Its fields an admin set by hand.
+    pub hand_edited: HandEdited,
 }
 
 /// A book's author and tags, with the series it is in: what the browse filters match.
@@ -375,6 +464,7 @@ pub enum BookDatabaseColumns {
     DirectoryId,
     Fingerprint,
     DetailsVersion,
+    HandEdited,
 }
 
 impl AsRef<str> for BookDatabaseColumns {
@@ -402,6 +492,7 @@ impl AsRef<str> for BookDatabaseColumns {
             BookDatabaseColumns::DirectoryId => "directory_id",
             BookDatabaseColumns::Fingerprint => "fingerprint",
             BookDatabaseColumns::DetailsVersion => "details_version",
+            BookDatabaseColumns::HandEdited => "hand_edited",
         }
     }
 }
@@ -420,6 +511,8 @@ pub struct BookSeriesMetadata {
     pub end_release_year: Option<i64>,
     /// Never looked up online, nor is any series of a sensitive library.
     pub is_sensitive: bool,
+    /// Its fields an admin set by hand.
+    pub hand_edited: HandEdited,
 }
 
 pub enum SeriesDatabaseColumns {
@@ -428,6 +521,7 @@ pub enum SeriesDatabaseColumns {
     CoverImage,
     StartReleaseYear,
     EndReleaseYear,
+    HandEdited,
 }
 
 impl AsRef<str> for SeriesDatabaseColumns {
@@ -438,6 +532,7 @@ impl AsRef<str> for SeriesDatabaseColumns {
             SeriesDatabaseColumns::CoverImage => "cover_image",
             SeriesDatabaseColumns::StartReleaseYear => "start_release_year",
             SeriesDatabaseColumns::EndReleaseYear => "end_release_year",
+            SeriesDatabaseColumns::HandEdited => "hand_edited",
         }
     }
 }

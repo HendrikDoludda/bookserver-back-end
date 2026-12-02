@@ -18,9 +18,9 @@ impl Insert for BookMetadata {
         let query = "INSERT INTO books (title, author, format, language, cover_image, \
             description, tags, file_path, page_count, volume_number, chapter_number, \
             page_number, file_hash, last_modified, file_size, series, reading_direction, \
-            directory_id, fingerprint, display_title, word_count, details_version) \
+            directory_id, fingerprint, display_title, word_count, details_version, hand_edited) \
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-            ?18, ?19, ?20, ?21, ?22)";
+            ?18, ?19, ?20, ?21, ?22, ?23)";
 
         let params = params![
             self.title.clone(),
@@ -44,7 +44,8 @@ impl Insert for BookMetadata {
             self.fingerprint.clone(),
             self.display_title.clone(),
             self.word_count,
-            self.details_version
+            self.details_version,
+            self.hand_edited.stored()
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -80,8 +81,8 @@ impl Insert for Directory {
 impl Insert for BookSeriesMetadata {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO series (name, match_key, description, cover_image, \
-            start_release_year, end_release_year, is_sensitive) \
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+            start_release_year, end_release_year, is_sensitive, hand_edited) \
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
         let params = params![
             self.name.clone(),
@@ -90,7 +91,8 @@ impl Insert for BookSeriesMetadata {
             self.cover_image.clone(),
             self.start_release_year,
             self.end_release_year,
-            self.is_sensitive
+            self.is_sensitive,
+            self.hand_edited.stored()
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -285,9 +287,9 @@ mod tests {
         database_related_scripts::db::Database,
         metadata::MetadataProvider,
         models::{
-            BookFormat, BookLanguage, DatabaseTypes, LibraryType, QuerySeparator, ReadingDirection,
-            RecoveryCodesColumns, Role, SessionsDatabaseColumns, TOTPDatabaseColumns,
-            UserDatabaseColumns, UserSettingsDatabaseColumns,
+            BookFormat, BookLanguage, DatabaseTypes, HandEdited, HandField, LibraryType,
+            QuerySeparator, ReadingDirection, RecoveryCodesColumns, Role, SessionsDatabaseColumns,
+            TOTPDatabaseColumns, UserDatabaseColumns, UserSettingsDatabaseColumns,
         },
         test_support::{capture_logs, insert_user, memory_connection},
     };
@@ -364,6 +366,7 @@ mod tests {
             directory_id: None,
             fingerprint: None,
             details_version: 0,
+            hand_edited: HandEdited::default(),
         }
     }
 
@@ -399,6 +402,7 @@ mod tests {
             directory_id: Some(directory_id),
             fingerprint: Some("1234:5678".to_string()),
             details_version: 3,
+            hand_edited: HandEdited::read("authors,tags"),
         };
         let id = Database::insert_with_connection(&conn, &book).unwrap();
 
@@ -410,6 +414,7 @@ mod tests {
         );
         assert_eq!(stored.word_count, Some(81_250));
         assert_eq!(stored.details_version, 3);
+        assert_eq!(stored.hand_edited.stored(), "authors,tags");
         assert_eq!(stored.author, "R. Writer");
         assert_eq!(
             stored.cover_image.as_deref(),
@@ -457,6 +462,7 @@ mod tests {
         assert_eq!(stored.display_title, None);
         assert_eq!(stored.word_count, None);
         assert_eq!(stored.details_version, 0);
+        assert_eq!(stored.hand_edited, HandEdited::default());
     }
 
     #[test]
@@ -608,7 +614,11 @@ mod tests {
             start_release_year: None,
             end_release_year: None,
             is_sensitive: false,
+            hand_edited: HandEdited::default(),
         };
+        let mut set_by_hand = HandEdited::default();
+        set_by_hand.set(HandField::Description, true);
+        set_by_hand.set(HandField::Cover, true);
         let described = BookSeriesMetadata {
             name: "a quiet sea".to_string(),
             match_key: "a quiet sea".to_string(),
@@ -617,6 +627,7 @@ mod tests {
             start_release_year: Some(1999),
             end_release_year: Some(2004),
             is_sensitive: true,
+            hand_edited: set_by_hand.clone(),
         };
         let scanned_id = Database::insert_with_connection(&conn, &scanned).unwrap();
         let described_id = Database::insert_with_connection(&conn, &described).unwrap();
@@ -633,6 +644,7 @@ mod tests {
         assert_eq!(stored.start_release_year, None);
         assert_eq!(stored.end_release_year, None);
         assert!(!stored.is_sensitive);
+        assert_eq!(stored.hand_edited, HandEdited::default());
 
         let listed = Database::get_entries_batch_with_connection::<BookSeriesMetadata>(
             &conn,
@@ -653,6 +665,7 @@ mod tests {
         assert_eq!(stored.start_release_year, Some(1999));
         assert_eq!(stored.end_release_year, Some(2004));
         assert!(stored.is_sensitive);
+        assert_eq!(stored.hand_edited, set_by_hand);
     }
 
     // Whole seconds only: the columns store unix seconds, so anything finer is dropped.

@@ -4,7 +4,7 @@
 use crate::metadata::plain_text::plain_text;
 
 /// Far longer than a book's title gets; a file stating more holds something else there.
-const MAX_TITLE_CHARS: usize = 500;
+pub(crate) const MAX_TITLE_CHARS: usize = 500;
 
 /// The title `stated`, as a file wrote it, as plain text on one line — HTML tags and entities gone,
 /// each run of whitespace one space — cut to `MAX_TITLE_CHARS`; `None` when nothing is left.

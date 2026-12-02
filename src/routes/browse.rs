@@ -1,6 +1,6 @@
 //! What the browse lists show — a library's series, a series' books — filtered, ordered and cut to
 //! the page a request asks for; the tags and authors a library's series can be filtered by; and
-//! what is known about one series.
+//! what is known about one series or one book.
 
 use std::{
     cmp::Reverse,
@@ -8,18 +8,40 @@ use std::{
     sync::Arc,
 };
 
+use rusqlite::Connection;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::{
     data_models::books_model::{
-        BookListQuery, BookOrder, BookSummary, LibrarySeries, SeriesBook, SeriesDetails,
-        SeriesListQuery, SeriesOrder, SeriesSummary,
+        file_name, BookDetails, BookListQuery, BookOrder, BookSummary, LibrarySeries, SeriesBook,
+        SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary,
     },
     database_related_scripts::{db_metadata, db_reading_progress},
     db::Database,
     error_types::AppErrors,
     models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, WithId, UNKNOWN_AUTHOR},
+    routes::reading_modes,
 };
+
+/// The book `book_id` as `GET /books/{id}` answers it to `user_id`: its summary, its file's name,
+/// its description and the fields set by hand, the mode the user opens it in and their progress.
+pub fn book_details(
+    conn: &Connection,
+    user_id: i64,
+    book_id: i64,
+) -> Result<BookDetails, AppErrors> {
+    let book = Database::get_entry_with_connection::<BookMetadata>(conn, book_id)?;
+    let reading_mode = reading_modes::mode_for(conn, user_id, &book)?;
+    let progress = db_reading_progress::find(conn, user_id, book_id)?.unwrap_or_default();
+    Ok(BookDetails {
+        file_name: file_name(&book.file_path),
+        description: book.description.clone(),
+        hand_edited: book.hand_edited.clone(),
+        book: BookSummary::from(book),
+        reading_mode,
+        progress,
+    })
+}
 
 /// The most entries a page holds.
 // Many screens of covers in one answer, while a page of series with long descriptions stays under
@@ -175,6 +197,7 @@ pub async fn series_details(
                     .map(String::from),
             ),
             tags: first_of_each(books.iter().flat_map(|book| book.data.tags.iter().cloned())),
+            hand_edited: series.hand_edited.clone(),
             series: SeriesSummary::new(series, books.len() as i64),
         })
     })

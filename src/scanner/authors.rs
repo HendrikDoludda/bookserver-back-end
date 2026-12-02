@@ -2,10 +2,10 @@
 //! `<Writer>` — tidied for the catalog.
 
 /// A file can name hundreds of contributors; past ten they are no longer a book's authors.
-const MOST_AUTHORS: usize = 10;
+pub(crate) const MOST_AUTHORS: usize = 10;
 
 /// Far longer than a name gets: anything beyond is no name.
-const MAX_NAME_CHARS: usize = 200;
+pub(crate) const MAX_NAME_CHARS: usize = 200;
 
 /// `names`, as a file wrote them, tidied — whitespace collapsed, blanks and overlong ones left out
 /// — each once, at most `MOST_AUTHORS`, joined with ", "; `None` when none is left.

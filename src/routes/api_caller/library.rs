@@ -15,7 +15,7 @@ use axum::{
 use crate::{
     book_pages::{self, PageContent},
     data_models::books_model::{
-        file_name, BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
+        BookChanges, BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
         LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange,
         ReadingModeChange, ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice,
         SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
@@ -27,8 +27,8 @@ use crate::{
         BookMetadata, BookSeriesMetadata, DatabaseTypes, LibraryMetadata, ReadingProgress, WithId,
     },
     routes::{
-        browse, covers::CoverKind, library_management, reading_modes, reading_progress,
-        served_files,
+        book_management, browse, covers::CoverKind, library_management, reading_modes,
+        reading_progress, served_files,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
@@ -196,21 +196,23 @@ pub async fn retrieve_metadata(
 ) -> Result<Json<BookDetails>, AppErrors> {
     // TODO: return metadata for every metadata type, not just books.
     let user_id = session.0.user_id;
-    let (book, reading_mode, progress) = db
-        .read(move |conn| {
-            let book = Database::get_entry_with_connection::<BookMetadata>(conn, id)?;
-            let reading_mode = reading_modes::mode_for(conn, user_id, &book)?;
-            let progress = db_reading_progress::find(conn, user_id, id)?.unwrap_or_default();
-            Ok((book, reading_mode, progress))
-        })
+    let details = db
+        .read(move |conn| browse::book_details(conn, user_id, id))
         .await?;
-    Ok(Json(BookDetails {
-        file_name: file_name(&book.file_path),
-        description: book.description.clone(),
-        book: BookSummary::from(book),
-        reading_mode,
-        progress,
-    }))
+    Ok(Json(details))
+}
+
+/// `PATCH /api/v1/books/{id}` with any of `{"display_title", "authors", "description", "tags",
+/// "volume_number", "chapter_number"}`: answers the book as `GET /api/v1/books/{id}` does.
+pub async fn update_book(
+    admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(changes): JsonBody<BookChanges>,
+) -> Result<Json<BookDetails>, AppErrors> {
+    Ok(Json(
+        book_management::change_book(db, admin.0.user_id, id, changes).await?,
+    ))
 }
 
 /// `GET /api/v1/books/started`: the books the calling user started and hasn't finished, the most

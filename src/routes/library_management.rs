@@ -14,7 +14,7 @@ use crate::{
     error_types::{AppErrors, DatabaseError, LibraryError, MetadataError},
     metadata::providers_for,
     models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, DatabaseTypes,
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, DatabaseTypes, HandField,
         LibraryDatabaseColumns, LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection,
         SeriesMatchKey, WithId,
     },
@@ -197,7 +197,8 @@ pub async fn remove_series(
 }
 
 /// Applies an admin's changes to a series and answers it as a library's series list sends it. A
-/// body that changes nothing is refused.
+/// body that changes nothing is refused. A description or year sent marks it set by hand; `null`,
+/// or a blank description, clears it and its mark.
 pub async fn change_series(
     db: Arc<Database>,
     series_id: i64,
@@ -217,6 +218,8 @@ pub async fn change_series(
         return Err(AppErrors::InvalidRequest);
     }
     let name = name.as_deref().map(checked_name).transpose()?;
+    // A hand-set field always holds a value, so a fill can never write one: blank counts as `null`.
+    let description = description.map(|text| text.filter(|text| !text.trim().is_empty()));
     let mut years_sent = [start_release_year, end_release_year]
         .into_iter()
         .flatten()
@@ -233,6 +236,7 @@ pub async fn change_series(
         if matches!((start, end), (Some(start), Some(end)) if start > end) {
             return Err(LibraryError::InvalidReleaseYears.into());
         }
+        let mut marks = stored.hand_edited.clone();
         let mut columns = Vec::new();
         let mut values: Vec<&dyn ToSql> = Vec::new();
         if let Some(name) = &name {
@@ -242,15 +246,21 @@ pub async fn change_series(
         if let Some(description) = &description {
             columns.push(SeriesDatabaseColumns::Description);
             values.push(description);
+            marks.set(HandField::Description, description.is_some());
         }
         if let Some(year) = &start_release_year {
             columns.push(SeriesDatabaseColumns::StartReleaseYear);
             values.push(year);
+            marks.set(HandField::StartReleaseYear, year.is_some());
         }
         if let Some(year) = &end_release_year {
             columns.push(SeriesDatabaseColumns::EndReleaseYear);
             values.push(year);
+            marks.set(HandField::EndReleaseYear, year.is_some());
         }
+        let marks = marks.stored();
+        columns.push(SeriesDatabaseColumns::HandEdited);
+        values.push(&marks);
         Database::update_multiple_values_with_connection::<BookSeriesMetadata>(
             conn, &columns, &values, series_id,
         )?;
@@ -383,31 +393,31 @@ fn take_over_keys(
     Ok(())
 }
 
-/// The series shows the cover of one of its books. A book of another series, or one without a
-/// cover, is refused.
+/// The series shows the cover of one of its books, a cover set by hand. A book of another series,
+/// or one without a cover, is refused.
 pub async fn choose_series_cover(
     db: Arc<Database>,
     series_id: i64,
     book_id: i64,
 ) -> Result<(), AppErrors> {
     db.transact(move |conn| {
-        Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+        let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         let cover = match Database::get_entry_with_connection::<BookMetadata>(conn, book_id) {
             Ok(book) if book.series == Some(series_id) => book.cover_image,
             Ok(_) | Err(DatabaseError::EntryNotFound) => None,
             Err(error) => return Err(error.into()),
         };
         let cover = cover.ok_or(AppErrors::InvalidRequest)?;
-        store_series_cover(conn, series_id, Some(cover))
+        store_series_cover(conn, series, series_id, Some(cover))
     })
     .await
 }
 
-/// The series shows its automatic cover again.
+/// The series shows its automatic cover again, and its cover is no longer set by hand.
 pub async fn reset_series_cover(db: Arc<Database>, series_id: i64) -> Result<(), AppErrors> {
     db.transact(move |conn| {
-        Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
-        store_series_cover(conn, series_id, None)
+        let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+        store_series_cover(conn, series, series_id, None)
     })
     .await
 }
@@ -440,16 +450,23 @@ pub async fn reset_library_cover(db: Arc<Database>, library_id: i64) -> Result<(
     .await
 }
 
-/// Stores the cover file a series shows; `None` leaves it to the automatic one.
+/// Stores the cover file a series shows, marked set by hand; `None` leaves it to the automatic one
+/// and clears the mark.
 fn store_series_cover(
     conn: &Connection,
+    series: BookSeriesMetadata,
     series_id: i64,
     cover: Option<String>,
 ) -> Result<(), AppErrors> {
+    let mut marks = series.hand_edited;
+    marks.set(HandField::Cover, cover.is_some());
     Database::update_multiple_values_with_connection::<BookSeriesMetadata>(
         conn,
-        &[SeriesDatabaseColumns::CoverImage],
-        &[&cover],
+        &[
+            SeriesDatabaseColumns::CoverImage,
+            SeriesDatabaseColumns::HandEdited,
+        ],
+        &[&cover, &marks.stored()],
         series_id,
     )?;
     Ok(())
@@ -1009,6 +1026,54 @@ mod tests {
         );
     }
 
+    fn series_marks(temp: &TempDatabase, series_id: i64) -> String {
+        temp.db
+            .setup_new_transaction(|conn| {
+                Ok(Database::get_entry_with_connection::<BookSeriesMetadata>(
+                    conn, series_id,
+                )?)
+            })
+            .unwrap()
+            .hand_edited
+            .stored()
+    }
+
+    #[tokio::test]
+    async fn a_description_or_year_sent_is_set_by_hand_until_null_or_a_blank_one_clears_it() {
+        let temp = TempDatabase::open();
+        let berserk = add_series_row(&temp, "berserk");
+        let change = |changes| change_series(temp.db.clone(), berserk, changes);
+
+        change(series_changes(
+            Some("Berserk"),
+            Some(Some("Dark fantasy")),
+            Some(Some(1989)),
+            Some(Some(2021)),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            series_marks(&temp, berserk),
+            "description,start_release_year,end_release_year",
+            "no scan or match writes a name, so it carries no mark"
+        );
+
+        let cleared = change(series_changes(None, Some(Some(" \n ")), None, Some(None)))
+            .await
+            .unwrap();
+        assert_eq!(
+            cleared.data.description, None,
+            "a blank description is cleared, not stored"
+        );
+        assert_eq!(cleared.data.start_release_year, Some(1989));
+        assert_eq!(series_marks(&temp, berserk), "start_release_year");
+
+        change(series_changes(None, None, Some(None), None))
+            .await
+            .unwrap();
+        assert_eq!(series_marks(&temp, berserk), "");
+    }
+
     #[tokio::test]
     async fn release_years_outside_1_to_9999_or_out_of_order_are_refused() {
         let temp = TempDatabase::open();
@@ -1453,6 +1518,42 @@ mod tests {
         );
         // Deleting a choice that isn't there changes nothing and is no error.
         reset_series_cover(temp.db.clone(), berserk).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chosen_series_cover_is_set_by_hand_until_the_choice_is_deleted() {
+        let temp = TempDatabase::open();
+        let berserk = add_series_row(&temp, "berserk");
+        let chosen = add_book_with_cover(&temp, berserk, 1, Some("first.png"));
+        let coverless = add_book_with_cover(&temp, berserk, 2, None);
+        change_series(
+            temp.db.clone(),
+            berserk,
+            series_changes(None, Some(Some("Dark fantasy")), None, None),
+        )
+        .await
+        .unwrap();
+
+        choose_series_cover(temp.db.clone(), berserk, chosen)
+            .await
+            .unwrap();
+        assert_eq!(series_marks(&temp, berserk), "description,cover");
+
+        reset_series_cover(temp.db.clone(), berserk).await.unwrap();
+        assert_eq!(
+            series_marks(&temp, berserk),
+            "description",
+            "the other marks stay"
+        );
+
+        assert!(choose_series_cover(temp.db.clone(), berserk, coverless)
+            .await
+            .is_err());
+        assert_eq!(
+            series_marks(&temp, berserk),
+            "description",
+            "a refused choice marks nothing"
+        );
     }
 
     #[tokio::test]
