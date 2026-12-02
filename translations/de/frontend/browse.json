@@ -11,7 +11,15 @@
   "details_from": "Details von {provider}",
   "filters_not_loaded": "Die Tags und Autoren konnten nicht geladen werden.",
   "finished": "Gelesen",
+  "format_cbz": "CBZ",
+  "format_epub": "EPUB",
+  "format_image_comic": "Bilderordner",
+  "format_pdf": "PDF",
   "info": "Info",
+  "info_file": "Datei",
+  "info_format": "Format",
+  "info_length": "Umfang",
+  "info_size": "Größe",
   "jump_to_letter": "Serien, die mit {letter} beginnen",
   "jump_to_others": "Serien, die mit einer Ziffer, einem Zeichen oder einer anderen Schrift beginnen",
   "less": "Weniger",
@@ -21,6 +29,10 @@
   "metron_licence": "Daten von Metron, unter CC BY-SA 4.0",
   "more": "Mehr",
   "no_description": "Dieses Buch hat keine Beschreibung.",
+  "page_count": {
+    "one": "{count} Seite",
+    "other": "{count} Seiten"
+  },
   "provider_anilist": "AniList",
   "provider_comicvine": "Comic Vine",
   "provider_mangadex": "MangaDex",
@@ -40,6 +52,9 @@
   "show_all": "Alle",
   "show_finished": "Ausgelesen",
   "show_unfinished": "Nicht ausgelesen",
+  "size_gb": "{size} GB",
+  "size_kb": "{size} KB",
+  "size_mb": "{size} MB",
   "sort_added": "Zuletzt hinzugefügt",
   "sort_and_filter": "Sortieren und filtern",
   "sort_by": "Sortieren nach",
@@ -50,6 +65,10 @@
   "volume": "Band {number}",
   "volume_chapter": "Band {volume}, Kapitel {chapter}",
   "wikipedia_licence": "Beschreibung aus der Wikipedia, unter CC BY-SA 4.0",
+  "word_count": {
+    "one": "{count} Wort",
+    "other": "{count} Wörter"
+  },
   "year_from": "Ab {start}",
   "years": "{start}–{end}"
 }

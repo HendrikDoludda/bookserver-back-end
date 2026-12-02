@@ -138,26 +138,25 @@ impl ScanError {
 
 #[derive(Error, Debug)]
 pub enum CoverImageError {
-    #[error("File not found")]
-    FileNotFound,
-
     #[error("General error")]
     GeneralError,
 
     #[error("failed creating the cover")]
     CoverCreationFailed,
+}
 
-    #[error("Page Retrieval failed")]
-    PageCouldNotBeRetrieved,
+/// Reading what a book's file states and holds, for the scan: each is logged, and the book stored
+/// without what couldn't be read.
+#[derive(Error, Debug)]
+pub enum BookFileError {
+    #[error(transparent)]
+    Pages(#[from] PageError),
 
-    #[error("Could Not convert the page to image")]
-    PageToImageConversionFailed,
+    #[error("an XML file of the book isn't UTF-8: {0}")]
+    NotUtf8(#[from] std::str::Utf8Error),
 
-    #[error("System failed to identify the type of image that has been retrieved")]
-    ImageFormatFailed,
-
-    #[error("System failed to create a document from pdf")]
-    PdfToDocumentError,
+    #[error("an XML file of the book can't be read: {0}")]
+    Xml(#[from] quick_xml::Error),
 
     #[error("the EPUB's container.xml names no package document")]
     EpubWithoutPackage,
@@ -165,14 +164,17 @@ pub enum CoverImageError {
     #[error("the EPUB's cover href {0:?} names no file inside the book")]
     EpubCoverHref(String),
 
-    #[error("an XML file of the EPUB isn't UTF-8: {0}")]
-    EpubNotUtf8(#[from] std::str::Utf8Error),
+    #[error("its ComicInfo.xml is larger than {0} bytes")]
+    ComicInfoTooLarge(u64),
 
-    #[error("an XML file of the EPUB can't be read: {0}")]
-    EpubXml(#[from] quick_xml::Error),
+    #[error("its chapters hold more than {0} bytes")]
+    TextTooLong(u64),
 
-    #[error(transparent)]
-    Pages(#[from] PageError),
+    #[error("its first page is no JPEG, PNG, WebP or GIF")]
+    NoPicture,
+
+    #[error("PDFium can't read it: {0}")]
+    Pdf(String),
 }
 
 /// Reading the pages of an image-folder or CBZ book.

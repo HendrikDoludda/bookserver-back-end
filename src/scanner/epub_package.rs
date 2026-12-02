@@ -1,7 +1,11 @@
-//! The cover, the authors, the description and the title an EPUB's package document names, read
-//! without the rest of the book.
+//! What an EPUB's package document states — its title, authors, description, cover, layout and
+//! spine — read once, without the rest of the book.
 
-use std::{collections::HashMap, path::Path, str};
+use std::{
+    collections::HashMap,
+    io::{Read, Seek},
+    str,
+};
 
 use percent_encoding::percent_decode_str;
 use quick_xml::{
@@ -9,16 +13,16 @@ use quick_xml::{
     events::{BytesStart, Event},
     Reader, XmlVersion,
 };
-use tracing::warn;
+use zip::ZipArchive;
 
-use crate::{book_pages, error_types::CoverImageError};
+use crate::{book_pages, error_types::BookFileError};
 
 /// Where every EPUB names its package document.
 const CONTAINER: &str = "META-INF/container.xml";
 
-/// The largest `container.xml` or package document read. A package document lists every file of
-/// the book, yet stays below a megabyte even with thousands of chapters.
-const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest `container.xml`, package document or chapter read. A package document lists every
+/// file of the book, yet stays below a megabyte even with thousands of chapters.
+pub(crate) const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
 
 /// An item of the package's manifest whose media type is an image's.
 struct Image {
@@ -30,64 +34,65 @@ struct Image {
     marked_cover: bool,
 }
 
-/// The cover of the EPUB at `path`: the image its package document names, and the extension its
-/// media type gives. `None` when the package names none, or one in a format the app can't draw.
-pub fn cover_image(path: &Path) -> Result<Option<(Vec<u8>, &'static str)>, CoverImageError> {
-    let mut archive = book_pages::open_archive(path)?;
-    let container = book_pages::read_entry(&mut archive, CONTAINER, MAX_XML_BYTES)?;
-    let Some(package) = package_path(str::from_utf8(&container)?)? else {
-        return Err(CoverImageError::EpubWithoutPackage);
+/// What an EPUB's package document states, each as written.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Package {
+    /// Where the package document lies in the archive: its hrefs are relative to its folder.
+    pub path: String,
+    /// Its first `dc:title`.
+    pub title: Option<String>,
+    /// Its `dc:creator`s whose role is `aut` or not stated, in its order.
+    pub creators: Vec<String>,
+    /// Its first `dc:description`: often escaped HTML.
+    pub description: Option<String>,
+    /// The href of the cover picture it names, and the extension its media type gives; `None` when
+    /// it names none in a format the app can draw.
+    pub cover: Option<(String, &'static str)>,
+    /// Whether its pages are laid out fixed — `rendition:layout` `pre-paginated` — not flowing.
+    pub fixed_layout: bool,
+    /// The archive entries its spine lists, in reading order; an href leading out of the archive is
+    /// left out.
+    pub spine: Vec<String>,
+}
+
+/// What the package document of the EPUB `archive` holds states.
+pub(crate) fn read<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Package, BookFileError> {
+    let container = book_pages::read_entry(archive, CONTAINER, MAX_XML_BYTES)?;
+    let Some(path) = package_path(str::from_utf8(&container)?)? else {
+        return Err(BookFileError::EpubWithoutPackage);
     };
-    let document = book_pages::read_entry(&mut archive, &package, MAX_XML_BYTES)?;
-    let Some(cover) = named_cover(str::from_utf8(&document)?)? else {
+    let document = book_pages::read_entry(archive, &path, MAX_XML_BYTES)?;
+    let xml = str::from_utf8(&document)?;
+    let cover =
+        named_cover(xml)?.and_then(|image| Some((image.href, extension_for(&image.media_type)?)));
+    let spine = spine_in(xml)?
+        .iter()
+        .filter_map(|href| entry_name(&path, href))
+        .collect();
+    Ok(Package {
+        title: first_text(xml, b"title")?,
+        creators: authors_in(xml)?,
+        description: first_text(xml, b"description")?,
+        cover,
+        fixed_layout: fixed_layout_in(xml)?,
+        spine,
+        path,
+    })
+}
+
+/// The cover picture `package` names, read from `archive`, and the extension of its type; `None`
+/// when it names none the app can draw.
+pub(crate) fn cover_picture<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    package: &Package,
+) -> Result<Option<(Vec<u8>, &'static str)>, BookFileError> {
+    let Some((href, extension)) = &package.cover else {
         return Ok(None);
     };
-    let Some(extension) = extension_for(&cover.media_type) else {
-        return Ok(None);
-    };
-    let Some(entry) = entry_name(&package, &cover.href) else {
-        return Err(CoverImageError::EpubCoverHref(cover.href));
-    };
-    let image = book_pages::read_entry(&mut archive, &entry, book_pages::MAX_PAGE_BYTES)?;
+    let entry = entry_name(&package.path, href)
+        .ok_or_else(|| BookFileError::EpubCoverHref(href.clone()))?;
+    let image = book_pages::read_entry(archive, &entry, book_pages::MAX_PAGE_BYTES)?;
     Ok(Some((image, extension)))
-}
-
-/// The authors the package document of the EPUB at `path` names, in its order: each `dc:creator`
-/// whose role is `aut` or not stated. `None` when the EPUB can't be read.
-pub fn creators(path: &Path) -> Option<Vec<String>> {
-    read_package(path, authors_in)
-}
-
-/// The description the package document of the EPUB at `path` states in its first
-/// `dc:description`, as written; `None` when it states none, or the EPUB can't be read.
-pub fn description(path: &Path) -> Option<String> {
-    read_package(path, |xml| first_text(xml, b"description")).flatten()
-}
-
-/// The title the package document of the EPUB at `path` states in its first `dc:title`, as
-/// written; `None` when it states none, or the EPUB can't be read.
-pub fn title(path: &Path) -> Option<String> {
-    read_package(path, |xml| first_text(xml, b"title")).flatten()
-}
-
-/// What `read` makes of the package document of the EPUB at `path` — `T`'s default when its
-/// container names none; `None`, which is logged, when the EPUB can't be read.
-fn read_package<T: Default>(
-    path: &Path,
-    read: impl Fn(&str) -> Result<T, quick_xml::Error>,
-) -> Option<T> {
-    let read_all = || -> Result<T, Box<dyn std::error::Error>> {
-        let mut archive = book_pages::open_archive(path)?;
-        let container = book_pages::read_entry(&mut archive, CONTAINER, MAX_XML_BYTES)?;
-        let Some(package) = package_path(str::from_utf8(&container)?)? else {
-            return Ok(T::default());
-        };
-        let document = book_pages::read_entry(&mut archive, &package, MAX_XML_BYTES)?;
-        Ok(read(str::from_utf8(&document)?)?)
-    };
-    read_all()
-        .inspect_err(|error| warn!("the package document of {path:?} can't be read: {error}"))
-        .ok()
 }
 
 /// The text of the package document's first element named `name` — `dc:description`, `dc:title` —
@@ -294,6 +299,57 @@ fn image_item(element: &BytesStart) -> Result<Option<Image>, quick_xml::Error> {
     }))
 }
 
+/// The hrefs of the manifest items the package document's spine lists, in its order, each as
+/// written; an `itemref` naming no item is left out.
+fn spine_in(xml: &str) -> Result<Vec<String>, quick_xml::Error> {
+    let mut reader = Reader::from_str(xml);
+    let mut hrefs = HashMap::new();
+    let mut order = Vec::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(element) | Event::Empty(element) => match element.local_name().as_ref() {
+                b"item" => {
+                    if let (Some(id), Some(href)) =
+                        (attribute(&element, "id")?, attribute(&element, "href")?)
+                    {
+                        hrefs.insert(id, href);
+                    }
+                }
+                b"itemref" => order.extend(attribute(&element, "idref")?),
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(order
+        .iter()
+        .filter_map(|idref| hrefs.get(idref).cloned())
+        .collect())
+}
+
+/// Whether the package document lays its pages out fixed: its `<meta property="rendition:layout">`
+/// states `pre-paginated`.
+fn fixed_layout_in(xml: &str) -> Result<bool, quick_xml::Error> {
+    let mut reader = Reader::from_str(xml);
+    let mut in_layout = false;
+    let mut text = String::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(element) if element.local_name().as_ref() == b"meta" => {
+                // A `refines` makes it a property of one item, not of the book.
+                in_layout = attribute(&element, "property")?.as_deref() == Some("rendition:layout")
+                    && attribute(&element, "refines")?.is_none();
+                text.clear();
+            }
+            Event::Text(part) if in_layout => text.push_str(&part.decode()?),
+            Event::End(_) if in_layout => return Ok(text.trim() == "pre-paginated"),
+            Event::Eof => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
 /// The value of the attribute `name`, its escapes such as `&amp;` resolved.
 fn attribute(element: &BytesStart, name: &str) -> Result<Option<String>, quick_xml::Error> {
     match element.try_get_attribute(name)? {
@@ -363,7 +419,16 @@ mod tests {
             &package_document(metadata, manifest),
             files,
         );
-        cover_image(&epub).unwrap()
+        cover_of_book(&epub).unwrap()
+    }
+
+    /// The cover the EPUB at `path` names, read as the scan reads it: its package document first.
+    fn cover_of_book(
+        path: &std::path::Path,
+    ) -> Result<Option<(Vec<u8>, &'static str)>, BookFileError> {
+        let mut archive = book_pages::open_archive(path)?;
+        let package = read(&mut archive)?;
+        cover_picture(&mut archive, &package)
     }
 
     #[test]
@@ -528,7 +593,7 @@ mod tests {
             &[("Images/Front Cover&Back.png", COVER)],
         );
 
-        assert_eq!(cover_image(&epub).unwrap(), Some((COVER.to_vec(), "png")));
+        assert_eq!(cover_of_book(&epub).unwrap(), Some((COVER.to_vec(), "png")));
     }
 
     #[test]
@@ -545,7 +610,7 @@ mod tests {
             &[("OEBPS/front.png", COVER)],
         );
 
-        assert_eq!(cover_image(&epub).unwrap(), Some((COVER.to_vec(), "png")));
+        assert_eq!(cover_of_book(&epub).unwrap(), Some((COVER.to_vec(), "png")));
     }
 
     #[test]
@@ -573,8 +638,8 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    cover_image(&book),
-                    Err(CoverImageError::Pages(PageError::Archive(_)))
+                    cover_of_book(&book),
+                    Err(BookFileError::Pages(PageError::Archive(_)))
                 ),
                 "{book:?}"
             );
@@ -590,8 +655,8 @@ mod tests {
             &[("front.png", COVER)],
         );
         assert!(matches!(
-            cover_image(&outside),
-            Err(CoverImageError::EpubCoverHref(href)) if href == "../front.png"
+            cover_of_book(&outside),
+            Err(BookFileError::EpubCoverHref(href)) if href == "../front.png"
         ));
 
         let no_rootfile = dir.write_cbz(
@@ -602,8 +667,8 @@ mod tests {
             )],
         );
         assert!(matches!(
-            cover_image(&no_rootfile),
-            Err(CoverImageError::EpubWithoutPackage)
+            cover_of_book(&no_rootfile),
+            Err(BookFileError::EpubWithoutPackage)
         ));
 
         let unclosed_container = dir.write_cbz(
@@ -621,7 +686,7 @@ mod tests {
         );
         for book in [unclosed_container, unclosed_package] {
             assert!(
-                matches!(cover_image(&book), Err(CoverImageError::EpubXml(_))),
+                matches!(cover_of_book(&book), Err(BookFileError::Xml(_))),
                 "{book:?}"
             );
         }
@@ -631,8 +696,8 @@ mod tests {
             &[("META-INF/container.xml", &[0xff, 0xfe, 0x3c, 0x00])],
         );
         assert!(matches!(
-            cover_image(&not_utf8),
-            Err(CoverImageError::EpubNotUtf8(_))
+            cover_of_book(&not_utf8),
+            Err(BookFileError::NotUtf8(_))
         ));
     }
 
@@ -717,25 +782,107 @@ mod tests {
     }
 
     #[test]
-    fn the_title_of_an_epub_on_disk_is_read_and_an_unreadable_one_has_none() {
+    fn the_package_of_an_epub_on_disk_states_everything_in_one_read() {
         let dir = TempDir::new();
         let epub = dir.write_epub(
             "dune.epub",
             "OEBPS/content.opf",
-            &package_document("<dc:title>Dune</dc:title>", ""),
-            &[],
+            &package_document(
+                r#"<dc:title>Dune</dc:title>
+                   <dc:creator>Frank Herbert</dc:creator>
+                   <dc:description>Spice.</dc:description>"#,
+                r#"<item id="front" href="images/front.jpg" media-type="image/jpeg" properties="cover-image"/>"#,
+            ),
+            &[("OEBPS/images/front.jpg", COVER)],
         );
-        let untitled = dir.write_epub(
-            "untitled.epub",
-            "content.opf",
-            &package_document("", ""),
-            &[],
-        );
-        let broken = dir.write("broken.epub", b"not an archive");
+        let mut archive = book_pages::open_archive(&epub).unwrap();
 
-        assert_eq!(title(&epub).as_deref(), Some("Dune"));
-        assert_eq!(title(&untitled), None);
-        assert_eq!(title(&broken), None);
+        let package = read(&mut archive).unwrap();
+
+        assert_eq!(
+            package,
+            Package {
+                path: "OEBPS/content.opf".to_string(),
+                title: Some("Dune".to_string()),
+                creators: vec!["Frank Herbert".to_string()],
+                description: Some("Spice.".to_string()),
+                cover: Some(("images/front.jpg".to_string(), "jpg")),
+                fixed_layout: false,
+                spine: vec!["OEBPS/chapter.xhtml".to_string()],
+            }
+        );
+        assert_eq!(
+            cover_picture(&mut archive, &package).unwrap(),
+            Some((COVER.to_vec(), "jpg")),
+            "the cover from the archive already open"
+        );
+        let silent = dir.write_epub("silent.epub", "content.opf", &package_document("", ""), &[]);
+        let package = read(&mut book_pages::open_archive(&silent).unwrap()).unwrap();
+        assert_eq!(
+            (package.title, package.creators, package.description),
+            (None, vec![], None)
+        );
+    }
+
+    #[test]
+    fn the_spine_lists_its_items_in_its_order_resolved_against_the_package_folder() {
+        let xml = r#"<package><manifest>
+              <item id="two" href="Text/Chapter%202.xhtml" media-type="application/xhtml+xml"/>
+              <item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>
+              <item id="notes" href="../Notes/notes.xhtml" media-type="application/xhtml+xml"/>
+              <item id="away" href="../../away.xhtml" media-type="application/xhtml+xml"/>
+            </manifest>
+            <spine><itemref idref="one"/><itemref idref="two" linear="yes"/>
+              <itemref idref="missing"/><itemref idref="notes" linear="no"/>
+              <itemref idref="away"/></spine></package>"#;
+
+        let hrefs = spine_in(xml).unwrap();
+        let entries: Vec<String> = hrefs
+            .iter()
+            .filter_map(|href| entry_name("OEBPS/content.opf", href))
+            .collect();
+
+        assert_eq!(
+            hrefs,
+            [
+                "Text/one.xhtml",
+                "Text/Chapter%202.xhtml",
+                "../Notes/notes.xhtml",
+                "../../away.xhtml"
+            ],
+            "an itemref naming no item is left out"
+        );
+        assert_eq!(
+            entries,
+            [
+                "OEBPS/Text/one.xhtml",
+                "OEBPS/Text/Chapter 2.xhtml",
+                "Notes/notes.xhtml"
+            ],
+            "one leading out of the archive is left out"
+        );
+    }
+
+    #[test]
+    fn a_book_is_fixed_layout_only_when_its_rendition_layout_is_pre_paginated() {
+        let layout = |metadata: &str| fixed_layout_in(&package_document(metadata, "")).unwrap();
+
+        assert!(layout(
+            r#"<meta property="rendition:layout">pre-paginated</meta>"#
+        ));
+        assert!(layout(
+            r#"<meta property="rendition:layout"> pre-paginated </meta>"#
+        ));
+        assert!(!layout(
+            r#"<meta property="rendition:layout">reflowable</meta>"#
+        ));
+        assert!(!layout(
+            r##"<meta refines="#page-1" property="rendition:layout">pre-paginated</meta>"##
+        ));
+        assert!(!layout(
+            r#"<meta property="rendition:orientation">pre-paginated</meta>"#
+        ));
+        assert!(!layout(""));
     }
 
     #[test]
@@ -759,42 +906,5 @@ mod tests {
         );
         assert_eq!(described("<dc:description/>"), None);
         assert_eq!(described(""), None);
-    }
-
-    #[test]
-    fn the_description_of_an_epub_on_disk_is_read_and_an_unreadable_one_has_none() {
-        let dir = TempDir::new();
-        let epub = dir.write_epub(
-            "dune.epub",
-            "OEBPS/content.opf",
-            &package_document("<dc:description>Spice.</dc:description>", ""),
-            &[],
-        );
-        let silent = dir.write_epub("silent.epub", "content.opf", &package_document("", ""), &[]);
-        let broken = dir.write("broken.epub", b"not an archive");
-
-        assert_eq!(description(&epub).as_deref(), Some("Spice."));
-        assert_eq!(description(&silent), None);
-        assert_eq!(description(&broken), None);
-    }
-
-    #[test]
-    fn the_creators_of_an_epub_on_disk_are_read_and_an_unreadable_one_has_none() {
-        let dir = TempDir::new();
-        let epub = dir.write_epub(
-            "gatsby.epub",
-            "OEBPS/content.opf",
-            &package_document(r#"<dc:creator>Scott F. Fitzgerald</dc:creator>"#, ""),
-            &[],
-        );
-        let broken = dir.write("broken.epub", b"not an archive");
-        let without_package = dir.write_cbz("bare.epub", &[("mimetype", b"application/epub+zip")]);
-
-        assert_eq!(
-            creators(&epub),
-            Some(vec!["Scott F. Fitzgerald".to_string()])
-        );
-        assert_eq!(creators(&broken), None);
-        assert_eq!(creators(&without_package), None, "no container.xml");
     }
 }

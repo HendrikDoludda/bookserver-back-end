@@ -111,7 +111,9 @@ pub(crate) fn folder_pages(folder: &Path) -> Result<Vec<PathBuf>, PageError> {
 }
 
 /// The page images of a CBZ, each with its media type, in the natural order of their names.
-fn archive_pages<R: Read + Seek>(archive: &ZipArchive<R>) -> Vec<(String, &'static str)> {
+pub(crate) fn archive_pages<R: Read + Seek>(
+    archive: &ZipArchive<R>,
+) -> Vec<(String, &'static str)> {
     let mut pages: Vec<(String, &'static str)> = archive
         .file_names()
         // macOS adds a `__MACOSX` folder of `._` copies to the archives it makes.
@@ -165,8 +167,8 @@ pub(crate) fn open_archive(path: &Path) -> Result<ZipArchive<File>, PageError> {
 }
 
 /// The entry `name` of `archive`, read whole; one larger than `max_bytes` is refused.
-pub(crate) fn read_entry(
-    archive: &mut ZipArchive<File>,
+pub(crate) fn read_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, PageError> {
@@ -186,21 +188,6 @@ pub(crate) fn read_entry(
         .map_err(PageError::Unreadable)?;
     if bytes.len() as u64 > max_bytes {
         return Err(too_large());
-    }
-    Ok(bytes)
-}
-
-/// The bytes of the page file at `path`, refused when larger than `max_bytes`.
-pub(crate) fn read_page_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, PageError> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(max_bytes + 1).read_to_end(&mut bytes))
-        .map_err(PageError::Unreadable)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(PageError::PageTooLarge {
-            name: file_name(path).to_string(),
-            max_bytes,
-        });
     }
     Ok(bytes)
 }
@@ -251,22 +238,6 @@ mod tests {
 
     use super::*;
     use crate::test_support::{encoded_image, TempDir};
-
-    #[test]
-    fn a_page_file_is_read_whole_up_to_its_limit_and_refused_past_it() {
-        let dir = TempDir::new();
-        let page = dir.write("Pluto/001.jpg", b"ten bytes!");
-
-        assert_eq!(read_page_file(&page, 10).unwrap(), b"ten bytes!");
-        assert!(matches!(
-            read_page_file(&page, 9),
-            Err(PageError::PageTooLarge { max_bytes: 9, .. })
-        ));
-        assert!(matches!(
-            read_page_file(&dir.path().join("Pluto/002.jpg"), 10),
-            Err(PageError::Unreadable(_))
-        ));
-    }
 
     fn names(paths: &[PathBuf]) -> Vec<&str> {
         paths.iter().map(|path| file_name(path)).collect()

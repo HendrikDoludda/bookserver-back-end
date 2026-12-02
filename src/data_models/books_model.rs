@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
@@ -188,6 +190,8 @@ pub struct BookSummary {
     /// The language's code, such as `de`; `None` while it is unknown.
     pub language: Option<String>,
     pub page_count: Option<i32>,
+    /// A flowing EPUB's words, where a PDF, a comic or a fixed-layout EPUB has its pages.
+    pub word_count: Option<i64>,
     pub series: Option<i64>,
     pub volume_number: Option<i64>,
     /// A whole chapter goes out as an integer — `12`, not `12.0` — which app versions that read
@@ -210,15 +214,26 @@ fn whole_as_integer<S: Serializer>(number: &Option<f64>, serializer: S) -> Resul
     }
 }
 
-/// One book as `GET /books/{id}` answers it: its summary and description, the mode the calling user
-/// opens it in, and their progress in it.
+/// One book as `GET /books/{id}` answers it: its summary, its file's name and its description, the
+/// mode the calling user opens it in, and their progress in it.
 #[derive(Debug, Serialize)]
 pub struct BookDetails {
     #[serde(flatten)]
     pub book: BookSummary,
+    /// The last part of its path — `Hellboy V1.cbz`, an image folder's own name — never a folder
+    /// above it.
+    pub file_name: Option<String>,
     pub description: Option<String>,
     pub reading_mode: ReadingMode,
     pub progress: ReadingProgress,
+}
+
+/// The last part of `file_path` — a file's name, or an image folder's own — never a folder above
+/// it.
+pub fn file_name(file_path: &str) -> Option<String> {
+    Path::new(file_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
 }
 
 /// One book as `GET /series/{id}/books` lists it: its summary, and the calling user's progress in
@@ -381,6 +396,7 @@ impl From<BookMetadata> for BookSummary {
                 .is_some_and(|description| !description.trim().is_empty()),
             language,
             page_count: book.page_count,
+            word_count: book.word_count,
             series: book.series,
             volume_number: book.volume_number,
             chapter_number: book.chapter_number,
@@ -538,6 +554,32 @@ mod tests {
             serde_json::json!({ "library_type": "novels" }),
         );
         assert!(unknown.is_err());
+    }
+
+    #[test]
+    fn a_file_name_is_the_last_part_of_the_path_and_never_a_folder_above_it() {
+        assert_eq!(
+            file_name("/Users/someone/books/Hellboy/Hellboy V1.cbz").as_deref(),
+            Some("Hellboy V1.cbz")
+        );
+        assert_eq!(
+            file_name("/Users/someone/books/Pluto").as_deref(),
+            Some("Pluto"),
+            "an image folder's own name"
+        );
+        assert_eq!(file_name("/"), None);
+    }
+
+    #[test]
+    fn a_summary_carries_the_word_count_beside_the_page_count() {
+        let summary = serde_json::to_value(BookSummary::from(BookMetadata {
+            word_count: Some(81_250),
+            ..scanned_book()
+        }))
+        .unwrap();
+
+        assert_eq!(summary["word_count"], 81_250);
+        assert_eq!(summary["page_count"], serde_json::Value::Null);
     }
 
     #[test]

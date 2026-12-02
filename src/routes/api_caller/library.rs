@@ -15,7 +15,7 @@ use axum::{
 use crate::{
     book_pages::{self, PageContent},
     data_models::books_model::{
-        BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
+        file_name, BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
         LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange,
         ReadingModeChange, ReadingModeSetting, SeriesBook, SeriesChanges, SeriesCoverChoice,
         SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
@@ -205,6 +205,7 @@ pub async fn retrieve_metadata(
         })
         .await?;
     Ok(Json(BookDetails {
+        file_name: file_name(&book.file_path),
         description: book.description.clone(),
         book: BookSummary::from(book),
         reading_mode,

@@ -398,6 +398,7 @@ mod tests {
                     has_description: false,
                     language: None,
                     page_count: None,
+                    word_count: None,
                     series: Some(1),
                     volume_number: None,
                     chapter_number: None,

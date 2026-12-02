@@ -1932,6 +1932,7 @@ mod tests {
                 "has_description": false,
                 "language": null,
                 "page_count": null,
+                "word_count": null,
                 "series": series,
                 "volume_number": 1,
                 "chapter_number": null,
@@ -1952,11 +1953,12 @@ mod tests {
                 conn.execute(
                     "INSERT INTO books (title, author, format, language, cover_image, \
                      description, tags, file_path, page_count, volume_number, chapter_number, \
-                     file_hash, last_modified, file_size, display_title, details_version) \
+                     file_hash, last_modified, file_size, display_title, details_version, \
+                     word_count) \
                      VALUES ('A Quiet Sea', 'R. Writer', 'epub', 'de', \
                      './cover_images/abc123.jpg', 'Twelve chapters', 'sea,quiet', \
                      '/Users/someone/books/A Quiet Sea v03 c12.epub', 240, 3, 12, 'abc123', \
-                     1700000000, 1048576, 'A Quiet Sea, Book Three: The Tide', 1)",
+                     1700000000, 1048576, 'A Quiet Sea, Book Three: The Tide', 1, 81250)",
                     [],
                 )
                 .unwrap();
@@ -1979,9 +1981,11 @@ mod tests {
                 "format": "epub",
                 "tags": ["sea", "quiet"],
                 "has_description": true,
+                "file_name": "A Quiet Sea v03 c12.epub",
                 "description": "Twelve chapters",
                 "language": "de",
                 "page_count": 240,
+                "word_count": 81250,
                 "series": null,
                 "volume_number": 3,
                 "chapter_number": 12,
@@ -1992,6 +1996,8 @@ mod tests {
                 "progress": { "position": null, "total": null, "finished": false },
             })
         );
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("/Users/someone"), "{text}");
     }
 
     #[tokio::test]

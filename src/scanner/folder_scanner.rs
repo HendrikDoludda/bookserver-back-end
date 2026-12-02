@@ -30,18 +30,19 @@ use crate::data_models::scan_model::{
 };
 use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
-use crate::scanner::cover_image_retriever::{cover_for, Covers, DEFAULT_IMAGE};
+use crate::scanner::comic_info;
+use crate::scanner::cover_image_retriever::{Covers, DEFAULT_IMAGE};
+use crate::scanner::file_details::{self, FileDetails, Wanted};
 use crate::scanner::heartbeat::Heartbeat;
-use crate::scanner::{authors, comic_info, descriptions, titles};
 
-/// How much of a file is hashed between two signs of life: a read crawling at 5 KB/s still beats
+/// How much of a file is read between two signs of life: a read crawling at 5 KB/s still beats
 /// well within the 2 minutes after which a scan counts as stalled.
-const HASH_CHUNK: usize = 256 * 1024;
+pub(crate) const HASH_CHUNK: usize = 256 * 1024;
 
-/// Which details the scan reads from a book's file — title, author, description. A stored book read
-/// by an older version has them read once more, without hashing its file; raised whenever the scan
-/// reads more.
-const DETAILS_VERSION: i64 = 1;
+/// Which details the scan reads from a book's file: 1 its title, author and description, 2 also
+/// its length and reading direction, and its cover tried once. A stored book read by an older
+/// version has its file read once more, without hashing it; raised whenever the scan reads more.
+const DETAILS_VERSION: i64 = 2;
 
 // Filename patterns, compiled once on first use and then reused.
 // A keyword and its number may be joined by nothing, a space, `.`, `-` or — for a keyword of two
@@ -569,9 +570,9 @@ fn store(
 }
 
 /// Stores `found` as a new book of the directory: in the row of a book it is a moved copy of,
-/// else in a new one. Its file is read first — hash, cover, reading direction, author,
-/// description, title — and one transaction then finds or makes its series and inserts it, so a
-/// failure leaves neither behind.
+/// else in a new one. Its file is read first — its hash, then its details and cover in one more
+/// read — and one transaction then finds or makes its series and inserts it, so a failure leaves
+/// neither behind.
 fn add(
     db: &Database,
     covers: &Covers,
@@ -596,24 +597,28 @@ fn add(
             return Ok(stored);
         }
     }
-    let cover_image = cover_for(covers, &found.path, &found.format, Some(&contents.hash));
-    let reading_direction = comic_info::reading_direction(&found.format, &found.path);
-    let author =
-        authors::in_file(&found.format, &found.path).unwrap_or_else(|| UNKNOWN_AUTHOR.to_string());
-    let description = descriptions::in_file(&found.format, &found.path);
-    let display_title = titles::in_file(&found.format, &found.path);
+    let existing_cover = covers.existing(&contents.hash);
+    let wanted = Wanted {
+        facts: true,
+        cover: existing_cover.is_none(),
+    };
+    let details = read_details(covers, found, wanted, heartbeat)?;
+    let cover_image = existing_cover.or_else(|| {
+        let picture = details.cover.as_ref()?;
+        covers.write_picture(&contents.hash, picture)
+    });
 
     let mut book = BookMetadata {
         title: parsed.title,
-        display_title,
-        author,
+        display_title: details.title,
+        author: details.author.unwrap_or_else(|| UNKNOWN_AUTHOR.to_string()),
         format: found.format.clone(),
         tags: vec![],
-        description,
+        description: details.description,
         file_path,
         language: BookLanguage::Other("Unknown".to_string()),
-        page_count: None,
-        word_count: None,
+        page_count: details.page_count,
+        word_count: details.word_count,
         cover_image,
         series: None,
         volume_number: parsed.volume_number,
@@ -622,10 +627,10 @@ fn add(
         file_hash: Some(contents.hash),
         last_modified: contents.modified,
         file_size: contents.size,
-        reading_direction,
+        reading_direction: details.reading_direction,
         directory_id: Some(directory_id),
         fingerprint,
-        details_version: DETAILS_VERSION,
+        details_version: if details.measured { DETAILS_VERSION } else { 0 },
     };
     transaction(db, heartbeat, move |conn| {
         // Another scan may have stored it since the check above.
@@ -738,13 +743,14 @@ fn take_over(
 
 /// Brings the stored book up to date with its file: one whose fingerprint is unchanged isn't read,
 /// one only touched takes its new fingerprint and time, and one changed its new contents — under
-/// the same id. Its details — the title, author and description its file states — are read on any
-/// change, and once more, without hashing the file, while its `details_version` is below
-/// `DETAILS_VERSION`; each fills only while the book has none, so one set by hand or a provider
-/// stays. A book without a cover tries again for one. A name that parses differently than when it
-/// was stored — the rules changed since — gives the book its new title and numbers, in the series
-/// of `directory_id` that title finds. A change the row no longer allows when it is written — a
-/// field filled meanwhile — is left out.
+/// the same id. The details its file states — title, author, description — are read on any change,
+/// each filling only while the book has none, so one set by hand or a provider stays; the facts of
+/// its contents — its length, reading direction and a cover it lacks — only when its hash changed.
+/// A book whose `details_version` is below `DETAILS_VERSION` has all of them read once more,
+/// without hashing its file. A name that parses differently than when it was stored — the rules
+/// changed since — gives the book its new title and numbers, in the series of `directory_id` that
+/// title finds. A change the row no longer allows when it is written — a field filled meanwhile — is
+/// left out.
 fn refresh(
     db: &Database,
     covers: &Covers,
@@ -757,48 +763,70 @@ fn refresh(
     let book = &stored.data;
     let mut changes = Changes::default();
     let stale = book.details_version < DETAILS_VERSION;
-    let hash = match &book.file_hash {
-        Some(hash) if fingerprint.is_some() && fingerprint == book.fingerprint => {
-            if stale {
-                openable(found)?;
-                read_details(found, book, &mut changes);
-            }
-            hash.clone()
-        }
-        _ => {
-            let contents = read_contents(found, heartbeat)?;
+    let unchanged =
+        fingerprint.is_some() && fingerprint == book.fingerprint && book.file_hash.is_some();
+    let mut hash = book.file_hash.clone().unwrap_or_default();
+    let mut renewed = false;
+    if !unchanged {
+        let contents = read_contents(found, heartbeat)?;
+        changes.set(
+            BookDatabaseColumns::LastModified,
+            contents.modified.and_then(checked_unix_time),
+        );
+        changes.set(BookDatabaseColumns::Fingerprint, fingerprint);
+        if book.file_hash.as_ref() != Some(&contents.hash) {
+            renewed = true;
+            changes.set(BookDatabaseColumns::FileHash, contents.hash.clone());
             changes.set(
-                BookDatabaseColumns::LastModified,
-                contents.modified.and_then(checked_unix_time),
+                BookDatabaseColumns::FileSize,
+                contents.size.map(|size| size as i64),
             );
-            changes.set(BookDatabaseColumns::Fingerprint, fingerprint);
-            read_details(found, book, &mut changes);
-            if book.file_hash.as_ref() != Some(&contents.hash) {
-                changes.set(BookDatabaseColumns::FileHash, contents.hash.clone());
-                changes.set(
-                    BookDatabaseColumns::FileSize,
-                    contents.size.map(|size| size as i64),
+        }
+        hash = contents.hash;
+    }
+    if !unchanged || stale {
+        let facts = renewed || stale;
+        // Covers are named by the hash: new contents need a cover of their own.
+        let cover_wanted = facts && (renewed || book.cover_image.is_none());
+        let existing_cover = cover_wanted.then(|| covers.existing(&hash)).flatten();
+        let wanted = Wanted {
+            facts,
+            cover: cover_wanted && existing_cover.is_none(),
+        };
+        let details = read_details(covers, found, wanted, heartbeat)?;
+        fill(&mut changes, book, &details);
+        if facts {
+            changes.replace(
+                BookDatabaseColumns::ReadingDirection,
+                &book.reading_direction,
+                details.reading_direction,
+            );
+            if details.measured || renewed {
+                changes.replace(
+                    BookDatabaseColumns::PageCount,
+                    &book.page_count,
+                    details.page_count,
                 );
-                changes.set(
-                    BookDatabaseColumns::ReadingDirection,
-                    comic_info::reading_direction(&found.format, &found.path),
-                );
-                // Covers are named by the hash: new contents need a cover of their own.
-                changes.set(
-                    BookDatabaseColumns::CoverImage,
-                    cover_for(covers, &found.path, &found.format, Some(&contents.hash)),
+                changes.replace(
+                    BookDatabaseColumns::WordCount,
+                    &book.word_count,
+                    details.word_count,
                 );
             }
-            contents.hash
+            // A PDF read without PDFium stays unstamped, so its length comes once PDFium is there.
+            let version = if details.measured { DETAILS_VERSION } else { 0 };
+            changes.replace(
+                BookDatabaseColumns::DetailsVersion,
+                &book.details_version,
+                version,
+            );
         }
-    };
-    if stale {
-        changes.set(BookDatabaseColumns::DetailsVersion, DETAILS_VERSION);
-    }
-    // A cover can come later: once PDFium is installed, say.
-    if book.cover_image.is_none() && !changes.updates() {
-        if let Some(cover) = cover_for(covers, &found.path, &found.format, Some(&hash)) {
-            changes.set(BookDatabaseColumns::CoverImage, Some(cover));
+        if cover_wanted {
+            let cover = existing_cover.or_else(|| {
+                let picture = details.cover.as_ref()?;
+                covers.write_picture(&hash, picture)
+            });
+            changes.replace(BookDatabaseColumns::CoverImage, &book.cover_image, cover);
         }
     }
     let parsed = found.parsed_name();
@@ -844,36 +872,35 @@ fn refresh(
     .map_err(|_| ScanProblem::StoreFailed)
 }
 
-/// Whether `found` can be opened, which neither the walk nor its fingerprint needed: a file whose
-/// permissions keep the server out can still be listed. One that can't is logged.
-fn openable(found: &Found) -> Result<(), ScanProblem> {
-    let opened = match found.format {
-        BookFormat::ImageComic => fs::read_dir(&found.path).map(drop),
-        _ => File::open(&found.path).map(drop),
-    };
-    opened.map_err(|error| {
-        warn!("{:?} can't be read: {error}", found.path);
-        ScanProblem::FileUnreadable
-    })
+/// What `found`'s file states and holds, as `wanted`; `FileUnreadable` when the file system failed
+/// opening or reading it, so the book is read again at the next scan.
+fn read_details(
+    covers: &Covers,
+    found: &Found,
+    wanted: Wanted,
+    heartbeat: &Heartbeat,
+) -> Result<FileDetails, ScanProblem> {
+    file_details::read(
+        &found.path,
+        &found.format,
+        covers.pdfium.as_deref(),
+        wanted,
+        heartbeat,
+    )
+    .map_err(|_| ScanProblem::FileUnreadable)
 }
 
 /// Sets in `changes` each detail its file states that `book` lacks: its title, author and
 /// description.
-fn read_details(found: &Found, book: &BookMetadata, changes: &mut Changes) {
-    if book.display_title.is_none() {
-        if let Some(title) = titles::in_file(&found.format, &found.path) {
-            changes.set(BookDatabaseColumns::DisplayTitle, Some(title));
-        }
+fn fill(changes: &mut Changes, book: &BookMetadata, details: &FileDetails) {
+    if let (None, Some(title)) = (&book.display_title, &details.title) {
+        changes.set(BookDatabaseColumns::DisplayTitle, Some(title.clone()));
     }
-    if book.author == UNKNOWN_AUTHOR {
-        if let Some(author) = authors::in_file(&found.format, &found.path) {
-            changes.set(BookDatabaseColumns::Author, author);
-        }
+    if let (UNKNOWN_AUTHOR, Some(author)) = (book.author.as_str(), &details.author) {
+        changes.set(BookDatabaseColumns::Author, author.clone());
     }
-    if book.description.is_none() {
-        if let Some(description) = descriptions::in_file(&found.format, &found.path) {
-            changes.set(BookDatabaseColumns::Description, Some(description));
-        }
+    if let (None, Some(description)) = (&book.description, &details.description) {
+        changes.set(BookDatabaseColumns::Description, Some(description.clone()));
     }
 }
 
@@ -924,6 +951,18 @@ impl Changes {
 
     fn is_empty(&self) -> bool {
         self.columns.is_empty()
+    }
+
+    /// Sets `column` to `value` when that differs from `stored`.
+    fn replace<T: ToSql + PartialEq + 'static>(
+        &mut self,
+        column: BookDatabaseColumns,
+        stored: &T,
+        value: T,
+    ) {
+        if *stored != value {
+            self.set(column, value);
+        }
     }
 
     /// Whether they change more than the file's fingerprint and time and its details' stamp: what
@@ -2343,7 +2382,7 @@ mod tests {
     }
 
     #[test]
-    fn a_book_without_a_cover_takes_one_as_soon_as_there_is_one() {
+    fn a_book_without_a_cover_tries_for_one_again_only_once_its_contents_change() {
         let dir = TempDir::new();
         let covers = covers_in(&dir);
         let temp = TempDatabase::open();
@@ -2351,20 +2390,49 @@ mod tests {
         let cbz = dir.write_cbz("Berserk v01.cbz", &[("001.jpg", b"not a picture")]);
         store(&temp.db, &covers, directory, &found(&cbz)).unwrap();
         assert_eq!(stored_cover(&temp.db, &cbz), None);
-        assert_eq!(
-            store(&temp.db, &covers, directory, &found(&cbz)),
-            Ok(Stored::Unchanged),
-            "still none to take"
-        );
-
-        // As if extracted by a newer server, or by PDFium installed since.
+        // A cover under its hash, as a newer server would have extracted it: not looked for.
         let hash = stored_row(&temp.db, &cbz).1;
         fs::create_dir_all(&covers.folder).unwrap();
         fs::write(covers.path_of(&format!("{hash}.png")), png(2, 3)).unwrap();
-        let again = store(&temp.db, &covers, directory, &found(&cbz));
 
+        let again = store(&temp.db, &covers, directory, &found(&cbz));
+        set_time(&cbz, 300);
+        let touched = store(&temp.db, &covers, directory, &found(&cbz));
+        let unlooked = stored_cover(&temp.db, &cbz);
+        let page = png(4, 5);
+        dir.write_cbz("Berserk v01.cbz", &[("001.png", &page)]);
+        let changed = store(&temp.db, &covers, directory, &found(&cbz));
+
+        assert_eq!(again, Ok(Stored::Unchanged));
+        assert_eq!(touched, Ok(Stored::Unchanged));
+        assert_eq!(unlooked, None, "not tried again while its contents stay");
+        assert_eq!(changed, Ok(Stored::Updated(None)));
+        let cover = stored_cover(&temp.db, &cbz).expect("a cover of its new contents");
+        assert_eq!(fs::read(covers.path_of(&cover)).unwrap(), page);
+    }
+
+    #[test]
+    fn a_pdf_read_without_pdfium_stays_unread_and_takes_its_cover_once_there_is_one() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let pdf = dir.write("Berserk v01.pdf", b"%PDF-1.7 tiny");
+        store(&temp.db, &covers, directory, &found(&pdf)).unwrap();
+        let unread = stored_details(&temp.db, &pdf);
+        let still = store(&temp.db, &covers, directory, &found(&pdf));
+
+        // As if rendered by PDFium installed since, for another copy of the file.
+        let hash = stored_row(&temp.db, &pdf).1;
+        fs::create_dir_all(&covers.folder).unwrap();
+        fs::write(covers.path_of(&format!("{hash}.jpg")), png(2, 3)).unwrap();
+        let again = store(&temp.db, &covers, directory, &found(&pdf));
+
+        assert_eq!(unread, (None, 0), "its length needs PDFium");
+        assert_eq!(still, Ok(Stored::Unchanged));
         assert_eq!(again, Ok(Stored::Updated(None)));
-        assert_eq!(stored_cover(&temp.db, &cbz), Some(format!("{hash}.png")));
+        assert_eq!(stored_cover(&temp.db, &pdf), Some(format!("{hash}.jpg")));
+        assert_eq!(stored_details(&temp.db, &pdf), (None, 0), "still unread");
     }
 
     #[test]
@@ -3693,7 +3761,11 @@ mod tests {
             titled("The Lantern Keepers, Volume 1: The First Wick")
         );
         assert_eq!(stored_details(&temp.db, &cbz), titled("Lights Out"));
-        assert_eq!(stored_details(&temp.db, &pdf), (None, DETAILS_VERSION));
+        assert_eq!(
+            stored_details(&temp.db, &pdf),
+            (None, 0),
+            "read once PDFium is there"
+        );
         assert_eq!(stored_details(&temp.db, &silent), (None, DETAILS_VERSION));
         assert_eq!(
             title_and_volume(&temp.db, &epub),
@@ -3984,5 +4056,144 @@ mod tests {
 
         assert_eq!(outcome, Ok(Stored::Unchanged));
         assert_eq!(count(&temp.db, "books"), 0);
+    }
+
+    /// The page and word counts stored for the book at `file_path`.
+    fn stored_length(db: &Database, file_path: &Path) -> (Option<i64>, Option<i64>) {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT page_count, word_count FROM books WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    const FIXED_LAYOUT: &str = r#"<meta property="rendition:layout">pre-paginated</meta>"#;
+
+    #[test]
+    fn a_new_book_is_stored_with_its_pages_or_its_words() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let cbz = dir.write_cbz(
+            "Berserk v01.cbz",
+            &[("001.png", &png(2, 3)), ("002.png", &png(2, 3))],
+        );
+        dir.write("Pluto/1.png", &png(2, 3));
+        dir.write("Pluto/2.png", &png(2, 3));
+        dir.write("Pluto/3.png", &png(2, 3));
+        let pluto = dir.path().join("Pluto");
+        let flowing = dir.write_epub_chapters(
+            "Dune.epub",
+            "",
+            &["<p>Three words here.</p>", "<p>Two more.</p>"],
+        );
+        let fixed = dir.write_epub_chapters("Cookbook.epub", FIXED_LAYOUT, &["", "", ""]);
+        let pdf = dir.write("Article.pdf", b"%PDF-1.7 tiny");
+
+        for book in [
+            found(&cbz),
+            folder(&pluto),
+            found(&flowing),
+            found(&fixed),
+            found(&pdf),
+        ] {
+            store(&temp.db, &covers, directory, &book).unwrap();
+        }
+
+        assert_eq!(stored_length(&temp.db, &cbz), (Some(2), None));
+        assert_eq!(stored_length(&temp.db, &pluto), (Some(3), None));
+        assert_eq!(stored_length(&temp.db, &flowing), (None, Some(5)));
+        assert_eq!(stored_length(&temp.db, &fixed), (Some(3), None));
+        assert_eq!(stored_length(&temp.db, &pdf), (None, None), "no PDFium");
+    }
+
+    #[test]
+    fn a_touched_book_is_not_measured_again_but_a_changed_one_is() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dir.write_epub_chapters("Dune.epub", "", &["<p>Three words here.</p>"]);
+        set_time(&epub, 100);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        // A count no reading of the file gives.
+        sql(&temp.db, "UPDATE books SET word_count = 999");
+
+        set_time(&epub, 200);
+        let touched = store(&temp.db, &covers, directory, &found(&epub));
+        let after_touch = stored_length(&temp.db, &epub);
+        dir.write_epub_chapters("Dune.epub", "", &["<p>Now four words here.</p>"]);
+        let changed = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(touched, Ok(Stored::Unchanged));
+        assert_eq!(after_touch, (None, Some(999)), "not decompressed again");
+        assert_eq!(changed, Ok(Stored::Updated(None)));
+        assert_eq!(stored_length(&temp.db, &epub), (None, Some(4)));
+    }
+
+    #[test]
+    fn a_book_whose_details_are_stale_gets_its_length_and_direction_without_its_file_hashed() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let cbz = dir.write_cbz(
+            "Berserk v01.cbz",
+            &[
+                ("001.png", &png(2, 3)),
+                ("002.png", &png(2, 3)),
+                ("ComicInfo.xml", RIGHT_TO_LEFT),
+            ],
+        );
+        store(&temp.db, &covers, directory, &found(&cbz)).unwrap();
+        // As a scan of details version 1 left the book; hashing the file would replace the
+        // stand-in hash.
+        sql(
+            &temp.db,
+            "UPDATE books SET page_count = NULL, reading_direction = NULL, \
+             details_version = 1, file_hash = 'stand-in'",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&cbz));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        assert_eq!(stored_length(&temp.db, &cbz), (Some(2), None));
+        assert_eq!(stored_direction(&temp.db, &cbz).as_deref(), Some("rtl"));
+        assert_eq!(stored_details(&temp.db, &cbz).1, DETAILS_VERSION);
+        assert_eq!(stored_row(&temp.db, &cbz).1, "stand-in", "not hashed");
+    }
+
+    #[test]
+    fn a_new_book_is_read_once_beside_its_hashing() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let cbz = dir.write_cbz(
+            "Berserk v01.cbz",
+            &[
+                ("001.png", &png(2, 3)),
+                (
+                    "ComicInfo.xml",
+                    b"<ComicInfo><Title>Black Swordsman</Title><Writer>Kentaro Miura</Writer>\
+                      <Summary>Guts.</Summary><Manga>YesAndRightToLeft</Manga></ComicInfo>",
+                ),
+            ],
+        );
+
+        store(&temp.db, &covers, directory, &found(&cbz)).unwrap();
+
+        assert_eq!(stored_details(&temp.db, &cbz), titled("Black Swordsman"));
+        assert_eq!(stored_author(&temp.db, &cbz), "Kentaro Miura");
+        assert_eq!(stored_description(&temp.db, &cbz).as_deref(), Some("Guts."));
+        assert_eq!(stored_direction(&temp.db, &cbz).as_deref(), Some("rtl"));
+        assert_eq!(stored_length(&temp.db, &cbz), (Some(1), None));
+        assert!(stored_cover(&temp.db, &cbz).is_some());
     }
 }

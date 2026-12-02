@@ -454,6 +454,42 @@ impl TempDir {
         entries.extend_from_slice(files);
         self.write_cbz(relative, &entries)
     }
+
+    /// Writes an EPUB to `relative` whose package document states `metadata` and whose spine lists
+    /// a chapter for each of `bodies`, in order, holding that body. Answers the book's path.
+    pub fn write_epub_chapters(&self, relative: &str, metadata: &str, bodies: &[&str]) -> PathBuf {
+        let items: String = (0..bodies.len())
+            .map(|n| {
+                format!(r#"<item id="c{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>"#)
+            })
+            .collect();
+        let spine: String = (0..bodies.len())
+            .map(|n| format!(r#"<itemref idref="c{n}"/>"#))
+            .collect();
+        let package = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">{metadata}</metadata>
+  <manifest>{items}</manifest>
+  <spine>{spine}</spine>
+</package>"#
+        );
+        let chapters: Vec<(String, String)> = bodies
+            .iter()
+            .enumerate()
+            .map(|(n, body)| {
+                let xhtml = format!(
+                    r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter {n}</title></head><body>{body}</body></html>"#
+                );
+                (format!("c{n}.xhtml"), xhtml)
+            })
+            .collect();
+        let files: Vec<(&str, &[u8])> = chapters
+            .iter()
+            .map(|(name, xhtml)| (name.as_str(), xhtml.as_bytes()))
+            .collect();
+        self.write_epub(relative, "content.opf", &package, &files)
+    }
 }
 
 /// An EPUB's package document listing `metadata` and `manifest`, besides one chapter. It states no

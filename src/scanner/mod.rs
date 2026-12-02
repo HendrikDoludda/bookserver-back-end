@@ -3,9 +3,11 @@ pub mod comic_info;
 pub mod cover_image_retriever;
 pub mod descriptions;
 pub mod epub_package;
+pub mod file_details;
 pub mod folder_scanner;
 pub mod folder_watch;
 pub mod heartbeat;
+pub mod lengths;
 pub mod scan_jobs;
 pub mod titles;
 
