@@ -351,16 +351,17 @@ fn lead_text(extract: &str) -> Option<String> {
 }
 
 /// A volume of a series, as Wikidata numbers it: an item that is part of the series, its number
-/// in it — a whole one — and its English Wikipedia article.
+/// in it — a whole one — and its English name and English Wikipedia article, at least one of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
     pub number: i64,
-    pub article: String,
+    pub name: Option<String>,
+    pub article: Option<String>,
 }
 
-/// The volumes of the series `series_item` that have an English Wikipedia article and a whole
-/// number in it — the first `MOST_PARTS` items whose part-of-the-series (P179) names it, read
-/// `ITEMS_AT_ONCE` at a time — by number, each number once.
+/// The volumes of the series `series_item` that have a whole number in it and an English name or
+/// Wikipedia article — the first `MOST_PARTS` items whose part-of-the-series (P179) names it, read
+/// `ITEMS_AT_ONCE` at a time — by number, each number once: of two, the first with an article.
 pub async fn parts(
     endpoint: &Endpoint,
     series_item: &str,
@@ -392,7 +393,9 @@ pub async fn parts(
         let request = [
             ("action", "wbgetentities"),
             ("ids", ids.as_str()),
-            ("props", "claims|sitelinks"),
+            ("props", "labels|claims|sitelinks"),
+            ("languages", "en"),
+            ("languagefallback", "1"),
             ("sitefilter", "enwiki"),
             ("format", "json"),
         ];
@@ -403,10 +406,14 @@ pub async fn parts(
                 .entities
                 .get(id)
                 .and_then(|entity| part_of(entity, series_item));
-            if let Some(part) = part {
-                if !parts.iter().any(|kept| kept.number == part.number) {
-                    parts.push(part);
-                }
+            let Some(part) = part else {
+                continue;
+            };
+            match parts.iter_mut().find(|kept| kept.number == part.number) {
+                // Only an article describes a volume; a name alone mustn't cost it that.
+                Some(kept) if kept.article.is_none() && part.article.is_some() => *kept = part,
+                Some(_) => {}
+                None => parts.push(part),
             }
         }
     }
@@ -415,14 +422,17 @@ pub async fn parts(
 }
 
 /// `entity` as a part of the series `series_item`: the whole number its part-of-the-series
-/// statement for that series gives, and its English Wikipedia article; `None` without either.
+/// statement for that series gives, and its English name and Wikipedia article; `None` without a
+/// number, or without both of them.
 fn part_of(entity: &Value, series_item: &str) -> Option<Part> {
-    let article = trimmed(
-        entity
-            .pointer("/sitelinks/enwiki/title")?
-            .as_str()?
-            .to_string(),
-    )?;
+    let name = english_label(entity);
+    let article = entity
+        .pointer("/sitelinks/enwiki/title")
+        .and_then(Value::as_str)
+        .and_then(|title| trimmed(title.to_string()));
+    if name.is_none() && article.is_none() {
+        return None;
+    }
     let number = entity
         .pointer(&format!("/claims/{PART_OF_THE_SERIES}"))?
         .as_array()?
@@ -449,7 +459,11 @@ fn part_of(entity: &Value, series_item: &str) -> Option<Part> {
                         .ok()
                 })
         })?;
-    Some(Part { number, article })
+    Some(Part {
+        number,
+        name,
+        article,
+    })
 }
 
 /// The leads of the English Wikipedia articles `articles`, by the title asked — `LEADS_AT_ONCE` at
@@ -1490,8 +1504,15 @@ mod tests {
     fn part(number: i64, article: &str) -> Part {
         Part {
             number,
-            article: article.to_string(),
+            name: None,
+            article: Some(article.to_string()),
         }
+    }
+
+    /// `item` with `name` as its English label, as `wbgetentities` answers it with `languages=en`.
+    fn named(mut item: Value, name: &str) -> Value {
+        item["labels"] = json!({ "en": { "language": "en", "value": name } });
+        item
     }
 
     #[tokio::test]
@@ -1534,7 +1555,79 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_part_needs_a_whole_number_in_this_very_series_and_an_article() {
+    async fn a_part_is_named_by_its_english_label_and_needs_a_name_or_an_article() {
+        let stub = parts_stub(vec![
+            named(
+                part_item("Q1", "Q8337", "1", "normal", Some("Philosopher's Stone")),
+                "Harry Potter and the Philosopher's Stone",
+            ),
+            named(
+                part_item("Q2", "Q8337", "2", "normal", None),
+                "  Named Only  ",
+            ),
+            part_item("Q3", "Q8337", "3", "normal", None),
+        ])
+        .await;
+
+        let parts = parts(&endpoint_at(&stub), "Q8337", Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            parts,
+            [
+                Part {
+                    number: 1,
+                    name: Some("Harry Potter and the Philosopher's Stone".to_string()),
+                    article: Some("Philosopher's Stone".to_string()),
+                },
+                Part {
+                    number: 2,
+                    name: Some("Named Only".to_string()),
+                    article: None,
+                },
+            ],
+            "one with neither is no part"
+        );
+        let asked = &uris(&stub)[1];
+        assert_eq!(
+            parameter(asked, "props").as_deref(),
+            Some("labels|claims|sitelinks")
+        );
+        assert_eq!(parameter(asked, "languages").as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn of_two_parts_with_one_number_the_first_with_an_article_is_kept() {
+        let stub = parts_stub(vec![
+            named(part_item("Q1", "Q8337", "1", "normal", None), "An edition"),
+            named(
+                part_item("Q2", "Q8337", "1", "normal", Some("Philosopher's Stone")),
+                "The book",
+            ),
+            named(
+                part_item("Q3", "Q8337", "1", "normal", Some("Another article")),
+                "Another",
+            ),
+        ])
+        .await;
+
+        let parts = parts(&endpoint_at(&stub), "Q8337", Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            parts,
+            [Part {
+                number: 1,
+                name: Some("The book".to_string()),
+                article: Some("Philosopher's Stone".to_string()),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_part_needs_a_whole_number_in_this_very_series() {
         let mut two_series = part_item("Q7", "Q1", "9", "normal", Some("Both"));
         two_series["claims"]["P179"]
             .as_array_mut()
@@ -1562,7 +1655,8 @@ mod tests {
         assert_eq!(
             parts,
             [part(1, "Philosopher's Stone"), part(3, "Both")],
-            "no half number, no article missing, no other series, nothing deprecated, a number once"
+            "no half number, none without a name and an article, no other series, nothing \
+             deprecated, a number once"
         );
     }
 

@@ -17,3 +17,12 @@ with `PASTE_LIBRARY_ID` the `id` of the library that folder fills, from
 - [ ] Moth Patrol's issues answer `"Lights Out"`, `"Wing Check"` and `"The Big Lamp"`: `curl http://localhost:8080/api/v1/series/PASTE_MOTH_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] A second scan reads nothing again: its `last` shows `"updated":0` — the scan command above, then [`scan-status`](run-deploy/local.md#commands)
 - [ ] A renamed file keeps its series, its `id` and its display title. Rename it — `mv "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers Vol. 2.epub" "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers v02.epub"` — and wait for the watcher's scan, some 10 s; the Lantern Keepers' list above still holds volume 2 under the same `id`, with `"display_title":"The Lantern Keepers, Volume 2: Oil and Ash"`. Then rename it back: `mv "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers v02.epub" "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers Vol. 2.epub"`
+
+## Volumes' names
+
+`Volume descriptions/Untitled copies` holds copies of the four Harry Potter test books without a
+`dc:title`; they join the series "Harry Potter" as its volumes 1 to 4. `PASTE_HP_SERIES_ID` is
+that series' `id`, from the series list above. Restart the server first, as above.
+
+- [ ] Once the watcher scanned the new folder — or after the scan command above — Harry Potter holds eight books: the four copies answer `"display_title":null`, the four originals `"Harry Potter 01 (test file)"` and so on: `curl http://localhost:8080/api/v1/series/PASTE_HP_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] Confirming the series' Wikidata match again names the copies by their volumes, and leaves the originals their own titles. Confirm it — `curl -X PUT http://localhost:8080/api/v1/series/PASTE_HP_SERIES_ID/metadata_source -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -H 'Content-Type: application/json' -d '{"external_id":"Q8337","provider":"wikidata"}' -w ' %{http_code}\n'` — and some 30 s later, as the server asks Wikidata at its pace, the books command above shows the copies with `"display_title":"Harry Potter and the Philosopher's Stone"`, `"Harry Potter and the Chamber of Secrets"`, `"Harry Potter and the Prisoner of Azkaban"` and `"Harry Potter and the Goblet of Fire"`

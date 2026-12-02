@@ -105,7 +105,7 @@ async fn run(
                     db_metadata::unmatched_series(conn, library_id)?,
                     // Listed now, so a series this pass matches — described with its match — isn't
                     // asked again.
-                    db_metadata::matched_with_undescribed_volumes(conn, library_id)?,
+                    db_metadata::matched_with_unfilled_volumes(conn, library_id)?,
                 ),
                 BulkPassMode::Rematch => {
                     (db_metadata::rematch_series(conn, library_id)?, Vec::new())
@@ -114,7 +114,7 @@ async fn run(
         })
         .await;
     // Logged where it became a `DatabaseError`.
-    let Ok((series_ids, undescribed)) = listed else {
+    let Ok((series_ids, unfilled)) = listed else {
         return BulkPassOutcome::Failed;
     };
 
@@ -163,7 +163,7 @@ async fn run(
         }
         reporter.report(progress);
     }
-    describe_matched(&db, &providers, undescribed, &given_up).await;
+    describe_matched(&db, &providers, unfilled, &given_up).await;
     if given_up.is_empty() {
         BulkPassOutcome::Completed
     } else {

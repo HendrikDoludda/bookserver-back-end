@@ -41,6 +41,7 @@ use contact::Contact;
 use cover::{CoverHost, FetchedCover};
 use http::Endpoint;
 use provider_keys::{ProviderKey, ProviderKeyCipher, SealedKey};
+use volumes::{VolumeDetails, VolumesWanted};
 
 /// An admin's request answers within this, waited or not; an app gives up not much later.
 const ADMIN_WAIT: Duration = Duration::from_secs(10);
@@ -142,7 +143,7 @@ impl MetadataProvider {
         }
     }
 
-    /// Whether it describes a series' volumes one by one, which `volume_descriptions` asks for.
+    /// Whether it describes a series' volumes one by one, which `volume_details` asks for.
     pub fn describes_volumes(self) -> bool {
         self == MetadataProvider::Wikidata
     }
@@ -617,42 +618,54 @@ impl MetadataProviders {
         cached(db, series.provider(), key, now, kept, ask).await
     }
 
-    /// The description its provider gives each of `wanted`, numbers of the series' volumes, as
-    /// `(number, description)`: through the series' entry `external_id`, its parts and their
-    /// descriptions kept for 30 days like any answer. None from a provider that describes no
-    /// volumes.
-    pub async fn volume_descriptions(
+    /// What its provider gives the series' volumes `wanted` asks for — each one's name, or its
+    /// description, or both — through the series' entry `external_id`, its parts and their
+    /// descriptions kept for 30 days like any answer; a volume it gives nothing is left out. None
+    /// from a provider that describes no volumes.
+    pub async fn volume_details(
         &self,
         db: &Arc<Database>,
         series: &ClearedSeries,
         external_id: &str,
-        wanted: &[i64],
+        wanted: &VolumesWanted,
         caller: Caller,
         now: SystemTime,
-    ) -> Result<Vec<(i64, String)>, AppErrors> {
+    ) -> Result<Vec<VolumeDetails>, AppErrors> {
         match series.provider() {
             MetadataProvider::Wikidata => {
-                let key = request_key(series, "parts", external_id);
+                let kind = format!("parts.{PARTS_VERSION}");
+                let key = request_key(series, &kind, external_id);
                 let ask = wikidata::parts(&self.wikidata, external_id, caller);
                 let parts = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
-                let matched: Vec<&wikidata::Part> = parts
+                let wants_name = |part: &wikidata::Part| wanted.names.contains(&part.number);
+                let wants_description =
+                    |part: &wikidata::Part| wanted.descriptions.contains(&part.number);
+                let mut articles: Vec<String> = parts
                     .iter()
-                    .filter(|part| wanted.contains(&part.number))
+                    .filter(|part| wants_description(part))
+                    .filter_map(|part| part.article.clone())
                     .collect();
-                if matched.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let mut articles: Vec<String> =
-                    matched.iter().map(|part| part.article.clone()).collect();
                 articles.sort();
                 articles.dedup();
-                let key = request_key(series, "leads", &articles.join("|"));
-                let ask = wikidata::leads(&self.wikipedia, &articles, caller);
-                let leads: HashMap<String, String> =
-                    cached(db, series.provider(), key, now, Kept::Use, ask).await?;
-                Ok(matched
-                    .into_iter()
-                    .filter_map(|part| Some((part.number, leads.get(&part.article)?.clone())))
+                let leads: HashMap<String, String> = if articles.is_empty() {
+                    HashMap::new()
+                } else {
+                    let key = request_key(series, "leads", &articles.join("|"));
+                    let ask = wikidata::leads(&self.wikipedia, &articles, caller);
+                    cached(db, series.provider(), key, now, Kept::Use, ask).await?
+                };
+                Ok(parts
+                    .iter()
+                    .map(|part| VolumeDetails {
+                        number: part.number,
+                        name: part.name.clone().filter(|_| wants_name(part)),
+                        description: part
+                            .article
+                            .as_ref()
+                            .filter(|_| wants_description(part))
+                            .and_then(|article| leads.get(article).cloned()),
+                    })
+                    .filter(|volume| volume.name.is_some() || volume.description.is_some())
                     .collect())
             }
             // Their issues' descriptions wait for a live look at their issue lists (86).
@@ -774,6 +787,10 @@ impl MetadataProviders {
 
 /// Raised whenever `Candidate` gains a field, so an answer kept without it is asked again.
 const ANSWER_VERSION: u32 = 2;
+
+/// Raised whenever `wikidata::Part` gains a field, so parts kept without it are asked again, while
+/// every other kept answer stays.
+const PARTS_VERSION: u32 = 2;
 
 /// The key a lookup's answer is kept under: what was asked — `kind` — and `detail`. A lookup that
 /// includes adult entries has keys of its own, as its answers differ, and so has one for other

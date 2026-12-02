@@ -1,6 +1,6 @@
 //! A matched series' books described one by one: the volumes its provider knows by number, and
-//! the description each gives a book of that number that has none — never over one it has, from
-//! its file, by hand or before.
+//! the name and description each gives a book of that number that has none — never over one it
+//! has, from its file, by hand or before.
 
 use std::{sync::Arc, time::SystemTime};
 
@@ -10,9 +10,33 @@ use tokio::task::JoinHandle;
 use super::{Caller, ClearedSeries, MetadataProviders};
 use crate::{db::Database, error_types::AppErrors, error_types::DatabaseError};
 
+/// What a series' volumes are asked for, by number, each once, smallest first: the volumes of its
+/// books still without a display title, and of those still without a description.
+#[derive(Debug, Default, PartialEq)]
+pub struct VolumesWanted {
+    pub names: Vec<i64>,
+    pub descriptions: Vec<i64>,
+}
+
+/// What a provider gives one of a series' volumes: its name and its description, each where it
+/// was asked for and the provider knows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeDetails {
+    pub number: i64,
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// How many books took their volume's name, and how many its description.
+#[derive(Debug, Default, PartialEq)]
+pub struct Filled {
+    pub named: usize,
+    pub described: usize,
+}
+
 /// Describes the series' books from the volumes of its provider's entry `external_id`: each book
-/// still without a description takes the one its volume number's has. Asks the provider nothing
-/// when every numbered book has one. Answers how many books took one.
+/// still without a display title takes its volume number's name, and each still without a
+/// description its description. Asks the provider nothing when every numbered book has both.
 pub async fn describe(
     db: &Arc<Database>,
     providers: &MetadataProviders,
@@ -20,22 +44,22 @@ pub async fn describe(
     external_id: &str,
     caller: Caller,
     now: SystemTime,
-) -> Result<usize, AppErrors> {
+) -> Result<Filled, AppErrors> {
     let series_id = series.series_id();
     let wanted = Arc::clone(db)
-        .read(move |conn| Ok(undescribed_volumes(conn, series_id)?))
+        .read(move |conn| Ok(unfilled_volumes(conn, series_id)?))
         .await?;
-    if wanted.is_empty() {
-        return Ok(0);
+    if wanted == VolumesWanted::default() {
+        return Ok(Filled::default());
     }
-    let described = providers
-        .volume_descriptions(db, series, external_id, &wanted, caller, now)
+    let details = providers
+        .volume_details(db, series, external_id, &wanted, caller, now)
         .await?;
-    if described.is_empty() {
-        return Ok(0);
+    if details.is_empty() {
+        return Ok(Filled::default());
     }
     Arc::clone(db)
-        .transact(move |conn| Ok(fill(conn, series_id, &described)?))
+        .transact(move |conn| Ok(fill(conn, series_id, &details)?))
         .await
 }
 
@@ -62,12 +86,16 @@ pub fn describe_in_background(
 }
 
 /// Logs how describing the series' volumes went.
-pub fn log_described(series: &ClearedSeries, described: Result<usize, AppErrors>) {
+pub fn log_described(series: &ClearedSeries, filled: Result<Filled, AppErrors>) {
     let (id, provider) = (series.series_id(), series.provider().as_str());
-    match described {
-        Ok(0) => {}
-        Ok(count) => tracing::info!(
-            "{count} books of series {id} took their volume's description from {provider}"
+    match filled {
+        Ok(Filled {
+            named: 0,
+            described: 0,
+        }) => {}
+        Ok(Filled { named, described }) => tracing::info!(
+            "Books of series {id} took their volume's details from {provider}: \
+             {named} a name, {described} a description"
         ),
         Err(err) => {
             tracing::warn!("The volumes of series {id} couldn't be described by {provider}: {err}")
@@ -75,48 +103,79 @@ pub fn log_described(series: &ClearedSeries, described: Result<usize, AppErrors>
     }
 }
 
-/// The volume numbers of the series' books without a description, each once, smallest first.
-fn undescribed_volumes(conn: &Connection, series_id: i64) -> Result<Vec<i64>, DatabaseError> {
-    conn.prepare(
-        "SELECT DISTINCT volume_number FROM books \
-         WHERE series = ?1 AND volume_number IS NOT NULL \
-         AND (description IS NULL OR trim(description) = '') \
-         ORDER BY volume_number",
-    )
-    .and_then(|mut statement| {
-        statement
-            .query_map([series_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()
+/// The volumes of the series' books still without a display title, and of those still without a
+/// description.
+fn unfilled_volumes(conn: &Connection, series_id: i64) -> Result<VolumesWanted, DatabaseError> {
+    let volumes: Vec<(i64, bool, bool)> = conn
+        .prepare(
+            "SELECT volume_number, \
+             MAX(display_title IS NULL OR trim(display_title) = ''), \
+             MAX(description IS NULL OR trim(description) = '') \
+             FROM books WHERE series = ?1 AND volume_number IS NOT NULL \
+             GROUP BY volume_number ORDER BY volume_number",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([series_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect()
+        })
+        .map_err(crate::database_related_scripts::db::logged(
+            "reading",
+            "books",
+            DatabaseError::QueryFailure,
+        ))?;
+    let numbers = |wants: fn(&(i64, bool, bool)) -> bool| {
+        volumes
+            .iter()
+            .filter(|volume| wants(volume))
+            .map(|(number, _, _)| *number)
+            .collect()
+    };
+    Ok(VolumesWanted {
+        names: numbers(|(_, untitled, _)| *untitled),
+        descriptions: numbers(|(_, _, undescribed)| *undescribed),
     })
-    .map_err(crate::database_related_scripts::db::logged(
-        "reading",
-        "books",
-        DatabaseError::QueryFailure,
-    ))
 }
 
-/// Gives each book of the series still without a description the one of `described` its volume
-/// number has — checked as it is written, so one that took a description meanwhile keeps it.
-/// Answers how many took one.
+/// Gives each book of the series still without a display title the name of `details` its volume
+/// number has, and each still without a description the description — checked as they are
+/// written, so a book that took either meanwhile keeps it.
 fn fill(
     conn: &Connection,
     series_id: i64,
-    described: &[(i64, String)],
-) -> Result<usize, DatabaseError> {
-    let mut filled = 0;
-    for (number, description) in described {
-        filled += conn
-            .execute(
-                "UPDATE books SET description = ?1 \
-                 WHERE series = ?2 AND volume_number = ?3 \
-                 AND (description IS NULL OR trim(description) = '')",
-                params![description, series_id, number],
-            )
-            .map_err(crate::database_related_scripts::db::logged(
-                "updating",
-                "books",
-                DatabaseError::UpdatingFailure,
-            ))?;
+    details: &[VolumeDetails],
+) -> Result<Filled, DatabaseError> {
+    let failed = || {
+        crate::database_related_scripts::db::logged(
+            "updating",
+            "books",
+            DatabaseError::UpdatingFailure,
+        )
+    };
+    let mut filled = Filled::default();
+    for volume in details {
+        if let Some(name) = &volume.name {
+            filled.named += conn
+                .execute(
+                    "UPDATE books SET display_title = ?1 \
+                     WHERE series = ?2 AND volume_number = ?3 \
+                     AND (display_title IS NULL OR trim(display_title) = '')",
+                    params![name, series_id, volume.number],
+                )
+                .map_err(failed())?;
+        }
+        if let Some(description) = &volume.description {
+            filled.described += conn
+                .execute(
+                    "UPDATE books SET description = ?1 \
+                     WHERE series = ?2 AND volume_number = ?3 \
+                     AND (description IS NULL OR trim(description) = '')",
+                    params![description, series_id, volume.number],
+                )
+                .map_err(failed())?;
+        }
     }
     Ok(filled)
 }
@@ -134,7 +193,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        metadata::{clear_with_provider, MetadataProvider},
+        database_related_scripts::db_metadata,
+        db::convert_system_time_to_unix_time,
+        metadata::{clear_with_provider, request_key, MetadataProvider},
         test_support::{ProviderStub, TempDatabase},
     };
 
@@ -150,8 +211,8 @@ mod tests {
         (StatusCode::OK, body.to_string()).into_response()
     }
 
-    /// Wikidata's and Wikipedia's stand-in for Harry Potter (Q8337): its parts 1 to 3, and each
-    /// article's lead.
+    /// Wikidata's and Wikipedia's stand-in for Harry Potter (Q8337): its parts 1 to 3, each with
+    /// its English name and article, and each article's lead.
     async fn harry_potter() -> ProviderStub {
         ProviderStub::routing(|uri| {
             if uri.starts_with("/wikipedia/") {
@@ -169,6 +230,7 @@ mod tests {
             }
             let part = |number: &str, article: &str| {
                 json!({
+                    "labels": { "en": { "language": "en", "value": format!("Harry Potter and the {article}") } },
                     "claims": { "P179": [{
                         "mainsnak": { "datavalue": { "value": { "id": "Q8337" } } },
                         "rank": "normal",
@@ -186,12 +248,20 @@ mod tests {
         .await
     }
 
-    /// A series of `temp` in a books library, its books — by volume number and description —
-    /// `books`, cleared for Wikidata.
-    fn series_with(temp: &TempDatabase, books: &[(Option<i64>, Option<&str>)]) -> ClearedSeries {
-        let books: Vec<(Option<i64>, Option<String>)> = books
+    /// A book of a series: its volume number, its description and its display title.
+    type Book<'a> = (Option<i64>, Option<&'a str>, Option<&'a str>);
+
+    /// A series of `temp` in a books library, holding `books`, cleared for Wikidata.
+    fn series_with(temp: &TempDatabase, books: &[Book]) -> ClearedSeries {
+        let books: Vec<(Option<i64>, Option<String>, Option<String>)> = books
             .iter()
-            .map(|(volume, description)| (*volume, description.map(str::to_string)))
+            .map(|(volume, description, title)| {
+                (
+                    *volume,
+                    description.map(str::to_string),
+                    title.map(str::to_string),
+                )
+            })
             .collect();
         temp.db
             .setup_new_transaction(move |conn| {
@@ -211,12 +281,19 @@ mod tests {
                     [series],
                 )
                 .unwrap();
-                for (index, (volume, description)) in books.iter().enumerate() {
+                for (index, (volume, description, title)) in books.iter().enumerate() {
                     conn.execute(
                         "INSERT INTO books (title, author, format, language, tags, file_path, \
-                         series, volume_number, description) \
-                         VALUES ('Harry Potter', 'J. K. Rowling', 'epub', 'en', '', ?1, ?2, ?3, ?4)",
-                        params![format!("/books/hp{index}.epub"), series, volume, description],
+                         series, volume_number, description, display_title) \
+                         VALUES ('Harry Potter', 'J. K. Rowling', 'epub', 'en', '', ?1, ?2, ?3, \
+                         ?4, ?5)",
+                        params![
+                            format!("/books/hp{index}.epub"),
+                            series,
+                            volume,
+                            description,
+                            title
+                        ],
                     )
                     .unwrap();
                 }
@@ -225,14 +302,16 @@ mod tests {
             .unwrap()
     }
 
-    /// Each book's volume number and description, in the order they were stored.
-    fn described(temp: &TempDatabase) -> Vec<(Option<i64>, Option<String>)> {
+    /// Each book's volume number, description and display title, in the order they were stored.
+    fn books(temp: &TempDatabase) -> Vec<(Option<i64>, Option<String>, Option<String>)> {
         temp.db
             .read_now(|conn| {
                 Ok(conn
-                    .prepare("SELECT volume_number, description FROM books ORDER BY id")
+                    .prepare(
+                        "SELECT volume_number, description, display_title FROM books ORDER BY id",
+                    )
                     .unwrap()
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                     .unwrap()
                     .collect::<Result<_, _>>()
                     .unwrap())
@@ -244,74 +323,90 @@ mod tests {
         MetadataProviders::at(&stub.url, Duration::from_secs(5))
     }
 
-    #[tokio::test]
-    async fn a_book_without_a_description_takes_its_volumes_and_one_with_its_own_keeps_it() {
-        let temp = TempDatabase::open();
-        let stub = harry_potter().await;
-        let series = series_with(
-            &temp,
-            &[
-                (Some(1), None),
-                (Some(2), Some("From the file")),
-                (Some(3), Some("  ")),
-                (Some(9), None),
-                (None, None),
-            ],
-        );
-
-        let count = describe(
+    async fn describe_through(
+        temp: &TempDatabase,
+        stub: &ProviderStub,
+        series: &ClearedSeries,
+    ) -> Filled {
+        describe(
             &temp.db,
-            &providers_at(&stub),
-            &series,
+            &providers_at(stub),
+            series,
             "Q8337",
             Caller::BulkPass,
             SystemTime::now(),
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
 
-        assert_eq!(count, 2);
-        assert_eq!(
-            described(&temp),
-            [
-                (
-                    Some(1),
-                    Some("The lead of Philosopher's Stone.".to_string())
-                ),
-                (Some(2), Some("From the file".to_string())),
-                (
-                    Some(3),
-                    Some("The lead of Prisoner of Azkaban.".to_string())
-                ),
-                (Some(9), None),
-                (None, None),
-            ],
-            "a blank one counts as none; a number no part has, and a book without one, stay"
-        );
-        let leads: Vec<String> = stub
-            .seen()
+    /// The titles of the Wikipedia articles each lead request asked for.
+    fn leads_asked(stub: &ProviderStub) -> Vec<String> {
+        stub.seen()
             .into_iter()
             .filter(|request| request.uri.starts_with("/wikipedia/"))
             .map(|request| parameter(&request.uri, "titles").unwrap())
-            .collect();
+            .collect()
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_book_without_a_description_takes_its_volumes_and_one_with_its_own_keeps_it() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let titled = Some("Its own title");
+        let series = series_with(
+            &temp,
+            &[
+                (Some(1), None, titled),
+                (Some(2), Some("From the file"), titled),
+                (Some(3), Some("  "), titled),
+                (Some(9), None, titled),
+                (None, None, titled),
+            ],
+        );
+
+        let filled = describe_through(&temp, &stub, &series).await;
+
         assert_eq!(
-            leads,
+            filled,
+            Filled {
+                named: 0,
+                described: 2
+            }
+        );
+        let own = some("Its own title");
+        assert_eq!(
+            books(&temp),
+            [
+                (
+                    Some(1),
+                    some("The lead of Philosopher's Stone."),
+                    own.clone()
+                ),
+                (Some(2), some("From the file"), own.clone()),
+                (
+                    Some(3),
+                    some("The lead of Prisoner of Azkaban."),
+                    own.clone()
+                ),
+                (Some(9), None, own.clone()),
+                (None, None, own),
+            ],
+            "a blank one counts as none; a number no part has, and a book without one, stay"
+        );
+        assert_eq!(
+            leads_asked(&stub),
             ["Philosopher's Stone|Prisoner of Azkaban"],
             "only the leads a book takes, in one request"
         );
 
         let asked = stub.seen().len();
-        let again = describe(
-            &temp.db,
-            &providers_at(&stub),
-            &series,
-            "Q8337",
-            Caller::BulkPass,
-            SystemTime::now(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(again, 0);
+        let again = describe_through(&temp, &stub, &series).await;
+        assert_eq!(again, Filled::default());
         assert_eq!(
             stub.seen().len(),
             asked,
@@ -320,45 +415,143 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_series_whose_numbered_books_all_have_a_description_asks_nothing() {
+    async fn a_book_without_a_display_title_takes_its_volumes_name_and_one_with_its_own_keeps_it() {
         let temp = TempDatabase::open();
         let stub = harry_potter().await;
-        let series = series_with(&temp, &[(Some(1), Some("From the file")), (None, None)]);
+        let series = series_with(
+            &temp,
+            &[
+                (Some(1), None, None),
+                (Some(2), None, Some("Harry Potter 02 (test file)")),
+                (Some(3), None, Some(" ")),
+            ],
+        );
 
-        let count = describe(
-            &temp.db,
-            &providers_at(&stub),
-            &series,
-            "Q8337",
-            Caller::BulkPass,
-            SystemTime::now(),
-        )
-        .await
-        .unwrap();
+        let filled = describe_through(&temp, &stub, &series).await;
 
-        assert_eq!(count, 0);
+        assert_eq!(
+            filled,
+            Filled {
+                named: 2,
+                described: 3
+            }
+        );
+        let titles: Vec<Option<String>> = books(&temp)
+            .into_iter()
+            .map(|(_, _, title)| title)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                some("Harry Potter and the Philosopher's Stone"),
+                some("Harry Potter 02 (test file)"),
+                some("Harry Potter and the Prisoner of Azkaban"),
+            ],
+            "its file's title stays; a blank one counts as none"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_series_whose_books_are_all_described_asks_for_parts_to_name_them_but_no_leads() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_with(
+            &temp,
+            &[
+                (Some(1), Some("From the file"), None),
+                (Some(2), Some("From the file"), None),
+            ],
+        );
+
+        let filled = describe_through(&temp, &stub, &series).await;
+
+        assert_eq!(
+            filled,
+            Filled {
+                named: 2,
+                described: 0
+            }
+        );
+        assert!(leads_asked(&stub).is_empty(), "{:?}", stub.seen());
+        assert!(!stub.seen().is_empty(), "the parts were asked for");
+    }
+
+    #[tokio::test]
+    async fn a_series_whose_numbered_books_all_have_a_name_and_a_description_asks_nothing() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_with(
+            &temp,
+            &[
+                (Some(1), Some("From the file"), Some("From the file")),
+                (None, None, None),
+            ],
+        );
+
+        let filled = describe_through(&temp, &stub, &series).await;
+
+        assert_eq!(filled, Filled::default());
         assert!(stub.seen().is_empty());
     }
 
     #[tokio::test]
-    async fn a_description_written_meanwhile_is_kept() {
+    async fn parts_kept_before_they_had_names_are_asked_again() {
         let temp = TempDatabase::open();
-        let series = series_with(&temp, &[(Some(1), None)]);
+        let stub = harry_potter().await;
+        let series = series_with(&temp, &[(Some(1), Some("From the file"), None)]);
+        // As step 86 kept Harry Potter's parts: an article each, under the key parts had then.
+        let old_key = request_key(&series, "parts", "Q8337");
+        let now = convert_system_time_to_unix_time(SystemTime::now());
+        temp.db
+            .setup_new_transaction(|conn| {
+                db_metadata::keep(
+                    conn,
+                    MetadataProvider::Wikidata,
+                    &old_key,
+                    r#"[{"number":1,"article":"Philosopher's Stone"}]"#,
+                    now,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let filled = describe_through(&temp, &stub, &series).await;
+
+        assert_eq!(filled.named, 1);
+        assert!(
+            stub.seen()
+                .iter()
+                .any(|request| parameter(&request.uri, "list").as_deref() == Some("search")),
+            "the parts were asked for again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_or_a_description_written_meanwhile_is_kept() {
+        let temp = TempDatabase::open();
+        let series = series_with(&temp, &[(Some(1), None, None)]);
 
         let filled = temp
             .db
             .setup_new_transaction(|conn| {
-                conn.execute("UPDATE books SET description = 'By hand'", [])
-                    .unwrap();
+                conn.execute(
+                    "UPDATE books SET description = 'By hand', display_title = 'By hand'",
+                    [],
+                )
+                .unwrap();
                 Ok(fill(
                     conn,
                     series.series_id(),
-                    &[(1, "Online".to_string())],
+                    &[VolumeDetails {
+                        number: 1,
+                        name: some("Online"),
+                        description: some("Online"),
+                    }],
                 )?)
             })
             .unwrap();
 
-        assert_eq!(filled, 0);
-        assert_eq!(described(&temp), [(Some(1), Some("By hand".to_string()))]);
+        assert_eq!(filled, Filled::default());
+        assert_eq!(books(&temp), [(Some(1), some("By hand"), some("By hand"))]);
     }
 }
