@@ -18,3 +18,13 @@ with `PASTE_LIBRARY_ID` the `id` of the library `~/Documents/BookserverTest` fil
 - [ ] "A throne stolen", PDFs, answers `"page_count":227` for each volume, once PDFium is loaded — with the books command above
 - [ ] A book's own answer names its file and no folder above it — Hellboy BPRD's volume 1 `"file_name":"Hellboy BPRD Vol. 1 Seed of Darkness.cbz"`, Picture Book `"file_name":"Picture Book C1"`: `curl http://localhost:8080/api/v1/books/PASTE_BOOK_ID -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
 - [ ] A second scan reads nothing again: its `last` shows `"updated":0` — the scan command above, then [`scan-status`](run-deploy/local.md#commands)
+
+## In the app
+
+Run the app on this Mac — [`run-macos`](../../bookserver-front-end/docs/run-deploy/local.md#commands)
+in the app's folder — signed in to this server; a new build asks for the keychain: enter your Mac
+password and click Always Allow. Info is in a book card's long-press or right-click menu.
+
+- [ ] Every book offers Info, with or without a description
+- [ ] Info shows File, Format, Size and Length: "plath-bell-jar.epub", EPUB and "69859 words" for The Bell Jar; "dessertoftheday.epub", EPUB and "306 pages"; "Hellboy BPRD Vol. 1 Seed of Darkness.cbz", CBZ and "4 pages"; "Picture Book C1", Image folder and "19 pages"; "A throne stolen V1.pdf", PDF and "227 pages" — the PDF's length once PDFium is loaded
+- [ ] A book with a description shows it under those lines — The Lantern Keepers' volume 1 — and one without shows the lines alone: its volume 4

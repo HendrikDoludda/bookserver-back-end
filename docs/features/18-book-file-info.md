@@ -13,6 +13,7 @@ and how long the book is: its pages, or a flowing EPUB's words.
 - [x] 2 h · The scan reads all of a book's details from one read of its package document or `ComicInfo.xml` — the cover's entry, authors, description, title, layout and spine, reading direction — instead of opening the file again for each [BE]
 - [x] 1 h · A stamped book without a cover tries for one again only when its file changes; a PDF read without PDFium, left unstamped, keeps trying until PDFium is there [BE]
 - [x] 0.5 h · `word_count` in the book answers, beside `page_count` [BE]
-- [ ] 2 h · Info in every book's menu, not only one with a description: its file name, format, size, and pages or words, above the description when it has one [FE]
+- [x] 2 h · Info in every book's menu, not only one with a description: its file name, format, size, and pages or words, above the description when it has one [FE]
+- [ ] 0.5 h · Texts: `browse.no_description` goes — the app no longer says a book has none, as every book offers Info — and `@info`'s note says every book offers it, in English and German [BE]
 - [x] 0.5 h · Texts for the new lines, English and German [BE]
 - [ ] 0.5 h · Check by hand: a PDF, a CBZ, an image folder, a fixed-layout and a flowing EPUB each show their file name and their pages or words
