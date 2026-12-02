@@ -2,17 +2,14 @@
 
 State: not started
 
-One search box across titles, authors and tags, backed by SQLite's built-in full-text index
-(FTS5) — no extra service. `GET /search` already exists as a placeholder.
+One search box across series and books — their names, titles, authors, tags and numbers — backed
+by SQLite's built-in full-text index (FTS5), no extra service. `GET /search` already exists as a
+placeholder.
 
 ## Build
-- [ ] 3 h · FTS5 table over `books.title` / `author` / `tags` and `series.name` — pick the tokenizer up front (`porter` for stemming, or `unicode61 remove_diacritics 2`), since changing it means rebuilding the index [DB]
-- [ ] 3 h · Keep the index in step with every write, per the index-sync decision [DB]
-- [ ] 2 h · `GET /search` handler (answers 501 until then): the term goes in as a bound parameter, wrapped in double quotes so FTS syntax such as `*`, `AND` or `-` is treated as text; results shaped per the result decision [BE]
-- [ ] 1 h · Ship an SQLite that has FTS5, per the SQLite decision [BE]
-- [ ] 4 h · Search box and results view [FE]
-
-## Open decisions
-- [ ] Keep linking the system SQLite (`rusqlite` has no features today), or ship a bundled one? This Mac's SQLite (3.51) has FTS5, but the Windows and Docker builds give no such guarantee — blocks: shipping an SQLite with FTS5. Suggested: turn on `rusqlite`'s `bundled` feature in the same change as the FTS5 table — it also removes "works on my machine" surprises in packaging.
-- [ ] How does the index stay current: an external-content FTS5 table (`content='books'`) with insert / update / delete triggers, or a rebuild at the end of each scan? — blocks: keeping the index in step. Suggested: the external-content table with triggers — the write paths are about to multiply (uploads, metadata enrichment, manual edits), and each would otherwise need remembering.
-- [ ] What does a result look like: books only, books grouped under their series, or series and book hits together? — blocks: the search handler. Suggested: series and book hits in one response, each `WithId`-shaped and tagged with its type (`#[serde(tag = "type")]`), so the frontend renders two sections from one request.
+- [ ] 2 h · Migration: two contentless FTS5 tables (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`, `prefix='2 3'`) — `books_fts` over a book's `title`, `display_title`, `author` (`Unknown Author` indexed as none), `tags`, and its volume and chapter number as text; `series_fts` over a series' `name` — filled once from the stored rows [DB]
+- [ ] 1.5 h · Triggers keep both tables in step — after an insert, an update of an indexed column, and a delete, a cascaded one included; `PRAGMA recursive_triggers = ON` in `configure`, so a `REPLACE` fires them too; a command in `commands.md` repairs the index (`'delete-all'`, then the fill) [DB]
+- [ ] 4 h · `GET /search?query=` for every user (answers 501 until then): the query trimmed, 1–200 characters, else 400 `invalid_request`; at most 10 words, those without a letter or digit dropped — none left answers empty lists —, each in double quotes with `"` doubled and `*` after it unless it is one character, the whole expression one bound parameter. It answers `{"series", "books"}`, at most 50 of each: a series is a hit when its name matches — first, by rank — or a book of it on its title, author or tags — then, by its best book's rank, at most 1000 books considered —, sent as a library's series list sends it, with its `library_ids`; a book is a hit when it matches on any column and its series is no hit, sent as the started books are; only series in a library, and their books [BE]
+- [ ] 0.5 h · Texts for the search field, its two headings and no results, English and German [BE]
+- [ ] 4 h · A Search button in the top bar of the home screen and of a library's series screen opens a search screen: a field that searches after a short pause in typing, an older answer dropped; Series and Books sections of cards; a series opens in the first of its libraries the app knows, a book in its reader [FE]
+- [ ] 0.5 h · Check by hand: an author finds their series once, a book's own title finds that book, a series name and a volume number find that volume, a name typed without its accent finds it, and the app opens each

@@ -272,6 +272,7 @@ pub struct StubRequest {
     pub uri: String,
     pub user_agent: Option<String>,
     pub authorization: Option<String>,
+    pub accept_encoding: Option<String>,
     /// Its JSON body; `null` for none, or one that isn't JSON.
     pub body: Value,
 }
@@ -355,6 +356,7 @@ impl ProviderStub {
                     uri: parts.uri.to_string(),
                     user_agent: header(axum::http::header::USER_AGENT),
                     authorization: header(axum::http::header::AUTHORIZATION),
+                    accept_encoding: header(axum::http::header::ACCEPT_ENCODING),
                     body: serde_json::from_slice(&body).unwrap_or(Value::Null),
                 };
                 let answer = reply(&request);

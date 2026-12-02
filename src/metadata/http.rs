@@ -265,7 +265,9 @@ pub fn causes(err: &dyn Error) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{capture_logs_of, unused_port, ProviderStub};
+    use flate2::{write::GzEncoder, Compression};
     use reqwest::header::HeaderValue;
+    use std::io::Write;
 
     fn naming(value: &'static str) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -466,6 +468,93 @@ mod tests {
 
         assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
         assert!(stub.seen().is_empty());
+    }
+
+    fn gzipped(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_request_asks_for_a_gzip_compressed_answer() {
+        let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
+        let endpoint = endpoint(MetadataProvider::AniList, &stub.url);
+
+        endpoint.get_json("/a", &[], Caller::Admin).await.unwrap();
+        endpoint
+            .post_json("/b", &serde_json::json!({}), Caller::Admin)
+            .await
+            .unwrap();
+
+        let asked: Vec<Option<String>> = stub
+            .seen()
+            .into_iter()
+            .map(|request| request.accept_encoding)
+            .collect();
+        assert_eq!(asked, [Some("gzip".to_string()), Some("gzip".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_gzip_compressed_answer_is_read_unpacked() {
+        let json = r#"{"search":[{"id":"Q190192","label":"Dune"}]}"#;
+        let stub = ProviderStub::answering(
+            StatusCode::OK,
+            &[("content-encoding", "gzip")],
+            gzipped(json.as_bytes()),
+        )
+        .await;
+
+        let (status, body) = endpoint(MetadataProvider::Wikidata, &stub.url)
+            .get_json("/w/api.php", &[], Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_small_gzip_answer_is_capped_by_its_unpacked_size() {
+        for (unpacked, read) in [(MAX_ANSWER_BYTES, true), (MAX_ANSWER_BYTES + 1, false)] {
+            let packed = gzipped(&vec![0; unpacked]);
+            assert!(packed.len() < MAX_ANSWER_BYTES / 100, "{}", packed.len());
+            let stub =
+                ProviderStub::answering(StatusCode::OK, &[("content-encoding", "gzip")], packed)
+                    .await;
+
+            let (result, logs) = capture_logs_of(
+                endpoint(MetadataProvider::Wikidata, &stub.url).get_json("/", &[], Caller::Admin),
+            )
+            .await;
+
+            if read {
+                assert_eq!(result.unwrap().1.len(), unpacked);
+            } else {
+                assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+                assert!(
+                    logs.contains(&format!(
+                        "wikidata is unavailable: its answer is longer than {MAX_ANSWER_BYTES} \
+                         bytes"
+                    )),
+                    "{logs}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_says_gzip_but_isnt_is_the_provider_being_unavailable() {
+        let stub =
+            ProviderStub::answering(StatusCode::OK, &[("content-encoding", "gzip")], "{}").await;
+
+        let (result, logs) = capture_logs_of(
+            endpoint(MetadataProvider::Wikidata, &stub.url).get_json("/", &[], Caller::Admin),
+        )
+        .await;
+
+        assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+        assert!(logs.contains("wikidata is unavailable"), "{logs}");
     }
 
     #[test]

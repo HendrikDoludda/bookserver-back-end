@@ -48,8 +48,9 @@ directories = "6.0.0"
 totp-rs = { version = "6.0.0", features = ["otpauth"] }
 notify = { version = "9.0.0", features = ["tokio"] }
 unicode-normalization = "0.1.26"
-# rustls with the system's certificate store: no OpenSSL to install on any platform.
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+# rustls with the system's certificate store: no OpenSSL to install on any platform. `gzip`
+# because Wikimedia's API etiquette asks clients to accept compressed answers.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip"] }
 
 # Unoptimised Argon2 takes seconds per hash, and the tests hash a lot.
 [profile.dev.package.argon2]
@@ -57,4 +58,5 @@ opt-level = 3
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["full", "test-util"] }
+flate2 = "1.1.9"
 
