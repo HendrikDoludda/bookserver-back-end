@@ -3,7 +3,7 @@
 | Feature | Tier | State | Doc |
 |---|---|---|---|
 | Book chapters | F1 | not started | [15-book-chapters](features/15-book-chapters.md) |
-| EPUB reading improvements | F1 | blocked | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
+| EPUB reading improvements | F1 | not started | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
 | Sidebar and home shortcuts | F1 | not started | [19-sidebar-and-home-shortcuts](features/19-sidebar-and-home-shortcuts.md) |
 | Series page layout | F1 | not started | [44-series-page-layout](features/44-series-page-layout.md) |
 | Series search in the library form | F1 | not started | [45-series-search](features/45-series-search.md) |
