@@ -1112,15 +1112,11 @@ mod tests {
                     .collect();
                 return answer(json!({ "query": { "pages": pages } }));
             }
-            if parameter(uri, "generator").as_deref() == Some("search") {
-                return answer(json!({ "query": { "pages": [{
-                    "title": "Q3790673",
-                    "index": 1,
-                    "entityterms": { "label": ["Saga"] },
-                }] } }));
-            }
             if parameter(uri, "list").as_deref() == Some("search") {
-                return answer(json!({ "query": { "search": [{ "title": "Q900001" }] } }));
+                // The search for the series' parts asks for P179, "part of the series".
+                let parts = parameter(uri, "srsearch").is_some_and(|text| text.contains("P179"));
+                let found = if parts { "Q900001" } else { "Q3790673" };
+                return answer(json!({ "query": { "search": [{ "title": found }] } }));
             }
             match parameter(uri, "ids").as_deref() {
                 Some("Q3790673") => answer(json!({ "entities": { "Q3790673": {

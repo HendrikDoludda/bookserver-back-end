@@ -12,15 +12,15 @@
 | Reading mode per library | F1 | not started | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
-| Search | 3 | in progress | [11-search](features/11-search.md) |
-| Display titles | 3 | in progress | [17-display-titles](features/17-display-titles.md) |
-| Book file info | 3 | in progress | [18-book-file-info](features/18-book-file-info.md) |
+| Search | 3 | completed | [11-search](features/11-search.md) |
+| Display titles | 3 | completed | [17-display-titles](features/17-display-titles.md) |
+| Book file info | 3 | completed | [18-book-file-info](features/18-book-file-info.md) |
 | Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
 | Sorting, filtering, paging & A–Z bar | 3 | completed | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
-| Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |
+| Book metadata | 3 | completed | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | completed | [64-manga-metadata](features/64-manga-metadata.md) |
 | Comic metadata | 3 | in progress | [65-comic-metadata](features/65-comic-metadata.md) |
-| Manual metadata editing | 3 | in progress | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
+| Manual metadata editing | 3 | completed | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
 | Downloadable builds | 3 | in progress | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Volume descriptions | 3 | in progress | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |

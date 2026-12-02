@@ -1,6 +1,6 @@
 # Manual metadata editing
 
-State: in progress
+State: completed
 
 An admin can edit a book's or a series' metadata by hand — to fix a wrong automatic match, or to
 describe a sensitive item that must never be looked up online. A field typed by hand is never
@@ -17,4 +17,4 @@ overwritten by a scan or an online match; emptying it hands it back to them.
 - [x] 0.5 h · A series merge gives the kept series the marks of the fields the merged one fills in it, the years as a pair [BE]
 - [x] 0.5 h · Texts for the book form and its note, and the confirm's and the re-match's explanations naming what set by hand stays, English and German [BE]
 - [x] 4 h · Book form, opened from Edit in a book card's menu, for admins: display title, authors separated by commas, description, tags, volume and chapter; only changed fields sent, an emptied one as `null`; under a hand-set field, here and in the series form, a note that emptying it lets the file or the online source fill it [FE]
-- [ ] 0.5 h · Check by hand: a book's authors and a series' description set by hand survive a scan and a re-match, and once emptied the next scan or match fills them again
+- [x] 0.5 h · Check by hand: a book's authors and a series' description set by hand survive a scan and a re-match, and once emptied the next scan or match fills them again

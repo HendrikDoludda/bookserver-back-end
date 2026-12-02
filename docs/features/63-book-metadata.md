@@ -1,6 +1,6 @@
 # Book metadata
 
-State: in progress
+State: completed
 
 Book libraries get their metadata from Open Library or Wikidata, through the
 [metadata enrichment](09-metadata-enrichment.md) flow; Wikidata serves comic and manga libraries

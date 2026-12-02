@@ -596,8 +596,12 @@ impl MetadataProviders {
         kept: Kept,
         now: SystemTime,
     ) -> Result<Vec<Candidate>, AppErrors> {
+        let kind = match series.provider() {
+            MetadataProvider::Wikidata => format!("search.{WIKIDATA_SEARCH_VERSION}"),
+            _ => "search".to_string(),
+        };
         // Normalised as a title's match key, so "Berserk" and " berserk" share one answer.
-        let key = request_key(series, "search", &match_key(query.trim()));
+        let key = request_key(series, &kind, &match_key(query.trim()));
         let ask = self.search_online(series, query, caller);
         cached(db, series.provider(), key, now, kept, ask).await
     }
@@ -791,6 +795,11 @@ const ANSWER_VERSION: u32 = 2;
 /// Raised whenever `wikidata::Part` gains a field, so parts kept without it are asked again, while
 /// every other kept answer stays.
 const PARTS_VERSION: u32 = 2;
+
+/// Raised whenever Wikidata's search reads its hits otherwise — 2 since it keeps an item titled
+/// for every language alone — so its searches kept before are asked again, while every other
+/// kept answer stays.
+const WIKIDATA_SEARCH_VERSION: u32 = 2;
 
 /// The key a lookup's answer is kept under: what was asked — `kind` — and `detail`. A lookup that
 /// includes adult entries has keys of its own, as its answers differ, and so has one for other
@@ -1648,9 +1657,9 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "search@2+books+manga:berserk",
-                "search@2+books:berserk",
-                "search@2+manga:berserk"
+                "search.2@2+books+manga:berserk",
+                "search.2@2+books:berserk",
+                "search.2@2+manga:berserk"
             ]
         );
     }

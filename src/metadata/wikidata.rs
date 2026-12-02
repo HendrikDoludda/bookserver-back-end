@@ -170,21 +170,72 @@ pub async fn search(
     let search = search_text(&words, &classes, series.includes_adult());
     let request = [
         ("action", "query"),
-        ("generator", "search"),
-        ("gsrsearch", search.as_str()),
-        ("gsrnamespace", "0"),
-        ("gsrlimit", "10"),
-        ("prop", "entityterms"),
-        ("wbetterms", "label|alias|description"),
-        ("wbetlanguage", "en"),
+        ("list", "search"),
+        ("srsearch", search.as_str()),
+        ("srnamespace", "0"),
+        ("srlimit", "10"),
+        ("srprop", ""),
         ("format", "json"),
         ("formatversion", "2"),
     ];
-    let found: Found<Hit> = ask(endpoint, &request, caller, "a search").await?;
-    let mut hits = found.query.map(|query| query.pages).unwrap_or_default();
-    // Its pages come in no order; each names its place among the search's answers.
-    hits.sort_by_key(|hit| hit.index.unwrap_or(i64::MAX));
-    Ok(hits.into_iter().filter_map(Hit::into_candidate).collect())
+    let found: Listed = ask(endpoint, &request, caller, "a search").await?;
+    let ids: Vec<String> = found
+        .query
+        .map(|query| query.search)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|page| Some(item_id(&page.title?)?.to_string()))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The search's own titles (`entityterms`) never fall back to the `mul` label an item named
+    // alike in every language carries instead of an English one; `wbgetentities` does.
+    let joined = ids.join("|");
+    let request = [
+        ("action", "wbgetentities"),
+        ("ids", joined.as_str()),
+        ("props", "labels|aliases|descriptions"),
+        ("languages", "en"),
+        ("languagefallback", "1"),
+        ("format", "json"),
+    ];
+    let titles: Entities = ask(endpoint, &request, caller, "titles").await?;
+    Ok(ids
+        .iter()
+        .filter_map(|id| found_candidate(id, titles.entities.get(id)?))
+        .collect())
+}
+
+/// The item `id` a search found, `entity` with its titles and Wikidata's line about it, as a
+/// candidate; `None` for one with no English title, nor one for every language.
+fn found_candidate(id: &str, entity: &Value) -> Option<Candidate> {
+    let title = english_label(entity)?;
+    let mut alternative_titles = Vec::new();
+    for alias in english_aliases(entity)
+        .map(str::to_string)
+        .filter_map(trimmed)
+    {
+        if alias != title {
+            push_new(&mut alternative_titles, alias);
+        }
+    }
+    Some(Candidate {
+        external_id: id.to_string(),
+        title,
+        alternative_titles,
+        start_year: None,
+        end_year: None,
+        description: entity
+            .pointer("/descriptions/en/value")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .and_then(trimmed),
+        cover_url: None,
+        authors: Vec::new(),
+        tags: Vec::new(),
+        score: None,
+    })
 }
 
 /// The item `external_id`, with its other titles, years, creators and genres, described by the
@@ -527,25 +578,6 @@ struct Pages<T> {
     pages: Vec<T>,
 }
 
-/// A page the search found: an item's, under its id.
-#[derive(Deserialize)]
-struct Hit {
-    title: Option<String>,
-    index: Option<i64>,
-    #[serde(default)]
-    entityterms: Terms,
-}
-
-#[derive(Deserialize, Default)]
-struct Terms {
-    #[serde(default, deserialize_with = "items")]
-    label: Vec<String>,
-    #[serde(default, deserialize_with = "items")]
-    alias: Vec<String>,
-    #[serde(default, deserialize_with = "items")]
-    description: Vec<String>,
-}
-
 #[derive(Deserialize)]
 struct Page {
     extract: Option<String>,
@@ -602,34 +634,6 @@ struct TitledPage {
     extract: Option<String>,
 }
 
-impl Hit {
-    /// The item as a candidate; `None` for a page that isn't an item's, or an item without an
-    /// English title.
-    fn into_candidate(self) -> Option<Candidate> {
-        let external_id = item_id(&self.title?)?.to_string();
-        let terms = self.entityterms;
-        let title = trimmed(terms.label.into_iter().next()?)?;
-        let mut alternative_titles = Vec::new();
-        for alias in terms.alias.into_iter().filter_map(trimmed) {
-            if alias != title {
-                push_new(&mut alternative_titles, alias);
-            }
-        }
-        Some(Candidate {
-            external_id,
-            title,
-            alternative_titles,
-            start_year: None,
-            end_year: None,
-            description: terms.description.into_iter().next().and_then(trimmed),
-            cover_url: None,
-            authors: Vec::new(),
-            tags: Vec::new(),
-            score: None,
-        })
-    }
-}
-
 /// An item as its entry needs it, before the names of its creators and genres are known.
 struct Item {
     id: String,
@@ -664,12 +668,7 @@ impl Item {
             return None;
         }
         let title = english_label(entity)?;
-        let aliases = entity
-            .pointer("/aliases/en")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|alias| alias.get("value")?.as_str());
+        let aliases = english_aliases(entity);
         let titles = values(claims, TITLE).filter_map(|value| value.get("text")?.as_str());
         let mut alternative_titles = Vec::new();
         for other in aliases
@@ -748,6 +747,16 @@ impl Item {
 /// An entity's English label — or the one it falls back to, for all languages — trimmed.
 fn english_label(entity: &Value) -> Option<String> {
     trimmed(entity.pointer("/labels/en/value")?.as_str()?.to_string())
+}
+
+/// The entity's English aliases, as Wikidata wrote them.
+fn english_aliases(entity: &Value) -> impl Iterator<Item = &str> {
+    entity
+        .pointer("/aliases/en")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|alias| alias.get("value")?.as_str())
 }
 
 /// The values of the `property` statements in `claims`, but for those ranked deprecated, and
@@ -857,16 +866,24 @@ mod tests {
         test_support::{memory_connection, ProviderStub},
     };
 
-    /// Trimmed from Wikidata's answer to a search for "one piece" among manga on 2026-11-30, its
-    /// pages in the order it sent them, with an alias, an item without a label and a property's
-    /// page added.
-    const SEARCH_ANSWER: &str = r#"{"batchcomplete":true,"query":{"pages":[
-      {"pageid":1097356,"ns":0,"title":"Q1150929","index":3,"entityterms":{"label":["Cross Epoch"],"description":["Dragon Ball and One Piece crossover manga"]}},
-      {"pageid":30327584,"ns":0,"title":"Q28667972","index":1,"entityterms":{"label":["One Piece"],"alias":["ONE PIECE","One Piece"],"description":["Japanese manga series"]}},
-      {"pageid":85147537,"ns":0,"title":"Q85876988","index":2,"entityterms":{"label":["Noroi no One Piece"]}},
-      {"pageid":1,"ns":0,"title":"Q5","index":4},
-      {"pageid":2,"ns":120,"title":"Property:P31","index":5,"entityterms":{"label":["instance of"]}}
+    /// Trimmed from Wikidata's answer to a search for "one piece" among manga on 2026-11-30, in
+    /// its order, with an item without a title and a property's page added.
+    const SEARCH_ANSWER: &str = r#"{"batchcomplete":true,"query":{"search":[
+      {"ns":0,"title":"Q28667972","pageid":30327584},
+      {"ns":0,"title":"Q85876988","pageid":85147537},
+      {"ns":0,"title":"Q1150929","pageid":1097356},
+      {"ns":0,"title":"Q5","pageid":1},
+      {"ns":120,"title":"Property:P31","pageid":2}
     ]}}"#;
+
+    /// The titles of `SEARCH_ANSWER`'s items, as `wbgetentities` falls back for them: Noroi no One
+    /// Piece is titled for every language (`mul`) alone, as Harry Potter's series (`Q8337`) is.
+    const TITLES_ANSWER: &str = r#"{"entities":{
+      "Q28667972":{"type":"item","id":"Q28667972","labels":{"en":{"language":"en","value":"One Piece"}},"aliases":{"en":[{"language":"en","value":"ONE PIECE"},{"language":"en","value":"One Piece"}]},"descriptions":{"en":{"language":"en","value":"Japanese manga series"}}},
+      "Q85876988":{"type":"item","id":"Q85876988","labels":{"en":{"language":"mul","value":"Noroi no One Piece","for-language":"en"}},"aliases":{},"descriptions":{}},
+      "Q1150929":{"type":"item","id":"Q1150929","labels":{"en":{"language":"en","value":"Cross Epoch"}},"aliases":{},"descriptions":{"en":{"language":"en","value":"Dragon Ball and One Piece crossover manga"}}},
+      "Q5":{"type":"item","id":"Q5","labels":{},"aliases":{},"descriptions":{}}
+    },"success":1}"#;
 
     /// Trimmed from Berserk's item (`Q18558978`) on 2026-11-30, with an alias, a deprecated start, an
     /// end of only its century, a genre of unknown value and a statement of another property added.
@@ -942,6 +959,12 @@ mod tests {
                 Some("wbgetentities") if parameter(uri, "props").as_deref() == Some("labels") => {
                     json_answer(NAMES_ANSWER)
                 }
+                Some("wbgetentities")
+                    if parameter(uri, "props").as_deref()
+                        == Some("labels|aliases|descriptions") =>
+                {
+                    json_answer(TITLES_ANSWER)
+                }
                 Some("wbgetentities") if ids == "Q18558978" => json_answer(ENTRY_ANSWER),
                 Some("wbgetentities") => json_answer(&format!(
                     r#"{{"entities":{{"{ids}":{{"id":"{ids}","missing":""}}}},"success":1}}"#
@@ -1006,22 +1029,33 @@ mod tests {
             .unwrap();
 
         let uris = uris(&stub);
-        assert_eq!(uris.len(), 1, "one request: {uris:?}");
         assert_eq!(
-            parameter(&uris[0], "gsrsearch").unwrap(),
+            uris.len(),
+            2,
+            "the search, then its items' titles: {uris:?}"
+        );
+        assert_eq!(
+            parameter(&uris[0], "srsearch").unwrap(),
             "one piece or intitle x haswbstatement p31 q5 \
              haswbstatement:P31=Q21198342|P31=Q74262765|P31=Q137637896|P31=Q7978994|P31=Q104213567 \
              -haswbstatement:P136=Q172067"
         );
         for (name, value) in [
             ("action", "query"),
-            ("generator", "search"),
-            ("gsrnamespace", "0"),
-            ("gsrlimit", "10"),
-            ("prop", "entityterms"),
-            ("wbetlanguage", "en"),
+            ("list", "search"),
+            ("srnamespace", "0"),
+            ("srlimit", "10"),
         ] {
             assert_eq!(parameter(&uris[0], name).as_deref(), Some(value), "{name}");
+        }
+        for (name, value) in [
+            ("action", "wbgetentities"),
+            ("ids", "Q28667972|Q85876988|Q1150929|Q5"),
+            ("props", "labels|aliases|descriptions"),
+            ("languages", "en"),
+            ("languagefallback", "1"),
+        ] {
+            assert_eq!(parameter(&uris[1], name).as_deref(), Some(value), "{name}");
         }
     }
 
@@ -1040,7 +1074,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            parameter(&uris(&stub)[0], "gsrsearch").unwrap(),
+            parameter(&uris(&stub)[0], "srsearch").unwrap(),
             "berserk haswbstatement:P31=Q7725634|P31=Q47461344|P31=Q1667921|P31=Q277759|\
              P31=Q47068459|P31=Q104213567|P31=Q21198342|P31=Q74262765|P31=Q137637896|P31=Q7978994"
         );
@@ -1085,7 +1119,8 @@ mod tests {
                     Some("Dragon Ball and One Piece crossover manga")
                 ),
             ],
-            "an item without a title and a page that is no item's are left out"
+            "titled for every language alone, an item is kept; one without a title and a page \
+             that is no item's are left out"
         );
     }
 
@@ -1296,7 +1331,7 @@ mod tests {
                 Status::OK,
                 r#"{"error":{"code":"maxlag","info":"Waiting for a database server"}}"#,
             ),
-            (Status::OK, r#"{"query":{"pages":"not a list"}}"#),
+            (Status::OK, r#"{"query":{"search":"not a list"}}"#),
         ] {
             let stub = ProviderStub::answering(status, &[], body).await;
             let providers = providers_at(&stub);
