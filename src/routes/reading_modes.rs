@@ -73,6 +73,7 @@ mod tests {
     ) -> BookMetadata {
         BookMetadata {
             title: "Berserk".to_string(),
+            display_title: None,
             author: "Kentaro Miura".to_string(),
             cover_image: None,
             format,
@@ -81,6 +82,7 @@ mod tests {
             file_path: "/books/Berserk v01".to_string(),
             language: BookLanguage::Japanese,
             page_count: None,
+            word_count: None,
             series,
             volume_number: Some(1),
             chapter_number: None,
@@ -91,6 +93,7 @@ mod tests {
             reading_direction: direction,
             directory_id: None,
             fingerprint: None,
+            details_version: 0,
         }
     }
 

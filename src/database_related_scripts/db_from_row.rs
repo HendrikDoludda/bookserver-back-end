@@ -34,6 +34,7 @@ impl FromRow for BookMetadata {
 
         Ok(Self {
             title: row.get("title")?,
+            display_title: row.get("display_title")?,
             author: row.get("author")?,
             format: BookFormat::from_str(&format),
             language: BookLanguage::from_code(&language),
@@ -42,6 +43,7 @@ impl FromRow for BookMetadata {
             tags,
             file_path: row.get("file_path")?,
             page_count: row.get("page_count")?,
+            word_count: row.get("word_count")?,
             volume_number: row.get("volume_number")?,
             chapter_number: row.get("chapter_number")?,
             page_number: row.get("page_number")?,
@@ -52,6 +54,7 @@ impl FromRow for BookMetadata {
             reading_direction: row.get("reading_direction")?,
             directory_id: row.get("directory_id")?,
             fingerprint: row.get("fingerprint")?,
+            details_version: row.get("details_version")?,
         })
     }
 }

@@ -1,6 +1,6 @@
 //! What a CBZ's or an image folder's `ComicInfo.xml` states in ComicRack's schema: the reading
-//! direction, in its `<Manga>` element, the writers, in its `<Writer>`, and what the issue is
-//! about, in its `<Summary>`.
+//! direction, in its `<Manga>` element, the writers, in its `<Writer>`, what the issue is about,
+//! in its `<Summary>`, and the issue's own title, in its `<Title>`.
 
 use std::{
     error::Error,
@@ -60,11 +60,25 @@ pub fn writers(format: &BookFormat, path: &Path) -> Option<Vec<String>> {
 /// What the `ComicInfo.xml` of the CBZ or image folder at `path` states in its `<Summary>`, as
 /// written; `None` for another format, one that states none, or one that can't be read.
 pub fn summary(format: &BookFormat, path: &Path) -> Option<String> {
+    stated_text(format, path, b"Summary")
+}
+
+/// The title the `ComicInfo.xml` of the CBZ or image folder at `path` states in its `<Title>` — the
+/// issue's own, which its `<Series>` is not — as written; `None` for another format, one that
+/// states none, or one that can't be read.
+pub fn title(format: &BookFormat, path: &Path) -> Option<String> {
+    stated_text(format, path, b"Title")
+}
+
+/// The text of the element `name` right under `<ComicInfo>` in the `ComicInfo.xml` of the CBZ or
+/// image folder at `path`, as written; `None` for another format, one that states none, or one that
+/// can't be read.
+fn stated_text(format: &BookFormat, path: &Path, name: &[u8]) -> Option<String> {
     let read = || -> Result<Option<String>, Box<dyn Error>> {
         let Some(bytes) = comic_info_of(format, path)? else {
             return Ok(None);
         };
-        Ok(element_text(std::str::from_utf8(&bytes)?, b"Summary")?)
+        Ok(element_text(std::str::from_utf8(&bytes)?, name)?)
     };
     read()
         .inspect_err(|error| warn!("the ComicInfo.xml of {path:?} can't be read: {error}"))
@@ -451,6 +465,57 @@ mod tests {
         assert_eq!(summary(&BookFormat::Cbz, &broken), None);
         assert_eq!(
             summary(&BookFormat::Pdf, &cbz),
+            None,
+            "another format isn't read"
+        );
+    }
+
+    #[test]
+    fn the_title_of_a_cbz_and_of_an_image_folder_is_the_issues_own_not_its_series() {
+        let dir = TempDir::new();
+        let cbz = dir.write_cbz(
+            "moth patrol 1.cbz",
+            &[(
+                "ComicInfo.xml",
+                b"<ComicInfo><Series>Moth Patrol</Series><Title>Lights &amp; Out</Title>\
+                  <Number>1</Number></ComicInfo>"
+                    .as_slice(),
+            )],
+        );
+        dir.write("folder/001.jpg", b"page");
+        dir.write(
+            "folder/ComicInfo.xml",
+            b"<ComicInfo><Title><![CDATA[The <b>Long</b> Night]]></Title></ComicInfo>",
+        );
+        let series_only = dir.write_cbz(
+            "series only.cbz",
+            &[(
+                "ComicInfo.xml",
+                b"<ComicInfo><Series>Moth Patrol</Series></ComicInfo>".as_slice(),
+            )],
+        );
+        let nested = dir.write_cbz(
+            "nested.cbz",
+            &[(
+                "ComicInfo.xml",
+                b"<ComicInfo><Pages><Title>Not here</Title></Pages></ComicInfo>".as_slice(),
+            )],
+        );
+        let broken = dir.write("broken.cbz", b"not an archive");
+
+        assert_eq!(
+            title(&BookFormat::Cbz, &cbz).as_deref(),
+            Some("Lights & Out")
+        );
+        assert_eq!(
+            title(&BookFormat::ImageComic, &dir.path().join("folder")).as_deref(),
+            Some("The <b>Long</b> Night")
+        );
+        for book in [&series_only, &nested, &broken] {
+            assert_eq!(title(&BookFormat::Cbz, book), None, "{book:?}");
+        }
+        assert_eq!(
+            title(&BookFormat::Epub, &cbz),
             None,
             "another format isn't read"
         );

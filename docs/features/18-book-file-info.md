@@ -1,6 +1,6 @@
 # Book file info
 
-State: not started
+State: in progress
 
 Every book's Info sheet shows its file — the name at the end of its path, its format and size —
 and how long the book is: its pages, or a flowing EPUB's words.

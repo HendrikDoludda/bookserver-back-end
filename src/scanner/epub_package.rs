@@ -1,5 +1,5 @@
-//! The cover, the authors and the description an EPUB's package document names, read without the
-//! rest of the book.
+//! The cover, the authors, the description and the title an EPUB's package document names, read
+//! without the rest of the book.
 
 use std::{collections::HashMap, path::Path, str};
 
@@ -61,7 +61,13 @@ pub fn creators(path: &Path) -> Option<Vec<String>> {
 /// The description the package document of the EPUB at `path` states in its first
 /// `dc:description`, as written; `None` when it states none, or the EPUB can't be read.
 pub fn description(path: &Path) -> Option<String> {
-    read_package(path, description_in).flatten()
+    read_package(path, |xml| first_text(xml, b"description")).flatten()
+}
+
+/// The title the package document of the EPUB at `path` states in its first `dc:title`, as
+/// written; `None` when it states none, or the EPUB can't be read.
+pub fn title(path: &Path) -> Option<String> {
+    read_package(path, |xml| first_text(xml, b"title")).flatten()
 }
 
 /// What `read` makes of the package document of the EPUB at `path` — `T`'s default when its
@@ -84,18 +90,19 @@ fn read_package<T: Default>(
         .ok()
 }
 
-/// The text of the package document's first `dc:description`, its entities resolved and its
-/// CDATA kept — often escaped HTML, which the caller makes plain text of; `None` without one.
-fn description_in(xml: &str) -> Result<Option<String>, quick_xml::Error> {
+/// The text of the package document's first element named `name` — `dc:description`, `dc:title` —
+/// its entities resolved and its CDATA kept — often escaped HTML, which the caller makes plain text
+/// of; `None` without one.
+fn first_text(xml: &str, name: &[u8]) -> Result<Option<String>, quick_xml::Error> {
     let mut reader = Reader::from_str(xml);
-    // How many elements deep inside the description the reader is; `None` outside it.
+    // How many elements deep inside the element the reader is; `None` outside it.
     let mut depth: Option<usize> = None;
     let mut text = String::new();
     loop {
         match reader.read_event()? {
             Event::Start(element) => match depth.as_mut() {
                 Some(depth) => *depth += 1,
-                None if element.local_name().as_ref() == b"description" => depth = Some(0),
+                None if element.local_name().as_ref() == name => depth = Some(0),
                 None => {}
             },
             Event::Text(part) if depth.is_some() => text.push_str(&part.decode()?),
@@ -684,7 +691,51 @@ mod tests {
     }
 
     fn described(metadata: &str) -> Option<String> {
-        description_in(&package_document(metadata, "")).unwrap()
+        first_text(&package_document(metadata, ""), b"description").unwrap()
+    }
+
+    fn titled(metadata: &str) -> Option<String> {
+        first_text(&package_document(metadata, ""), b"title").unwrap()
+    }
+
+    #[test]
+    fn the_first_title_is_read_with_its_entities_and_a_book_without_one_has_none() {
+        assert_eq!(
+            titled(
+                r#"<dc:title id="main">Dune &amp; Desert: &#201;dition</dc:title>
+                   <dc:title id="sub">A second title</dc:title>"#
+            )
+            .as_deref(),
+            Some("Dune & Desert: Édition")
+        );
+        assert_eq!(
+            titled("<dc:title><![CDATA[Messiah <i>II</i>]]></dc:title>").as_deref(),
+            Some("Messiah <i>II</i>")
+        );
+        assert_eq!(titled("<dc:title/>"), None);
+        assert_eq!(titled(r#"<dc:creator>Frank Herbert</dc:creator>"#), None);
+    }
+
+    #[test]
+    fn the_title_of_an_epub_on_disk_is_read_and_an_unreadable_one_has_none() {
+        let dir = TempDir::new();
+        let epub = dir.write_epub(
+            "dune.epub",
+            "OEBPS/content.opf",
+            &package_document("<dc:title>Dune</dc:title>", ""),
+            &[],
+        );
+        let untitled = dir.write_epub(
+            "untitled.epub",
+            "content.opf",
+            &package_document("", ""),
+            &[],
+        );
+        let broken = dir.write("broken.epub", b"not an archive");
+
+        assert_eq!(title(&epub).as_deref(), Some("Dune"));
+        assert_eq!(title(&untitled), None);
+        assert_eq!(title(&broken), None);
     }
 
     #[test]

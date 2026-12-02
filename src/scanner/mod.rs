@@ -7,6 +7,7 @@ pub mod folder_scanner;
 pub mod folder_watch;
 pub mod heartbeat;
 pub mod scan_jobs;
+pub mod titles;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

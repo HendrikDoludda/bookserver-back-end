@@ -13,8 +13,8 @@
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | not started | [11-search](features/11-search.md) |
-| Display titles | 3 | not started | [17-display-titles](features/17-display-titles.md) |
-| Book file info | 3 | not started | [18-book-file-info](features/18-book-file-info.md) |
+| Display titles | 3 | in progress | [17-display-titles](features/17-display-titles.md) |
+| Book file info | 3 | in progress | [18-book-file-info](features/18-book-file-info.md) |
 | Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
 | Sorting, filtering, paging & A–Z bar | 3 | completed | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
 | Book metadata | 3 | in progress | [63-book-metadata](features/63-book-metadata.md) |

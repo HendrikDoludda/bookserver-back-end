@@ -174,7 +174,10 @@ where
 /// path: files and covers are reached by the book's id. Times are unix seconds.
 #[derive(Debug, Serialize)]
 pub struct BookSummary {
+    /// Parsed from the file's name.
     pub title: String,
+    /// The title the book's file or its online match gives it; `None` while nothing does.
+    pub display_title: Option<String>,
     pub author: String,
     /// `pdf`, `epub`, `cbz`, `image_comic` or `none`, as `BookFormat::as_str` writes it.
     pub format: String,
@@ -368,6 +371,7 @@ impl From<BookMetadata> for BookSummary {
         };
         BookSummary {
             title: book.title,
+            display_title: book.display_title,
             author: book.author,
             format: book.format.as_str().to_string(),
             tags: book.tags,
@@ -398,6 +402,7 @@ mod tests {
     fn scanned_book() -> BookMetadata {
         BookMetadata {
             title: "The Long Road".to_string(),
+            display_title: None,
             author: "Unknown Author".to_string(),
             cover_image: Some("./cover_images/abc.jpg".to_string()),
             format: BookFormat::ImageComic,
@@ -406,6 +411,7 @@ mod tests {
             file_path: "/Users/someone/books/The Long Road".to_string(),
             language: BookLanguage::Other("Unknown".to_string()),
             page_count: None,
+            word_count: None,
             series: Some(4),
             volume_number: Some(1),
             chapter_number: None,
@@ -416,6 +422,7 @@ mod tests {
             reading_direction: None,
             directory_id: Some(2),
             fingerprint: Some("1234:5678".to_string()),
+            details_version: 1,
         }
     }
 
@@ -531,6 +538,21 @@ mod tests {
             serde_json::json!({ "library_type": "novels" }),
         );
         assert!(unknown.is_err());
+    }
+
+    #[test]
+    fn a_summary_carries_the_display_title_beside_the_title_but_not_the_details_version() {
+        let summary = serde_json::to_value(BookSummary::from(BookMetadata {
+            display_title: Some("The Long Road, Part One: Dust".to_string()),
+            ..scanned_book()
+        }))
+        .unwrap();
+
+        assert_eq!(summary["title"], "The Long Road");
+        assert_eq!(summary["display_title"], "The Long Road, Part One: Dust");
+        assert!(summary.get("details_version").is_none());
+        let untitled = serde_json::to_value(BookSummary::from(scanned_book())).unwrap();
+        assert_eq!(untitled["display_title"], serde_json::Value::Null);
     }
 
     #[test]

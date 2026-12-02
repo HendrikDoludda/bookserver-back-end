@@ -309,7 +309,10 @@ pub const UNKNOWN_AUTHOR: &str = "Unknown Author";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookMetadata {
+    /// Parsed from the file's name: it decides the book's series and numbers.
     pub title: String,
+    /// The title its file or its online match gives it; `None` while nothing does.
+    pub display_title: Option<String>,
     /// `UNKNOWN_AUTHOR` until something names one.
     pub author: String,
     pub cover_image: Option<String>,
@@ -319,6 +322,8 @@ pub struct BookMetadata {
     pub file_path: String,
     pub language: BookLanguage,
     pub page_count: Option<i32>,
+    /// A flowing EPUB's words; `None` for any other book, or one not counted yet.
+    pub word_count: Option<i64>,
     pub series: Option<i64>,
     pub volume_number: Option<i64>,
     pub chapter_number: Option<f64>,
@@ -334,6 +339,8 @@ pub struct BookMetadata {
     /// What the file looked like when it was last read, to tell a changed one apart without
     /// reading it; never sent to clients.
     pub fingerprint: Option<String>,
+    /// The scanner's `DETAILS_VERSION` when it last read the file's details; 0 before any did.
+    pub details_version: i64,
 }
 
 /// A book's author and tags, with the series it is in: what the browse filters match.
@@ -347,6 +354,7 @@ pub struct AuthorAndTags {
 
 pub enum BookDatabaseColumns {
     Title,
+    DisplayTitle,
     Author,
     CoverImage,
     Format,
@@ -355,6 +363,7 @@ pub enum BookDatabaseColumns {
     FilePath,
     Language,
     PageCount,
+    WordCount,
     Series,
     VolumeNumber,
     ChapterNumber,
@@ -365,12 +374,14 @@ pub enum BookDatabaseColumns {
     ReadingDirection,
     DirectoryId,
     Fingerprint,
+    DetailsVersion,
 }
 
 impl AsRef<str> for BookDatabaseColumns {
     fn as_ref(&self) -> &str {
         match self {
             BookDatabaseColumns::Title => "title",
+            BookDatabaseColumns::DisplayTitle => "display_title",
             BookDatabaseColumns::Author => "author",
             BookDatabaseColumns::CoverImage => "cover_image",
             BookDatabaseColumns::Format => "format",
@@ -379,6 +390,7 @@ impl AsRef<str> for BookDatabaseColumns {
             BookDatabaseColumns::FilePath => "file_path",
             BookDatabaseColumns::Language => "language",
             BookDatabaseColumns::PageCount => "page_count",
+            BookDatabaseColumns::WordCount => "word_count",
             BookDatabaseColumns::Series => "series",
             BookDatabaseColumns::VolumeNumber => "volume_number",
             BookDatabaseColumns::ChapterNumber => "chapter_number",
@@ -389,6 +401,7 @@ impl AsRef<str> for BookDatabaseColumns {
             BookDatabaseColumns::ReadingDirection => "reading_direction",
             BookDatabaseColumns::DirectoryId => "directory_id",
             BookDatabaseColumns::Fingerprint => "fingerprint",
+            BookDatabaseColumns::DetailsVersion => "details_version",
         }
     }
 }

@@ -391,6 +391,7 @@ mod tests {
             data: SeriesBook {
                 book: BookSummary {
                     title: title.to_string(),
+                    display_title: None,
                     author: "Unknown Author".to_string(),
                     format: "cbz".to_string(),
                     tags: vec![],

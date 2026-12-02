@@ -18,9 +18,9 @@ impl Insert for BookMetadata {
         let query = "INSERT INTO books (title, author, format, language, cover_image, \
             description, tags, file_path, page_count, volume_number, chapter_number, \
             page_number, file_hash, last_modified, file_size, series, reading_direction, \
-            directory_id, fingerprint) \
+            directory_id, fingerprint, display_title, word_count, details_version) \
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-            ?18, ?19)";
+            ?18, ?19, ?20, ?21, ?22)";
 
         let params = params![
             self.title.clone(),
@@ -41,7 +41,10 @@ impl Insert for BookMetadata {
             self.series,
             self.reading_direction,
             self.directory_id,
-            self.fingerprint.clone()
+            self.fingerprint.clone(),
+            self.display_title.clone(),
+            self.word_count,
+            self.details_version
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -340,6 +343,7 @@ mod tests {
     fn bare_book(file_path: &str) -> BookMetadata {
         BookMetadata {
             title: "The Long Road".to_string(),
+            display_title: None,
             author: "Unknown Author".to_string(),
             cover_image: None,
             format: BookFormat::Cbz,
@@ -348,6 +352,7 @@ mod tests {
             file_path: file_path.to_string(),
             language: BookLanguage::Other("unknown".to_string()),
             page_count: None,
+            word_count: None,
             series: None,
             volume_number: None,
             chapter_number: None,
@@ -358,6 +363,7 @@ mod tests {
             reading_direction: None,
             directory_id: None,
             fingerprint: None,
+            details_version: 0,
         }
     }
 
@@ -372,6 +378,7 @@ mod tests {
         let directory_id = conn.last_insert_rowid();
         let book = BookMetadata {
             title: "A Quiet Sea".to_string(),
+            display_title: Some("A Quiet Sea, Book Three: The Tide".to_string()),
             author: "R. Writer".to_string(),
             cover_image: Some("./cover_images/abc.jpg".to_string()),
             format: BookFormat::Epub,
@@ -380,6 +387,7 @@ mod tests {
             file_path: "/books/A Quiet Sea v03 c12.epub".to_string(),
             language: BookLanguage::German,
             page_count: Some(240),
+            word_count: Some(81_250),
             series: Some(series_id),
             volume_number: Some(3),
             chapter_number: Some(12.0),
@@ -390,11 +398,18 @@ mod tests {
             reading_direction: Some(ReadingDirection::Rtl),
             directory_id: Some(directory_id),
             fingerprint: Some("1234:5678".to_string()),
+            details_version: 3,
         };
         let id = Database::insert_with_connection(&conn, &book).unwrap();
 
         let stored = Database::get_entry_with_connection::<BookMetadata>(&conn, id).unwrap();
         assert_eq!(stored.title, "A Quiet Sea");
+        assert_eq!(
+            stored.display_title.as_deref(),
+            Some("A Quiet Sea, Book Three: The Tide")
+        );
+        assert_eq!(stored.word_count, Some(81_250));
+        assert_eq!(stored.details_version, 3);
         assert_eq!(stored.author, "R. Writer");
         assert_eq!(
             stored.cover_image.as_deref(),
@@ -439,6 +454,9 @@ mod tests {
         assert_eq!(stored.reading_direction, None);
         assert_eq!(stored.directory_id, None);
         assert_eq!(stored.fingerprint, None);
+        assert_eq!(stored.display_title, None);
+        assert_eq!(stored.word_count, None);
+        assert_eq!(stored.details_version, 0);
     }
 
     #[test]

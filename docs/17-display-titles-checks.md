@@ -1,0 +1,19 @@
+# Display titles — checks
+
+Back up the database first — the `VACUUM INTO` line in [commands.md](commands.md), with `NAME`
+`before-19` — then stop and restart the server: `cargo run` rebuilds it, and migration 19 runs at
+start. Every command needs an admin's `session_token`: the answer of
+[`login`](run-deploy/local.md#commands). The folder `~/Documents/BookserverTest/Volume descriptions`
+must lie in an added directory — [`directories`](run-deploy/local.md#commands) lists them.
+
+`PASTE_LANTERN_SERIES_ID` and `PASTE_MOTH_SERIES_ID` are the `id`s of "The Lantern Keepers" and
+"Moth Patrol" in
+`curl http://localhost:8080/api/v1/libraries/PASTE_LIBRARY_ID/series -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`,
+with `PASTE_LIBRARY_ID` the `id` of the library that folder fills, from
+`curl http://localhost:8080/api/v1/libraries -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`.
+
+- [ ] The first scan reads each stored book's details once more. Start it — `curl -X POST http://localhost:8080/api/v1/scan -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'` — and once [`scan-status`](run-deploy/local.md#commands) shows `"current":null`, its `last` counts the books that gained a title as `updated`
+- [ ] The Lantern Keepers' volumes answer the titles their files state — `"display_title":"The Lantern Keepers, Volume 1: The First Wick"`, `"The Lantern Keepers, Volume 2: Oil and Ash"` and so on — while each `"title"` stays `"The Lantern Keepers"`: `curl http://localhost:8080/api/v1/series/PASTE_LANTERN_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] Moth Patrol's issues answer `"Lights Out"`, `"Wing Check"` and `"The Big Lamp"`: `curl http://localhost:8080/api/v1/series/PASTE_MOTH_SERIES_ID/books -H 'Authorization: Bearer PASTE_SESSION_TOKEN' -w '\n'`
+- [ ] A second scan reads nothing again: its `last` shows `"updated":0` — the scan command above, then [`scan-status`](run-deploy/local.md#commands)
+- [ ] A renamed file keeps its series, its `id` and its display title. Rename it — `mv "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers Vol. 2.epub" "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers v02.epub"` — and wait for the watcher's scan, some 10 s; the Lantern Keepers' list above still holds volume 2 under the same `id`, with `"display_title":"The Lantern Keepers, Volume 2: Oil and Ash"`. Then rename it back: `mv "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers v02.epub" "$HOME/Documents/BookserverTest/Volume descriptions/The Lantern Keepers Vol. 2.epub"`

@@ -456,14 +456,14 @@ impl TempDir {
     }
 }
 
-/// An EPUB's package document listing `metadata` and `manifest`, besides one chapter.
+/// An EPUB's package document listing `metadata` and `manifest`, besides one chapter. It states no
+/// title unless `metadata` holds one.
 pub fn package_document(metadata: &str, manifest: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" xmlns:opf="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="id">urn:uuid:4f3c2b1a</dc:identifier>
-    <dc:title>Dune</dc:title>
     {metadata}
   </metadata>
   <manifest>

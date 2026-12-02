@@ -129,6 +129,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0018_metadata_contact.sql"),
         step: None,
     },
+    Migration {
+        version: 19,
+        name: "book_details",
+        sql: include_str!("../../migrations/0019_book_details.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -404,6 +410,7 @@ mod tests {
             ("books", "language"),
             ("books", "tags"),
             ("books", "file_path"),
+            ("books", "details_version"),
             ("library", "library_name"),
             ("library", "library_type"),
             ("library", "is_sensitive"),
@@ -428,6 +435,8 @@ mod tests {
             ("books", "reading_direction"),
             ("books", "directory_id"),
             ("books", "fingerprint"),
+            ("books", "display_title"),
+            ("books", "word_count"),
             ("library", "cover_image"),
             ("library", "description"),
             ("library", "metadata_provider"),
@@ -1852,6 +1861,48 @@ mod tests {
                 ("described cbz".to_string(), kept),
             ]
         );
+    }
+
+    #[test]
+    fn a_database_of_the_eighteenth_schema_keeps_its_books_their_details_still_to_read() {
+        use rusqlite::types::Value;
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the eighteenth schema left it.
+        for migration in &MIGRATIONS[..18] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=18 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        let berserk = insert_series(&conn, "berserk");
+        for path in ["/books/Berserk v01.cbz", "/books/Berserk v02.cbz"] {
+            insert_full_book(&conn, path, Some(berserk)).unwrap();
+        }
+        let before = book_rows(&conn);
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 19));
+        let after = book_rows(&conn);
+        assert_eq!(after.len(), before.len());
+        for (before, after) in before.iter().zip(&after) {
+            assert_eq!(after[..before.len()], before[..], "every column kept");
+            assert_eq!(
+                after[before.len()..],
+                [Value::Null, Value::Null, Value::Integer(0)],
+                "no display title or word count yet, and details still to read"
+            );
+        }
     }
 
     #[test]

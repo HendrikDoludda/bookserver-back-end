@@ -6,6 +6,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{self, Read},
+    mem,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -31,11 +32,16 @@ use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
 use crate::scanner::cover_image_retriever::{cover_for, Covers, DEFAULT_IMAGE};
 use crate::scanner::heartbeat::Heartbeat;
-use crate::scanner::{authors, comic_info, descriptions};
+use crate::scanner::{authors, comic_info, descriptions, titles};
 
 /// How much of a file is hashed between two signs of life: a read crawling at 5 KB/s still beats
 /// well within the 2 minutes after which a scan counts as stalled.
 const HASH_CHUNK: usize = 256 * 1024;
+
+/// Which details the scan reads from a book's file — title, author, description. A stored book read
+/// by an older version has them read once more, without hashing its file; raised whenever the scan
+/// reads more.
+const DETAILS_VERSION: i64 = 1;
 
 // Filename patterns, compiled once on first use and then reused.
 // A keyword and its number may be joined by nothing, a space, `.`, `-` or — for a keyword of two
@@ -479,10 +485,10 @@ fn book_format(path: &Path) -> Option<BookFormat> {
 enum Stored {
     /// Stored as a new book.
     Added,
-    /// Read again — its file changed, or a cover came at last — or its name parses differently
-    /// now; with the series it left, if it left one.
+    /// Read again — its file changed, or a detail or a cover came at last — or its name parses
+    /// differently now; with the series it left, if it left one.
     Updated(Option<i64>),
-    /// Left as it was, or only its fingerprint renewed.
+    /// Left as it was, or only its fingerprint renewed or its details found to hold nothing new.
     Unchanged,
     /// A row whose file this scan lost took it over; with the series that row left, if it left one.
     Moved(Option<i64>),
@@ -564,8 +570,8 @@ fn store(
 
 /// Stores `found` as a new book of the directory: in the row of a book it is a moved copy of,
 /// else in a new one. Its file is read first — hash, cover, reading direction, author,
-/// description — and one
-/// transaction then finds or makes its series and inserts it, so a failure leaves neither behind.
+/// description, title — and one transaction then finds or makes its series and inserts it, so a
+/// failure leaves neither behind.
 fn add(
     db: &Database,
     covers: &Covers,
@@ -595,9 +601,11 @@ fn add(
     let author =
         authors::in_file(&found.format, &found.path).unwrap_or_else(|| UNKNOWN_AUTHOR.to_string());
     let description = descriptions::in_file(&found.format, &found.path);
+    let display_title = titles::in_file(&found.format, &found.path);
 
     let mut book = BookMetadata {
         title: parsed.title,
+        display_title,
         author,
         format: found.format.clone(),
         tags: vec![],
@@ -605,6 +613,7 @@ fn add(
         file_path,
         language: BookLanguage::Other("Unknown".to_string()),
         page_count: None,
+        word_count: None,
         cover_image,
         series: None,
         volume_number: parsed.volume_number,
@@ -616,6 +625,7 @@ fn add(
         reading_direction,
         directory_id: Some(directory_id),
         fingerprint,
+        details_version: DETAILS_VERSION,
     };
     transaction(db, heartbeat, move |conn| {
         // Another scan may have stored it since the check above.
@@ -728,10 +738,13 @@ fn take_over(
 
 /// Brings the stored book up to date with its file: one whose fingerprint is unchanged isn't read,
 /// one only touched takes its new fingerprint and time, and one changed its new contents — under
-/// the same id. A book read while it is `Unknown Author` takes the author its file names, and one
-/// read without a description the one its file states; one set by hand or a provider stays. A book without a cover tries again for one. A name that parses differently than
-/// when it was stored — the rules changed since — gives the book its new title and numbers, in the
-/// series of `directory_id` that title finds.
+/// the same id. Its details — the title, author and description its file states — are read on any
+/// change, and once more, without hashing the file, while its `details_version` is below
+/// `DETAILS_VERSION`; each fills only while the book has none, so one set by hand or a provider
+/// stays. A book without a cover tries again for one. A name that parses differently than when it
+/// was stored — the rules changed since — gives the book its new title and numbers, in the series
+/// of `directory_id` that title finds. A change the row no longer allows when it is written — a
+/// field filled meanwhile — is left out.
 fn refresh(
     db: &Database,
     covers: &Covers,
@@ -743,9 +756,15 @@ fn refresh(
 ) -> Result<Stored, ScanProblem> {
     let book = &stored.data;
     let mut changes = Changes::default();
-    let mut updated = false;
+    let stale = book.details_version < DETAILS_VERSION;
     let hash = match &book.file_hash {
-        Some(hash) if fingerprint.is_some() && fingerprint == book.fingerprint => hash.clone(),
+        Some(hash) if fingerprint.is_some() && fingerprint == book.fingerprint => {
+            if stale {
+                openable(found)?;
+                read_details(found, book, &mut changes);
+            }
+            hash.clone()
+        }
         _ => {
             let contents = read_contents(found, heartbeat)?;
             changes.set(
@@ -753,20 +772,8 @@ fn refresh(
                 contents.modified.and_then(checked_unix_time),
             );
             changes.set(BookDatabaseColumns::Fingerprint, fingerprint);
-            if book.author == UNKNOWN_AUTHOR {
-                if let Some(author) = authors::in_file(&found.format, &found.path) {
-                    updated = true;
-                    changes.set(BookDatabaseColumns::Author, author);
-                }
-            }
-            if book.description.is_none() {
-                if let Some(description) = descriptions::in_file(&found.format, &found.path) {
-                    updated = true;
-                    changes.set(BookDatabaseColumns::Description, Some(description));
-                }
-            }
+            read_details(found, book, &mut changes);
             if book.file_hash.as_ref() != Some(&contents.hash) {
-                updated = true;
                 changes.set(BookDatabaseColumns::FileHash, contents.hash.clone());
                 changes.set(
                     BookDatabaseColumns::FileSize,
@@ -785,10 +792,12 @@ fn refresh(
             contents.hash
         }
     };
+    if stale {
+        changes.set(BookDatabaseColumns::DetailsVersion, DETAILS_VERSION);
+    }
     // A cover can come later: once PDFium is installed, say.
-    if book.cover_image.is_none() && !updated {
+    if book.cover_image.is_none() && !changes.updates() {
         if let Some(cover) = cover_for(covers, &found.path, &found.format, Some(&hash)) {
-            updated = true;
             changes.set(BookDatabaseColumns::CoverImage, Some(cover));
         }
     }
@@ -798,31 +807,92 @@ fn refresh(
         || parsed.chapter_number != book.chapter_number
         || parsed.page_number != book.page_number;
     if reparsed {
-        updated = true;
         changes.set(BookDatabaseColumns::Title, parsed.title.clone());
         changes.set(BookDatabaseColumns::VolumeNumber, parsed.volume_number);
         changes.set(BookDatabaseColumns::ChapterNumber, parsed.chapter_number);
         changes.set(BookDatabaseColumns::PageNumber, parsed.page_number);
     }
-    let mut left = None;
-    if !changes.columns.is_empty() {
-        left = transaction(db, heartbeat, |conn| {
-            let mut left = None;
-            if reparsed {
-                let series = series_for(conn, &parsed.title, directory_id)?;
-                changes.set(BookDatabaseColumns::Series, series);
-                left = book.series.filter(|old| *old != series);
-            }
-            changes.apply(conn, stored.id)?;
-            Ok(left)
-        })
-        .map_err(|_| ScanProblem::StoreFailed)?;
+    if changes.is_empty() {
+        return Ok(Stored::Unchanged);
     }
-    Ok(if updated {
-        Stored::Updated(left)
-    } else {
-        Stored::Unchanged
+    transaction(db, heartbeat, |conn| {
+        let row = match Database::get_entry_with_connection::<BookMetadata>(conn, stored.id) {
+            Ok(row) => row,
+            Err(DatabaseError::EntryNotFound) => return Ok(Stored::Unchanged),
+            Err(error) => return Err(error.into()),
+        };
+        // Another write stored this file meanwhile, and what it read stands.
+        if row.file_path != book.file_path || row.fingerprint != book.fingerprint {
+            return Ok(Stored::Unchanged);
+        }
+        changes.retain(|column| still_holds(column, book, &row));
+        let mut left = None;
+        if reparsed {
+            let series = series_for(conn, &parsed.title, directory_id)?;
+            changes.set(BookDatabaseColumns::Series, series);
+            left = row.series.filter(|old| *old != series);
+        }
+        if !changes.is_empty() {
+            changes.apply(conn, stored.id)?;
+        }
+        Ok(if changes.updates() {
+            Stored::Updated(left)
+        } else {
+            Stored::Unchanged
+        })
     })
+    .map_err(|_| ScanProblem::StoreFailed)
+}
+
+/// Whether `found` can be opened, which neither the walk nor its fingerprint needed: a file whose
+/// permissions keep the server out can still be listed. One that can't is logged.
+fn openable(found: &Found) -> Result<(), ScanProblem> {
+    let opened = match found.format {
+        BookFormat::ImageComic => fs::read_dir(&found.path).map(drop),
+        _ => File::open(&found.path).map(drop),
+    };
+    opened.map_err(|error| {
+        warn!("{:?} can't be read: {error}", found.path);
+        ScanProblem::FileUnreadable
+    })
+}
+
+/// Sets in `changes` each detail its file states that `book` lacks: its title, author and
+/// description.
+fn read_details(found: &Found, book: &BookMetadata, changes: &mut Changes) {
+    if book.display_title.is_none() {
+        if let Some(title) = titles::in_file(&found.format, &found.path) {
+            changes.set(BookDatabaseColumns::DisplayTitle, Some(title));
+        }
+    }
+    if book.author == UNKNOWN_AUTHOR {
+        if let Some(author) = authors::in_file(&found.format, &found.path) {
+            changes.set(BookDatabaseColumns::Author, author);
+        }
+    }
+    if book.description.is_none() {
+        if let Some(description) = descriptions::in_file(&found.format, &found.path) {
+            changes.set(BookDatabaseColumns::Description, Some(description));
+        }
+    }
+}
+
+/// Whether the change of `column` that the scan made of `read`, the book's row as it was read,
+/// still holds for `row`, the row now: a field filled meanwhile keeps its value, and the details
+/// count as read only while they are as they were read.
+fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMetadata) -> bool {
+    match column {
+        BookDatabaseColumns::DisplayTitle => row.display_title.is_none(),
+        BookDatabaseColumns::Author => row.author == UNKNOWN_AUTHOR,
+        BookDatabaseColumns::Description => row.description.is_none(),
+        BookDatabaseColumns::DetailsVersion => {
+            row.details_version == read.details_version
+                && row.display_title == read.display_title
+                && row.author == read.author
+                && row.description == read.description
+        }
+        _ => true,
+    }
 }
 
 /// A write of the scan: one `IMMEDIATE` transaction that first checks the worker didn't give up on
@@ -850,6 +920,35 @@ impl Changes {
     fn set(&mut self, column: BookDatabaseColumns, value: impl ToSql + 'static) {
         self.columns.push(column);
         self.values.push(Box::new(value));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    /// Whether they change more than the file's fingerprint and time and its details' stamp: what
+    /// counts a book as updated.
+    fn updates(&self) -> bool {
+        self.columns.iter().any(|column| {
+            !matches!(
+                column,
+                BookDatabaseColumns::LastModified
+                    | BookDatabaseColumns::Fingerprint
+                    | BookDatabaseColumns::DetailsVersion
+            )
+        })
+    }
+
+    /// Keeps only the changes of the columns `keep` holds to.
+    fn retain(&mut self, keep: impl Fn(&BookDatabaseColumns) -> bool) {
+        let columns = mem::take(&mut self.columns);
+        let values = mem::take(&mut self.values);
+        for (column, value) in columns.into_iter().zip(values) {
+            if keep(&column) {
+                self.columns.push(column);
+                self.values.push(value);
+            }
+        }
     }
 
     fn apply(&self, conn: &Connection, id: i64) -> Result<usize, DatabaseError> {
@@ -3509,5 +3608,381 @@ mod tests {
             stored_description(&temp.db, &epub).as_deref(),
             Some("Spice.")
         );
+    }
+
+    /// The display title stored for the book at `file_path`, and the version its details were
+    /// read with.
+    fn stored_details(db: &Database, file_path: &Path) -> (Option<String>, i64) {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT display_title, details_version FROM books WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    /// An EPUB at `name` stating each of its details.
+    fn epub_stating(
+        dir: &TempDir,
+        name: &str,
+        title: &str,
+        creator: &str,
+        description: &str,
+    ) -> PathBuf {
+        dir.write_epub(
+            name,
+            "content.opf",
+            &package_document(
+                &format!(
+                    "<dc:title>{title}</dc:title><dc:creator>{creator}</dc:creator>\
+                     <dc:description>{description}</dc:description>"
+                ),
+                "",
+            ),
+            &[],
+        )
+    }
+
+    fn dune(dir: &TempDir) -> PathBuf {
+        epub_stating(dir, "Dune.epub", "Dune", "Frank Herbert", "Spice.")
+    }
+
+    fn titled(title: &str) -> (Option<String>, i64) {
+        (Some(title.to_string()), DETAILS_VERSION)
+    }
+
+    #[test]
+    fn a_new_book_takes_the_title_its_file_states_and_a_pdf_none_each_with_its_details_read() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = epub_stating(
+            &dir,
+            "Lantern Keepers v01.epub",
+            "The Lantern Keepers, Volume 1: The First Wick",
+            "A. Writer",
+            "Light.",
+        );
+        let cbz = dir.write_cbz(
+            "Moth Patrol #1.cbz",
+            &[
+                ("001.jpg", b"not a picture"),
+                (
+                    "ComicInfo.xml",
+                    b"<ComicInfo><Series>Moth Patrol</Series><Title>Lights Out</Title></ComicInfo>",
+                ),
+            ],
+        );
+        let pdf = dir.write("Article.pdf", b"%PDF-1.4 /Title (report-final.docx)");
+        let silent = dir.write_cbz("Pluto v01.cbz", &[("001.jpg", b"not a picture")]);
+
+        for book in [&epub, &cbz, &pdf, &silent] {
+            assert_eq!(
+                store(&temp.db, &covers, directory, &found(book)),
+                Ok(Stored::Added)
+            );
+        }
+
+        assert_eq!(
+            stored_details(&temp.db, &epub),
+            titled("The Lantern Keepers, Volume 1: The First Wick")
+        );
+        assert_eq!(stored_details(&temp.db, &cbz), titled("Lights Out"));
+        assert_eq!(stored_details(&temp.db, &pdf), (None, DETAILS_VERSION));
+        assert_eq!(stored_details(&temp.db, &silent), (None, DETAILS_VERSION));
+        assert_eq!(
+            title_and_volume(&temp.db, &epub),
+            ("Lantern Keepers".to_string(), Some(1)),
+            "the name still places the book"
+        );
+    }
+
+    #[test]
+    fn a_book_whose_details_are_stale_has_them_read_once_more_without_its_file_hashed() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        // As migration 19 leaves a book stored before titles were read; hashing the file would
+        // replace the stand-in hash.
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = NULL, author = 'Unknown Author', \
+             description = NULL, details_version = 0, file_hash = 'stand-in'",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&epub));
+        let then = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        assert_eq!(stored_details(&temp.db, &epub), titled("Dune"));
+        assert_eq!(stored_author(&temp.db, &epub), "Frank Herbert");
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("Spice.")
+        );
+        assert_eq!(stored_row(&temp.db, &epub).1, "stand-in", "not hashed");
+        assert_eq!(then, Ok(Stored::Unchanged), "read once");
+    }
+
+    #[test]
+    fn stale_details_fill_only_what_a_book_lacks() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = 'Set By Hand', author = 'Set By Hand', \
+             description = 'Set By Hand', details_version = 0",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(again, Ok(Stored::Unchanged), "only stamped");
+        assert_eq!(stored_details(&temp.db, &epub), titled("Set By Hand"));
+        assert_eq!(stored_author(&temp.db, &epub), "Set By Hand");
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("Set By Hand")
+        );
+    }
+
+    #[test]
+    fn a_changed_file_never_replaces_the_display_title_a_book_has() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+
+        epub_stating(&dir, "Dune.epub", "Dune: Deluxe", "Frank Herbert", "Spice.");
+        let again = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(again, Ok(Stored::Updated(None)), "its hash changed");
+        assert_eq!(stored_details(&temp.db, &epub), titled("Dune"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_book_whose_file_states_no_details_is_stamped_and_not_opened_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let cbz = dir.write_cbz("Pluto v01.cbz", &[("001.png", &png(2, 3))]);
+        store(&temp.db, &covers, directory, &found(&cbz)).unwrap();
+        sql(&temp.db, "UPDATE books SET details_version = 0");
+
+        let again = store(&temp.db, &covers, directory, &found(&cbz));
+        fs::set_permissions(&cbz, fs::Permissions::from_mode(0o000)).unwrap();
+        let then = store(&temp.db, &covers, directory, &found(&cbz));
+
+        assert_eq!(again, Ok(Stored::Unchanged));
+        assert_eq!(stored_details(&temp.db, &cbz), (None, DETAILS_VERSION));
+        assert_eq!(then, Ok(Stored::Unchanged), "not opened");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_book_whose_file_cant_be_opened_keeps_its_details_unread_until_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = NULL, details_version = 0",
+        );
+
+        fs::set_permissions(&epub, fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = store(&temp.db, &covers, directory, &found(&epub));
+        let unread = stored_details(&temp.db, &epub);
+        fs::set_permissions(&epub, fs::Permissions::from_mode(0o644)).unwrap();
+        let open = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(closed, Err(ScanProblem::FileUnreadable));
+        assert_eq!(unread, (None, 0));
+        assert_eq!(open, Ok(Stored::Updated(None)));
+        assert_eq!(stored_details(&temp.db, &epub), titled("Dune"));
+    }
+
+    #[test]
+    fn a_moved_book_keeps_its_details_as_they_were_read_until_the_next_scan() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        scan_all(&temp.db, &covers);
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = NULL, details_version = 0",
+        );
+
+        let moved = dir.path().join("Herbert").join("Dune.epub");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&epub, &moved).unwrap();
+        let report = scan_all(&temp.db, &covers);
+        let after_move = stored_details(&temp.db, &moved);
+        scan_all(&temp.db, &covers);
+
+        assert_eq!(changes_of(&report), (0, 1, 0));
+        assert_eq!(after_move, (None, 0), "the move reads no details");
+        assert_eq!(stored_details(&temp.db, &moved), titled("Dune"));
+    }
+
+    /// The row of the book at `file_path` as the scan reads it, before it reads the file.
+    fn row_as_read(db: &Database, file_path: &Path) -> WithId<BookMetadata> {
+        let file_path = file_path.to_string_lossy().into_owned();
+        db.search_for_single_row_with_id::<BookMetadata>(
+            &[BookDatabaseColumns::FilePath],
+            &[&file_path],
+            QuerySeparator::And,
+        )
+        .unwrap()
+        .expect("a stored book")
+    }
+
+    /// [`super::refresh`] of the book at `path`, from `read`: its row as the scan read it before
+    /// something else changed it.
+    fn refresh_from(
+        db: &Database,
+        covers: &Covers,
+        directory_id: i64,
+        path: &Path,
+        read: WithId<BookMetadata>,
+    ) -> Result<Stored, ScanProblem> {
+        let found = found(path);
+        let print = fingerprint(&found);
+        super::refresh(
+            db,
+            covers,
+            directory_id,
+            &found,
+            read,
+            print,
+            &Heartbeat::default(),
+        )
+    }
+
+    #[test]
+    fn a_field_filled_while_the_file_was_read_keeps_its_value() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = NULL, author = 'Unknown Author', \
+             description = NULL, details_version = 0",
+        );
+        let read = row_as_read(&temp.db, &epub);
+        // Filled by a merge, or by hand, while the scan reads the file.
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = 'Meanwhile', author = 'Meanwhile', \
+             description = 'Meanwhile'",
+        );
+
+        let outcome = refresh_from(&temp.db, &covers, directory, &epub, read);
+
+        assert_eq!(outcome, Ok(Stored::Unchanged));
+        assert_eq!(
+            stored_details(&temp.db, &epub),
+            (Some("Meanwhile".to_string()), 0),
+            "details changed since they were read count as unread"
+        );
+        assert_eq!(stored_author(&temp.db, &epub), "Meanwhile");
+        assert_eq!(
+            stored_description(&temp.db, &epub).as_deref(),
+            Some("Meanwhile")
+        );
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        assert_eq!(stored_details(&temp.db, &epub), titled("Meanwhile"));
+    }
+
+    #[test]
+    fn a_detail_emptied_while_the_file_was_read_is_filled_at_the_next_scan() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        sql(&temp.db, "UPDATE books SET details_version = 0");
+        let read = row_as_read(&temp.db, &epub);
+        // Emptied by hand while the scan reads the file, which hands it back to the file.
+        sql(&temp.db, "UPDATE books SET author = 'Unknown Author'");
+
+        let outcome = refresh_from(&temp.db, &covers, directory, &epub, read);
+        let unread = stored_details(&temp.db, &epub);
+        let next = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(outcome, Ok(Stored::Unchanged));
+        assert_eq!(unread, (Some("Dune".to_string()), 0));
+        assert_eq!(next, Ok(Stored::Updated(None)));
+        assert_eq!(stored_author(&temp.db, &epub), "Frank Herbert");
+        assert_eq!(stored_details(&temp.db, &epub), titled("Dune"));
+    }
+
+    #[test]
+    fn a_book_stored_again_meanwhile_keeps_what_that_write_read() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = NULL, fingerprint = NULL",
+        );
+        let read = row_as_read(&temp.db, &epub);
+        sql(&temp.db, "UPDATE books SET fingerprint = 'another write'");
+
+        let outcome = refresh_from(&temp.db, &covers, directory, &epub, read);
+
+        assert_eq!(outcome, Ok(Stored::Unchanged));
+        assert_eq!(stored_details(&temp.db, &epub).0, None);
+        assert_eq!(
+            stored_row(&temp.db, &epub).2.as_deref(),
+            Some("another write")
+        );
+    }
+
+    #[test]
+    fn a_book_deleted_while_its_file_was_read_stays_deleted() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        sql(&temp.db, "UPDATE books SET details_version = 0");
+        let read = row_as_read(&temp.db, &epub);
+        sql(&temp.db, "DELETE FROM books");
+
+        let outcome = refresh_from(&temp.db, &covers, directory, &epub, read);
+
+        assert_eq!(outcome, Ok(Stored::Unchanged));
+        assert_eq!(count(&temp.db, "books"), 0);
     }
 }

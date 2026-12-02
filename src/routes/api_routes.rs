@@ -1925,6 +1925,7 @@ mod tests {
             serde_json::json!([{
                 "id": book,
                 "title": "The Long Road",
+                "display_title": null,
                 "author": "Unknown Author",
                 "format": "cbz",
                 "tags": [],
@@ -1951,11 +1952,11 @@ mod tests {
                 conn.execute(
                     "INSERT INTO books (title, author, format, language, cover_image, \
                      description, tags, file_path, page_count, volume_number, chapter_number, \
-                     file_hash, last_modified, file_size) \
+                     file_hash, last_modified, file_size, display_title, details_version) \
                      VALUES ('A Quiet Sea', 'R. Writer', 'epub', 'de', \
                      './cover_images/abc123.jpg', 'Twelve chapters', 'sea,quiet', \
                      '/Users/someone/books/A Quiet Sea v03 c12.epub', 240, 3, 12, 'abc123', \
-                     1700000000, 1048576)",
+                     1700000000, 1048576, 'A Quiet Sea, Book Three: The Tide', 1)",
                     [],
                 )
                 .unwrap();
@@ -1973,6 +1974,7 @@ mod tests {
             json(&body),
             serde_json::json!({
                 "title": "A Quiet Sea",
+                "display_title": "A Quiet Sea, Book Three: The Tide",
                 "author": "R. Writer",
                 "format": "epub",
                 "tags": ["sea", "quiet"],
