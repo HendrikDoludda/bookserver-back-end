@@ -26,6 +26,20 @@ turned sideways with ⌘→.
 - [ ] Its contents button goes to a recipe's pair; the last page, 306, shows alone and marks the book finished
 - [ ] With two pages off it reads page by page as before
 
+## PDFs, on the desktop
+
+- [ ] `A throne stolen V1` (227 pages), Reading mode → Left to right, two pages on: the cover alone, "Page 1 of 227"; a turn shows pages 2 and 3 side by side, 2 on the left, "Pages 2–3 of 227"
+- [ ] The arrow keys, a click on either edge, a swipe and the mouse wheel each move a pair at a time, both ways
+- [ ] Reading mode → Right to left: page 3 lies on the left of page 2, and a click on the left edge goes forward
+- [ ] A zoom step — Fit width, 200 % — fits the pair as one, not one page of it; Fit page shows the whole pair again
+- [ ] The open-book button — "One page at a time" — shows the page you were on alone; a click again brings the pair back
+- [ ] Narrow the window until it is taller than wide: one page alone, the open-book button gone; widen it again: the pair is back on the same pages
+- [ ] Turn to the end, "Pages 226–227 of 227": back in the series V1 has its finished check
+- [ ] `A throne stolen V2`: in continuous scroll, stop at "Page 226 of 227"; Reading mode → Left to right, then two pages on: "Pages 226–227 of 227", and back in the series V2 has its finished check, though no turn showed page 227
+- [ ] `Vinland Saga V7` (404 pages, its first two pages wide scans), two pages on: page 1 alone, page 2 alone, then pages 3 and 4 side by side
+- [ ] In continuous scroll a PDF has no open-book button
+
 ## On a tablet held sideways
 
 - [ ] Hellboy BPRD Vol. 1 in pairs as on the desktop; turned upright it shows one page, sideways again two
+- [ ] `A throne stolen V1` the same: in pairs sideways, one page upright
