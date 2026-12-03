@@ -6,10 +6,9 @@ A series' page opens with its cover beside its name and details, then a heading 
 above the grid of its books.
 
 ## Build
-- [ ] 3 h · The series' cover beside its name and details — years, score, authors, description, tags, source — at the top of the series screen, also when it has no details; in a narrow window the cover above them [FE]
-- [ ] 0.5 h · A heading and a divider between the details and the grid, worded per the heading decision [FE]
-- [ ] 0.5 h · Texts for the heading, English and German [BE]
-- [ ] 0.5 h · Check by hand on a phone and on the desktop: a series with every detail, one with none, and one with a long description
-
-## Open decisions
-- [ ] One heading for every series, or one per library type — "Volumes" for books and manga, "Issues" for comics and magazines? — blocks: the heading. Suggested: per library type, taken from the library the series was opened from.
+- [ ] 0.25 h · The app's libraries know their type — `library_type`, which `GET /api/v1/libraries` already sends [FE]
+- [ ] 3 h · The series' cover beside its name and details — years, score, authors, description, tags, source — at the top of the series screen, also when it has no details; in a window narrower than 600 the cover above them [FE]
+- [ ] 0.5 h · The header also shows above the notice when a filter leaves no books, or the series has none [FE]
+- [ ] 0.5 h · A heading and a divider between the details and the grid, by the type of the library the series was opened from: "Issues" for comics and magazines, "Volumes" for books, manga, documents and others [FE]
+- [ ] 0.5 h · Texts for the headings, English and German [BE]
+- [ ] 0.5 h · Check by hand on a phone and on the desktop: a series with every detail, one with none, one with a long description, "Issues" in a comics library, and a filter that leaves no books

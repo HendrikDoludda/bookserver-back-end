@@ -6,15 +6,16 @@ A flowing EPUB shows as its book designs it — its stylesheet and fonts, with a
 app's plain style — and the reader shows the book's own printed page while scrolling.
 
 ## Build
-- [ ] 3 h · Read a flowing book's stylesheets once per book with the fixed-layout reader's parser (`BookStyles` in `epub_layout.dart`: tag, class and id selectors, `@import`, `@font-face`), and find the declarations each element of a block matches [FE]
-- [ ] 4 h · Give a block's elements those declarations as styles `HtmlWidget` applies (`customStylesBuilder`): font family, size, weight and style, colour per the colours decision, text alignment and indent, margins, padding and borders, and an image's width; the reader's font size still scales them [FE]
-- [ ] 2 h · Load a flowing book's `@font-face` fonts from its archive, as the fixed-layout reader does [FE]
-- [ ] 2 h · The gap above a block from the margins the book gives it and the block before it, instead of one line for every block; the height guesses use the same gaps [FE]
+- [ ] 3 h · Read a flowing book's stylesheets once per book with the fixed-layout reader's parser (`BookStyles` in `epub_layout.dart`: tag, class and id selectors, `@import`, `@font-face`), and find the declarations each element of a block matches, in cascade order, kept to what `HtmlWidget` can read [FE]
+- [ ] 1 h · Rules inside `@media screen` or `@media all` apply — print, Kindle (`amzn-*`) and conditional queries stay dropped; fixed-layout pages too [FE]
+- [ ] 2 h · A book's chapters are opened and split in a background isolate, so reading its styles never stalls the screen [FE]
+- [ ] 4 h · Give a block's elements, the body's included, those declarations as styles `HtmlWidget` applies (`customStylesBuilder`): font family, size, weight and style, colour — on a dark page the app's text colour and no backgrounds, until [08](08-theming-and-branding.md) decides — text alignment, a positive indent, margins, padding and borders, and an image's width; the reader's font size still scales them [FE]
+- [ ] 2 h · Load a flowing book's `@font-face` fonts from its archive, as the fixed-layout reader does, before its first block shows [FE]
+- [ ] 2 h · The gap above a block from the margins the book gives it and the block before it, instead of 1 em for every block — a hidden block none; the height guesses use the same gaps [FE]
+- [ ] 0.25 h · The gaps follow the system's text size, as the text does [FE]
+- [ ] 0.5 h · An empty block element — the cookbook's `<p class="groupa"/>` — makes no block of its own; its anchors land on the next block [FE]
 - [ ] 2 h · An `aside`, or a `div` with a border or a background of its own, stays one block, so a box keeps its frame [FE]
-- [ ] 1 h · A switch in the reader bar between the book's style and the app's plain style, kept on the device [FE]
-- [ ] 2 h · The status line shows the book's own page at the top of the screen — "page 15 of 208" — from its `epub:type="pagebreak"` marks, when it has them [FE]
+- [ ] 1 h · A switch in the reader bar between the book's style and the app's plain style — today's look — kept on the device, the book's style until switched [FE]
+- [ ] 2 h · The status line shows the book's own page at the top of the screen — "Page 15 of 208" — from its `epub:type="pagebreak"` marks, when it has them; the count is its highest page number [FE]
 - [ ] 0.5 h · Texts for the switch and the page line, English and German [BE]
-- [ ] 0.5 h · Check by hand with the anime cookbook: titles centred in the book's fonts and colours, tight ingredient lists, framed boxes, a portrait photo at 70 % width, the page line following the printed pages, and the switch back to the plain style
-
-## Open decisions
-- [ ] The book's colours on a dark page: its near-black text (`#0a161a`) can't be read on black — blocks: the colours in the styles task. Suggested: decided with [08](08-theming-and-branding.md)'s dark mode; until then a dark page keeps the app's text colour.
+- [ ] 0.5 h · Check by hand with the anime cookbook: titles centred in the book's fonts and colours, tight ingredient lists, framed boxes, a portrait photo at 70 % width, the page line following the printed pages, readable in dark mode, and the switch back to the plain style
