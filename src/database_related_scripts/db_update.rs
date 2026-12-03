@@ -1,8 +1,8 @@
 use crate::data_models::models::{
-    BookDatabaseColumns, BookMetadata, BookSeriesMetadata, LibraryDatabaseColumns, LibraryMetadata,
-    RecoveryCodes, RecoveryCodesColumns, SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns,
-    TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
-    UserSettingsDatabaseColumns, TOTP,
+    BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
+    LibraryDatabaseColumns, LibraryMetadata, RecoveryCodes, RecoveryCodesColumns,
+    SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
+    UserDatabaseColumns, UserMetadata, UserSettings, UserSettingsDatabaseColumns, TOTP,
 };
 use crate::database_related_scripts::db::logged;
 use crate::error_types::DatabaseError;
@@ -73,6 +73,12 @@ pub trait Update {
 impl Update for BookMetadata {
     type Column = BookDatabaseColumns;
     const TABLE: &'static str = "books";
+    const KEY: &'static str = "id";
+}
+
+impl Update for BookChapter {
+    type Column = BookChapterDatabaseColumns;
+    const TABLE: &'static str = "book_chapters";
     const KEY: &'static str = "id";
 }
 

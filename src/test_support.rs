@@ -458,13 +458,30 @@ impl TempDir {
     /// Writes an EPUB to `relative` whose package document states `metadata` and whose spine lists
     /// a chapter for each of `bodies`, in order, holding that body. Answers the book's path.
     pub fn write_epub_chapters(&self, relative: &str, metadata: &str, bodies: &[&str]) -> PathBuf {
-        let items: String = (0..bodies.len())
+        let chapters: Vec<(&str, bool)> = bodies.iter().map(|body| (*body, true)).collect();
+        self.write_epub_spine(relative, metadata, &chapters)
+    }
+
+    /// [`TempDir::write_epub_chapters`], each chapter with whether it stands in the reading order:
+    /// one whose flag is false is marked `linear="no"`.
+    pub fn write_epub_spine(
+        &self,
+        relative: &str,
+        metadata: &str,
+        chapters: &[(&str, bool)],
+    ) -> PathBuf {
+        let items: String = (0..chapters.len())
             .map(|n| {
                 format!(r#"<item id="c{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>"#)
             })
             .collect();
-        let spine: String = (0..bodies.len())
-            .map(|n| format!(r#"<itemref idref="c{n}"/>"#))
+        let spine: String = chapters
+            .iter()
+            .enumerate()
+            .map(|(n, (_, linear))| {
+                let marked = if *linear { "" } else { r#" linear="no""# };
+                format!(r#"<itemref idref="c{n}"{marked}/>"#)
+            })
             .collect();
         let package = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -474,17 +491,17 @@ impl TempDir {
   <spine>{spine}</spine>
 </package>"#
         );
-        let chapters: Vec<(String, String)> = bodies
+        let files: Vec<(String, String)> = chapters
             .iter()
             .enumerate()
-            .map(|(n, body)| {
+            .map(|(n, (body, _))| {
                 let xhtml = format!(
                     r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter {n}</title></head><body>{body}</body></html>"#
                 );
                 (format!("c{n}.xhtml"), xhtml)
             })
             .collect();
-        let files: Vec<(&str, &[u8])> = chapters
+        let files: Vec<(&str, &[u8])> = files
             .iter()
             .map(|(name, xhtml)| (name.as_str(), xhtml.as_bytes()))
             .collect();

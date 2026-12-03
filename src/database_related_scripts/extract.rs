@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use crate::{
     data_models::models::{
-        BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, RecoveryCodes, Sessions,
-        UserMetadata, UserSettings, WithId, TOTP,
+        BookChapter, BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, RecoveryCodes,
+        Sessions, UserMetadata, UserSettings, WithId, TOTP,
     },
     database_related_scripts::{db::logged, db_from_row::FromRow},
     error_types::DatabaseError,
@@ -128,6 +128,12 @@ impl Extract for BookMetadata {
         description, tags, file_path, page_count, volume_number, chapter_number, \
         page_number, file_hash, last_modified, file_size, series, reading_direction, \
         directory_id, fingerprint, display_title, word_count, details_version, hand_edited";
+}
+
+impl Extract for BookChapter {
+    const TABLE: &'static str = "book_chapters";
+    const KEY: &'static str = "id";
+    const COLUMNS: &'static str = "id, book_id, name, page";
 }
 
 impl Extract for Directory {

@@ -1,5 +1,5 @@
 use crate::data_models::models::{
-    BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, RecoveryCodes,
+    BookChapter, BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, RecoveryCodes,
     SeriesLibraryConnection, SeriesMatchKey, Sessions, UserMetadata, UserSettings, TOTP,
 };
 use crate::database_related_scripts::db::{
@@ -55,6 +55,20 @@ impl Insert for BookMetadata {
         ))?;
         let id = conn.last_insert_rowid();
         Ok(id)
+    }
+}
+
+impl Insert for BookChapter {
+    fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
+        let query = "INSERT INTO book_chapters (book_id, name, page) VALUES (?1, ?2, ?3)";
+
+        conn.execute(query, params![self.book_id, self.name, self.page])
+            .map_err(logged(
+                "inserting into",
+                "book_chapters",
+                DatabaseError::InsertionFailure,
+            ))?;
+        Ok(conn.last_insert_rowid())
     }
 }
 

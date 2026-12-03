@@ -41,9 +41,10 @@ use crate::scanner::heartbeat::Heartbeat;
 pub(crate) const HASH_CHUNK: usize = 256 * 1024;
 
 /// Which details the scan reads from a book's file: 1 its title, author and description, 2 also
-/// its length and reading direction, and its cover tried once. A stored book read by an older
-/// version has its file read once more, without hashing it; raised whenever the scan reads more.
-const DETAILS_VERSION: i64 = 2;
+/// its length and reading direction, and its cover tried once, 3 an EPUB's length without what
+/// its spine marks outside the reading order. A stored book read by an older version has its file
+/// read once more, without hashing it; raised whenever the scan reads more.
+const DETAILS_VERSION: i64 = 3;
 
 // Filename patterns, compiled once on first use and then reused.
 // A keyword and its number may be joined by nothing, a space, `.`, `-` or — for a keyword of two
@@ -4343,6 +4344,34 @@ mod tests {
         assert_eq!(stored_direction(&temp.db, &cbz).as_deref(), Some("rtl"));
         assert_eq!(stored_details(&temp.db, &cbz).1, DETAILS_VERSION);
         assert_eq!(stored_row(&temp.db, &cbz).1, "stand-in", "not hashed");
+    }
+
+    #[test]
+    fn a_fixed_layout_epub_stored_by_details_version_2_is_counted_again_without_its_pages_outside_the_reading_order(
+    ) {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let epub = dir.write_epub_spine(
+            "Cookbook.epub",
+            r#"<meta property="rendition:layout">pre-paginated</meta>"#,
+            &[("", true), ("", false), ("", true)],
+        );
+        store(&temp.db, &covers, directory, &found(&epub)).unwrap();
+        // As version 2 counted it, every spine item a page; hashing the file would replace the
+        // stand-in hash.
+        sql(
+            &temp.db,
+            "UPDATE books SET page_count = 3, details_version = 2, file_hash = 'stand-in'",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&epub));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        assert_eq!(stored_length(&temp.db, &epub), (Some(2), None));
+        assert_eq!(stored_details(&temp.db, &epub).1, DETAILS_VERSION);
+        assert_eq!(stored_row(&temp.db, &epub).1, "stand-in", "not hashed");
     }
 
     #[test]

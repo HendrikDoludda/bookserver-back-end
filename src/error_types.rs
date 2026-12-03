@@ -409,6 +409,8 @@ pub enum LibraryError {
     InvalidBookDetails,
     #[error("A library's or a series' description is longer than 10 000 characters")]
     InvalidDescription,
+    #[error("A chapter's page lies outside its book, or the book is a flowing EPUB")]
+    InvalidChapterPage,
 }
 
 impl LibraryError {
@@ -419,6 +421,7 @@ impl LibraryError {
             LibraryError::SeriesNotEmpty => (StatusCode::CONFLICT, "series_not_empty"),
             LibraryError::InvalidBookDetails => (StatusCode::BAD_REQUEST, "invalid_book_details"),
             LibraryError::InvalidDescription => (StatusCode::BAD_REQUEST, "invalid_description"),
+            LibraryError::InvalidChapterPage => (StatusCode::BAD_REQUEST, "invalid_chapter_page"),
         }
     }
 }
@@ -846,6 +849,11 @@ mod tests {
                 LibraryError::InvalidDescription.into(),
                 StatusCode::BAD_REQUEST,
                 "invalid_description",
+            ),
+            (
+                LibraryError::InvalidChapterPage.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_chapter_page",
             ),
             (
                 DirectoryError::NotFound.into(),

@@ -1,7 +1,8 @@
 use crate::data_models::models::{
-    BookDatabaseColumns, BookMetadata, BookSeriesMetadata, LibraryDatabaseColumns, LibraryMetadata,
-    QuerySeparator, RecoveryCodes, RecoveryCodesColumns, SeriesDatabaseColumns, Sessions,
-    SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, WithId, TOTP,
+    BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
+    LibraryDatabaseColumns, LibraryMetadata, QuerySeparator, RecoveryCodes, RecoveryCodesColumns,
+    SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
+    UserDatabaseColumns, UserMetadata, WithId, TOTP,
 };
 use crate::database_related_scripts::{
     db::{each_equal, logged, where_conditions},
@@ -88,6 +89,44 @@ pub trait Search: FromRow {
             ))?;
         Ok(result)
     }
+
+    /// [`Search::search_for_multiple_rows`], each row with its id: its [`Extract::KEY`] column.
+    fn search_for_multiple_rows_with_id(
+        conn: &Connection,
+        columns: &[Self::Column],
+        values: &[&dyn ToSql],
+        query_separator: QuerySeparator,
+    ) -> Result<Vec<WithId<Self>>, DatabaseError>
+    where
+        Self: Extract + Serialize,
+    {
+        let table = <Self as Search>::TABLE;
+        let filter = where_conditions(&each_equal(columns), values, query_separator)?;
+        let query = format!("SELECT * FROM {table} WHERE {filter}");
+
+        let mut stmt = conn.prepare(&query).map_err(logged(
+            "reading",
+            table,
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+
+        let result = stmt
+            .query_map(values, |row| {
+                Ok(WithId {
+                    id: row.get(<Self as Extract>::KEY)?,
+                    data: Self::from_row(row)?,
+                })
+            })
+            .map_err(logged("reading", table, DatabaseError::QueryFailure))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(logged("reading", table, DatabaseError::OperationFailure))?;
+        Ok(result)
+    }
+}
+
+impl Search for BookChapter {
+    type Column = BookChapterDatabaseColumns;
+    const TABLE: &'static str = "book_chapters";
 }
 
 impl Search for BookMetadata {
@@ -234,6 +273,55 @@ mod tests {
         ));
         assert!(matches!(
             rows_without_value,
+            Err(DatabaseError::InvalidParameters)
+        ));
+    }
+
+    #[test]
+    fn every_matching_row_comes_with_its_id_and_no_other() {
+        let conn = memory_connection();
+        let book = |path: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO books (title, author, format, language, tags, file_path) \
+                 VALUES ('Scan', 'Unknown Author', 'pdf', 'Unknown', '', ?1)",
+                [path],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let chapter = |book_id: i64, name: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO book_chapters (book_id, name, page) VALUES (?1, ?2, 4)",
+                rusqlite::params![book_id, name],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let first = book("/books/first.pdf");
+        let second = book("/books/second.pdf");
+        let prologue = chapter(first, "Prologue");
+        chapter(second, "Elsewhere");
+        let epilogue = chapter(first, "Epilogue");
+
+        let mut found = BookChapter::search_for_multiple_rows_with_id(
+            &conn,
+            &[BookChapterDatabaseColumns::BookId],
+            &[&first],
+            QuerySeparator::And,
+        )
+        .unwrap();
+        found.sort_by_key(|row| row.id);
+
+        assert_eq!(
+            found
+                .iter()
+                .map(|row| (row.id, row.data.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(prologue, "Prologue"), (epilogue, "Epilogue")]
+        );
+        assert!(found.iter().all(|row| row.data.book_id == first));
+        assert!(matches!(
+            BookChapter::search_for_multiple_rows_with_id(&conn, &[], &[], QuerySeparator::And),
             Err(DatabaseError::InvalidParameters)
         ));
     }

@@ -50,9 +50,9 @@ pub(crate) struct Package {
     pub cover: Option<(String, &'static str)>,
     /// Whether its pages are laid out fixed — `rendition:layout` `pre-paginated` — not flowing.
     pub fixed_layout: bool,
-    /// The archive entries its spine lists, in reading order; an href leading out of the archive is
-    /// left out.
-    pub spine: Vec<String>,
+    /// The archive entries of its reading order: those its spine lists, but those it marks
+    /// `linear="no"`, which a reader leaves out, and an href leading out of the archive.
+    pub reading_order: Vec<String>,
 }
 
 /// What the package document of the EPUB `archive` holds states.
@@ -65,9 +65,10 @@ pub(crate) fn read<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Packag
     let xml = str::from_utf8(&document)?;
     let cover =
         named_cover(xml)?.and_then(|image| Some((image.href, extension_for(&image.media_type)?)));
-    let spine = spine_in(xml)?
+    let reading_order = spine_in(xml)?
         .iter()
-        .filter_map(|href| entry_name(&path, href))
+        .filter(|itemref| itemref.linear)
+        .filter_map(|itemref| entry_name(&path, &itemref.href))
         .collect();
     Ok(Package {
         title: first_text(xml, b"title")?,
@@ -75,7 +76,7 @@ pub(crate) fn read<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Packag
         description: first_text(xml, b"description")?,
         cover,
         fixed_layout: fixed_layout_in(xml)?,
-        spine,
+        reading_order,
         path,
     })
 }
@@ -299,9 +300,16 @@ fn image_item(element: &BytesStart) -> Result<Option<Image>, quick_xml::Error> {
     }))
 }
 
-/// The hrefs of the manifest items the package document's spine lists, in its order, each as
-/// written; an `itemref` naming no item is left out.
-fn spine_in(xml: &str) -> Result<Vec<String>, quick_xml::Error> {
+/// One item the spine lists: its manifest item's href, as written, and whether it stands in the
+/// reading order — unless the spine marks it `linear="no"`.
+struct Itemref {
+    href: String,
+    linear: bool,
+}
+
+/// The items the package document's spine lists, in its order; an `itemref` naming no item is
+/// left out.
+fn spine_in(xml: &str) -> Result<Vec<Itemref>, quick_xml::Error> {
     let mut reader = Reader::from_str(xml);
     let mut hrefs = HashMap::new();
     let mut order = Vec::new();
@@ -315,7 +323,12 @@ fn spine_in(xml: &str) -> Result<Vec<String>, quick_xml::Error> {
                         hrefs.insert(id, href);
                     }
                 }
-                b"itemref" => order.extend(attribute(&element, "idref")?),
+                b"itemref" => {
+                    if let Some(idref) = attribute(&element, "idref")? {
+                        let linear = attribute(&element, "linear")?.as_deref() != Some("no");
+                        order.push((idref, linear));
+                    }
+                }
                 _ => {}
             },
             Event::Eof => break,
@@ -323,8 +336,13 @@ fn spine_in(xml: &str) -> Result<Vec<String>, quick_xml::Error> {
         }
     }
     Ok(order
-        .iter()
-        .filter_map(|idref| hrefs.get(idref).cloned())
+        .into_iter()
+        .filter_map(|(idref, linear)| {
+            Some(Itemref {
+                href: hrefs.get(&idref)?.clone(),
+                linear,
+            })
+        })
         .collect())
 }
 
@@ -808,7 +826,7 @@ mod tests {
                 description: Some("Spice.".to_string()),
                 cover: Some(("images/front.jpg".to_string(), "jpg")),
                 fixed_layout: false,
-                spine: vec!["OEBPS/chapter.xhtml".to_string()],
+                reading_order: vec!["OEBPS/chapter.xhtml".to_string()],
             }
         );
         assert_eq!(
@@ -836,7 +854,8 @@ mod tests {
               <itemref idref="missing"/><itemref idref="notes" linear="no"/>
               <itemref idref="away"/></spine></package>"#;
 
-        let hrefs = spine_in(xml).unwrap();
+        let itemrefs = spine_in(xml).unwrap();
+        let hrefs: Vec<&str> = itemrefs.iter().map(|item| item.href.as_str()).collect();
         let entries: Vec<String> = hrefs
             .iter()
             .filter_map(|href| entry_name("OEBPS/content.opf", href))
@@ -851,6 +870,11 @@ mod tests {
                 "../../away.xhtml"
             ],
             "an itemref naming no item is left out"
+        );
+        assert_eq!(
+            itemrefs.iter().map(|item| item.linear).collect::<Vec<_>>(),
+            [true, true, false, true],
+            "only linear=\"no\" stands outside the reading order"
         );
         assert_eq!(
             entries,

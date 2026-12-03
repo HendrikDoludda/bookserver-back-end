@@ -117,6 +117,20 @@ pub struct SeriesChanges {
     pub end_release_year: Option<Option<i64>>,
 }
 
+/// `POST /api/v1/books/{id}/chapters`: a chapter's name, and the page it starts on, counted from 0.
+#[derive(Debug, Deserialize)]
+pub struct NewChapter {
+    pub name: String,
+    pub page: i64,
+}
+
+/// `PATCH /api/v1/chapters/{id}`: the name, the page or both; a field left out stays as it is.
+#[derive(Debug, Default, Deserialize)]
+pub struct ChapterChanges {
+    pub name: Option<String>,
+    pub page: Option<i64>,
+}
+
 /// `PATCH /api/v1/books/{id}`: a field left out stays as it is, a value sets it by hand, and `null`
 /// clears it.
 #[derive(Debug, Default, Deserialize)]

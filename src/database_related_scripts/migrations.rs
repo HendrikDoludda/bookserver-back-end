@@ -159,6 +159,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0023_library_reading_modes.sql"),
         step: None,
     },
+    Migration {
+        version: 24,
+        name: "book_chapters",
+        sql: include_str!("../../migrations/0024_book_chapters.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -795,6 +801,63 @@ mod tests {
         conn.execute("DELETE FROM library WHERE id = ?1", [manga])
             .unwrap();
         assert_eq!(left(), [(bob, comics)]);
+    }
+
+    fn add_book(conn: &Connection, file_path: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO books (title, author, format, language, tags, file_path) \
+             VALUES ('Scan', 'Unknown Author', 'pdf', 'Unknown', '', ?1)",
+            [file_path],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn add_chapter(conn: &Connection, book_id: i64, page: i64) -> rusqlite::Result<usize> {
+        conn.execute(
+            "INSERT INTO book_chapters (book_id, name, page) VALUES (?1, 'Chapter', ?2)",
+            params![book_id, page],
+        )
+    }
+
+    #[test]
+    fn a_chapter_starts_on_a_page_from_0_of_a_book_that_exists() {
+        let conn = memory_connection();
+        let book = add_book(&conn, "/books/scan.pdf");
+
+        assert!(add_chapter(&conn, book, -1).is_err(), "no page before 0");
+        assert!(add_chapter(&conn, book, 0).is_ok());
+        assert!(
+            add_chapter(&conn, book, 0).is_ok(),
+            "two chapters may start on one page"
+        );
+        assert!(
+            add_chapter(&conn, book + 1, 3).is_err(),
+            "only a book that exists"
+        );
+    }
+
+    #[test]
+    fn deleting_a_book_deletes_only_its_chapters() {
+        let conn = memory_connection();
+        let first = add_book(&conn, "/books/first.pdf");
+        let second = add_book(&conn, "/books/second.pdf");
+        for book_id in [first, second] {
+            add_chapter(&conn, book_id, 2).unwrap();
+        }
+        let left = || -> Vec<i64> {
+            conn.prepare("SELECT book_id FROM book_chapters ORDER BY book_id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        conn.execute("DELETE FROM books WHERE id = ?1", [first])
+            .unwrap();
+
+        assert_eq!(left(), [second]);
     }
 
     #[test]

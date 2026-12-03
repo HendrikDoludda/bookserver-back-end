@@ -1,6 +1,6 @@
 # EPUB reading improvements
 
-State: not started
+State: in progress
 
 A flowing EPUB shows as its book designs it — its stylesheet and fonts, with a switch back to the
 app's plain style — and the reader shows the book's own printed page while scrolling.
@@ -17,5 +17,5 @@ app's plain style — and the reader shows the book's own printed page while scr
 - [ ] 2 h · An `aside`, or a `div` with a border or a background of its own, stays one block, so a box keeps its frame [FE]
 - [ ] 1 h · A switch in the reader bar between the book's style and the app's plain style — today's look — kept on the device, the book's style until switched [FE]
 - [ ] 2 h · The status line shows the book's own page at the top of the screen — "Page 15 of 208" — from its `epub:type="pagebreak"` marks, when it has them; the count is its highest page number [FE]
-- [ ] 0.5 h · Texts for the switch and the page line, English and German [BE]
+- [x] 0.5 h · Texts for the switch and the page line, English and German [BE]
 - [ ] 0.5 h · Check by hand with the anime cookbook: titles centred in the book's fonts and colours, tight ingredient lists, framed boxes, a portrait photo at 70 % width, the page line following the printed pages, readable in dark mode, and the switch back to the plain style

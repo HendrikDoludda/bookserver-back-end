@@ -15,21 +15,22 @@ use axum::{
 use crate::{
     book_pages::{self, PageContent},
     data_models::books_model::{
-        BookChanges, BookDetails, BookListQuery, BookSummary, FoundSeries, LibraryChanges,
-        LibraryCoverChoice, LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary,
-        PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting, SearchQuery,
-        SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
+        BookChanges, BookDetails, BookListQuery, BookSummary, ChapterChanges, FoundSeries,
+        LibraryChanges, LibraryCoverChoice, LibraryOverview, LibrarySeries, LibrarySummary,
+        NewChapter, NewLibrary, PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting,
+        SearchQuery, SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
         SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
     },
     database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError},
     models::{
-        BookMetadata, BookSeriesMetadata, DatabaseTypes, LibraryMetadata, ReadingProgress, WithId,
+        BookChapter, BookMetadata, BookSeriesMetadata, DatabaseTypes, LibraryMetadata,
+        ReadingProgress, WithId,
     },
     routes::{
-        book_management, browse, covers::CoverKind, library_management, plan_to_read,
-        reading_modes, reading_progress, search, served_files,
+        book_chapters, book_management, browse, covers::CoverKind, library_management,
+        plan_to_read, reading_modes, reading_progress, search, served_files,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
@@ -216,6 +217,50 @@ pub async fn update_book(
     Ok(Json(
         book_management::change_book(db, admin.0.user_id, id, changes).await?,
     ))
+}
+
+/// `GET /api/v1/books/{id}/chapters`: the chapters added to the book by hand, by page, each with
+/// its id. 404 for an unknown book.
+pub async fn list_chapters(
+    _session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<Vec<WithId<BookChapter>>>, AppErrors> {
+    Ok(Json(book_chapters::chapters_of(db, id).await?))
+}
+
+/// `POST /api/v1/books/{id}/chapters` with `{"name", "page"}`, the page counted from 0: answers
+/// 201 with the chapter. 400 `invalid_name` or `invalid_chapter_page`; 404 for an unknown book.
+pub async fn add_chapter(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(new): JsonBody<NewChapter>,
+) -> Result<(StatusCode, Json<WithId<BookChapter>>), AppErrors> {
+    let chapter = book_chapters::add_chapter(db, id, new).await?;
+    Ok((StatusCode::CREATED, Json(chapter)))
+}
+
+/// `PATCH /api/v1/chapters/{id}` with `{"name"?, "page"?}`: answers the changed chapter. 400
+/// `invalid_request` for neither field, else as the `POST` refuses them; 404 for an unknown
+/// chapter.
+pub async fn update_chapter(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(changes): JsonBody<ChapterChanges>,
+) -> Result<Json<WithId<BookChapter>>, AppErrors> {
+    Ok(Json(book_chapters::change_chapter(db, id, changes).await?))
+}
+
+/// `DELETE /api/v1/chapters/{id}`: 204, or 404 for an unknown chapter.
+pub async fn delete_chapter(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    book_chapters::remove_chapter(db, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/v1/search?query=`: the series and the books the words of `query` find for the calling

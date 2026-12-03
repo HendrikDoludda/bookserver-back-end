@@ -12,6 +12,7 @@
   "incorrect_password": "Dein aktuelles Passwort ist falsch.",
   "internal_error": "Auf dem Server ist etwas schiefgegangen. Versuche es später noch einmal.",
   "invalid_book_details": "Diese Angaben passen nicht: ein Titel mit bis zu 500 Zeichen, bis zu 10 Autoren mit je bis zu 200 Zeichen, eine Beschreibung mit bis zu 10.000 Zeichen, bis zu 50 Tags mit je bis zu 100 Zeichen und Band- und Kapitelnummern ab 0.",
+  "invalid_chapter_page": "Ein Kapitel beginnt auf einer Seite seines Buchs, von 1 bis zur letzten. Ein EPUB mit fließendem Text hat keine Seiten für Kapitel.",
   "invalid_description": "Eine Beschreibung darf bis zu 10.000 Zeichen lang sein.",
   "invalid_email": "Das sieht nicht nach einer E-Mail-Adresse aus.",
   "invalid_external_id": "Diese Eintragsnummer verwendet die Online-Quelle nicht.",

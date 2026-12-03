@@ -102,12 +102,12 @@ fn epub(path: &Path, wanted: Wanted, reads: &Reads) -> Result<FileDetails, Unrea
     );
     if wanted.facts {
         if package.fixed_layout {
-            details.page_count = i32::try_from(package.spine.len()).ok();
+            details.page_count = i32::try_from(package.reading_order.len()).ok();
         } else {
             details.word_count = word_count(
                 path,
                 &mut archive,
-                &package.spine,
+                &package.reading_order,
                 lengths::MAX_BOOK_TEXT_BYTES,
             );
         }
@@ -449,18 +449,45 @@ mod tests {
         );
     }
 
+    const FIXED_LAYOUT: &str = r#"<meta property="rendition:layout">pre-paginated</meta>"#;
+
     #[test]
     fn a_fixed_layout_epub_has_as_many_pages_as_its_spine_lists_and_no_word_count() {
         let dir = TempDir::new();
         let epub = dir.write_epub_chapters(
             "Cookbook.epub",
-            r#"<meta property="rendition:layout">pre-paginated</meta>"#,
+            FIXED_LAYOUT,
             &["<p>Words that are not counted.</p>", "", ""],
         );
 
         let details = read_as(&epub, BookFormat::Epub, EVERYTHING).unwrap();
 
         assert_eq!((details.page_count, details.word_count), (Some(3), None));
+    }
+
+    #[test]
+    fn an_epubs_length_leaves_out_what_its_spine_marks_outside_the_reading_order() {
+        let dir = TempDir::new();
+        let cookbook = dir.write_epub_spine(
+            "Cookbook.epub",
+            FIXED_LAYOUT,
+            &[("", true), ("", false), ("", true), ("", true)],
+        );
+        let workbook = dir.write_epub_spine(
+            "Workbook.epub",
+            "",
+            &[
+                ("<p>Two words.</p>", true),
+                ("<p>Answers left out.</p>", false),
+                ("<p>Three more words.</p>", true),
+            ],
+        );
+
+        let pages = read_as(&cookbook, BookFormat::Epub, EVERYTHING).unwrap();
+        let words = read_as(&workbook, BookFormat::Epub, EVERYTHING).unwrap();
+
+        assert_eq!((pages.page_count, pages.word_count), (Some(3), None));
+        assert_eq!((words.page_count, words.word_count), (None, Some(5)));
     }
 
     #[test]

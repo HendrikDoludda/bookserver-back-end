@@ -413,6 +413,39 @@ impl Database {
         T::search_for_multiple_rows(conn, columns, values, query_separator)
     }
 
+    pub fn search_for_multiple_rows_with_id<T>(
+        &self,
+        columns: &[T::Column],
+        values: &[&dyn ToSql],
+        query_separator: QuerySeparator,
+    ) -> Result<Vec<WithId<T>>, DatabaseError>
+    where
+        T: Search + Extract + Serialize,
+    {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|_| DatabaseError::PoolConnectionRetrievalFailure)?;
+        Self::search_for_multiple_rows_with_id_with_connection(
+            &conn,
+            columns,
+            values,
+            query_separator,
+        )
+    }
+
+    pub fn search_for_multiple_rows_with_id_with_connection<T>(
+        conn: &Connection,
+        columns: &[T::Column],
+        values: &[&dyn ToSql],
+        query_separator: QuerySeparator,
+    ) -> Result<Vec<WithId<T>>, DatabaseError>
+    where
+        T: Search + Extract + Serialize,
+    {
+        T::search_for_multiple_rows_with_id(conn, columns, values, query_separator)
+    }
+
     /// The ids of a series' books in reading order: by volume, then chapter — a book without
     /// the number after those with one — then title, then id.
     pub fn get_books_in_series(&self, series_id: i64) -> Result<Vec<i64>, DatabaseError> {

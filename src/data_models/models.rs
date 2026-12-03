@@ -36,6 +36,7 @@ pub enum DatabaseTypes {
     ReadingProgress,
     SeriesMetadataSources,
     MetadataCache,
+    BookChapters,
 }
 
 impl DatabaseTypes {
@@ -60,6 +61,7 @@ impl DatabaseTypes {
             DatabaseTypes::ReadingProgress => "reading_progress",
             DatabaseTypes::SeriesMetadataSources => "series_metadata_sources",
             DatabaseTypes::MetadataCache => "metadata_cache",
+            DatabaseTypes::BookChapters => "book_chapters",
         }
     }
 
@@ -73,7 +75,8 @@ impl DatabaseTypes {
             | DatabaseTypes::Series
             | DatabaseTypes::Users
             | DatabaseTypes::TranslationKeys
-            | DatabaseTypes::Directories => Some("id"),
+            | DatabaseTypes::Directories
+            | DatabaseTypes::BookChapters => Some("id"),
             DatabaseTypes::LibraryElements
             | DatabaseTypes::Translations
             | DatabaseTypes::ReadingModes
@@ -663,6 +666,31 @@ pub struct Directory {
     /// deleted.
     pub library_id: Option<i64>,
     pub created_at: SystemTime,
+}
+
+// === Book chapter model ======================================================
+/// A chapter an admin added to a book by hand: its name, and the page it starts on, counted from 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BookChapter {
+    pub book_id: i64,
+    pub name: String,
+    pub page: i64,
+}
+
+pub enum BookChapterDatabaseColumns {
+    BookId,
+    Name,
+    Page,
+}
+
+impl AsRef<str> for BookChapterDatabaseColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            BookChapterDatabaseColumns::BookId => "book_id",
+            BookChapterDatabaseColumns::Name => "name",
+            BookChapterDatabaseColumns::Page => "page",
+        }
+    }
 }
 
 // === Series-Library connection model =========================================

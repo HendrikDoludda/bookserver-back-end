@@ -9,9 +9,9 @@ use rusqlite::{
 use crate::{
     metadata::MetadataProvider,
     models::{
-        BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer, Directory,
-        EmailCode, HandEdited, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes,
-        Sessions, UserMetadata, UserSettings, TOTP,
+        BookChapter, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer,
+        Directory, EmailCode, HandEdited, LibraryMetadata, LibraryType, LoginChallenge,
+        RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
     },
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -70,6 +70,16 @@ pub(crate) fn read_tags(stored: &str) -> Vec<String> {
         .filter(|tag| !tag.is_empty())
         .map(String::from)
         .collect()
+}
+
+impl FromRow for BookChapter {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            book_id: row.get("book_id")?,
+            name: row.get("name")?,
+            page: row.get("page")?,
+        })
+    }
 }
 
 impl FromRow for Directory {

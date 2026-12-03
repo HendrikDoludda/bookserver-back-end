@@ -21,14 +21,15 @@ use crate::{
         directories::{add_directory, list_directories, remove_directory},
         helpers::{method_not_allowed, not_found, ping_server},
         library::{
-            add_library, add_series_to_library, choose_library_cover, choose_series_cover,
-            clear_library_reading_mode, delete_library, delete_series, get_cover, get_libraries,
-            get_library_authors, get_library_tags, get_page, get_pages, get_progress, get_series,
-            get_series_children, get_series_in_library, list_series, merge_series, plan_series,
+            add_chapter, add_library, add_series_to_library, choose_library_cover,
+            choose_series_cover, clear_library_reading_mode, delete_chapter, delete_library,
+            delete_series, get_cover, get_libraries, get_library_authors, get_library_tags,
+            get_page, get_pages, get_progress, get_series, get_series_children,
+            get_series_in_library, list_chapters, list_series, merge_series, plan_series,
             planned_series, remove_series_from_library, request_file, reset_library_cover,
             reset_series_cover, retrieve_metadata, save_progress, search_catalog,
             set_library_reading_mode, set_reading_mode, started_books, unplan_series, update_book,
-            update_library, update_series,
+            update_chapter, update_library, update_series,
         },
         locales::{get_translations, list_locales},
         metadata::{
@@ -122,6 +123,11 @@ pub fn set_up_routes() -> Router<AppState> {
         .route(
             "/books/{id}/progress",
             get(get_progress).patch(save_progress),
+        )
+        .route("/books/{id}/chapters", get(list_chapters).post(add_chapter))
+        .route(
+            "/chapters/{id}",
+            patch(update_chapter).delete(delete_chapter),
         )
         .route("/covers/{kind}/{id}", get(get_cover))
         .route("/scan", post(scan_all_directories))
@@ -4333,6 +4339,10 @@ mod tests {
         ("GET", "/api/v1/books/1/pages/1"),
         ("GET", "/api/v1/books/1/progress"),
         ("PATCH", "/api/v1/books/1/progress"),
+        ("GET", "/api/v1/books/1/chapters"),
+        ("POST", "/api/v1/books/1/chapters"),
+        ("PATCH", "/api/v1/chapters/1"),
+        ("DELETE", "/api/v1/chapters/1"),
         ("GET", "/api/v1/covers/book/1"),
         ("POST", "/api/v1/scan"),
         ("GET", "/api/v1/scan/status"),
@@ -4593,6 +4603,274 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A book of `format` with `page_count` pages, with plain SQL; answers its id.
+    fn measured_book(
+        temp: &TempDatabase,
+        file_path: &str,
+        format: &str,
+        pages: Option<i64>,
+    ) -> i64 {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, \
+                     page_count) VALUES ('Scan', 'Unknown Author', ?1, 'Unknown', '', ?2, ?3)",
+                    rusqlite::params![format, file_path, pages],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admin_adds_changes_and_removes_a_books_chapters_and_every_user_reads_them() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let scan = measured_book(&temp, "/books/scan.pdf", "pdf", Some(20));
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let chapters = format!("/api/v1/books/{scan}/chapters");
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &chapters,
+                &admin,
+                Some(serde_json::json!({ "name": "  Prologue ", "page": 0 })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let prologue = json(&body)["id"].as_i64().unwrap();
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "id": prologue, "book_id": scan, "name": "Prologue", "page": 0 })
+        );
+        let (_, _, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &chapters,
+                &admin,
+                Some(serde_json::json!({ "name": "Chapter 1", "page": 4 })),
+            ),
+        )
+        .await;
+        let first = json(&body)["id"].as_i64().unwrap();
+
+        let (status, _, body) = call(&app, authorized("GET", &chapters, &member, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!([
+                { "id": prologue, "book_id": scan, "name": "Prologue", "page": 0 },
+                { "id": first, "book_id": scan, "name": "Chapter 1", "page": 4 },
+            ])
+        );
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "PATCH",
+                &format!("/api/v1/chapters/{first}"),
+                &admin,
+                Some(serde_json::json!({ "page": 19 })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "id": first, "book_id": scan, "name": "Chapter 1", "page": 19 })
+        );
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "DELETE",
+                &format!("/api/v1/chapters/{prologue}"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+        let (_, _, body) = call(&app, authorized("GET", &chapters, &member, None)).await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!([{ "id": first, "book_id": scan, "name": "Chapter 1", "page": 19 }])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_reads_a_books_chapters_but_adds_changes_and_removes_none() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let scan = measured_book(&temp, "/books/scan.pdf", "pdf", Some(20));
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let chapters = format!("/api/v1/books/{scan}/chapters");
+        let (_, _, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &chapters,
+                &admin,
+                Some(serde_json::json!({ "name": "Prologue", "page": 0 })),
+            ),
+        )
+        .await;
+        let prologue = json(&body)["id"].as_i64().unwrap();
+        let chapter = format!("/api/v1/chapters/{prologue}");
+
+        for (method, uri, body) in [
+            (
+                "POST",
+                chapters.as_str(),
+                Some(serde_json::json!({ "name": "Mine", "page": 1 })),
+            ),
+            (
+                "PATCH",
+                chapter.as_str(),
+                Some(serde_json::json!({ "name": "Mine" })),
+            ),
+            ("DELETE", chapter.as_str(), None),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, uri, &member, body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
+        }
+
+        let (status, _, body) = call(&app, authorized("GET", &chapters, &member, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!([{ "id": prologue, "book_id": scan, "name": "Prologue", "page": 0 }]),
+            "unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chapter_without_a_fitting_name_or_page_answers_400_and_one_of_nothing_404() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let scan = measured_book(&temp, "/books/scan.pdf", "pdf", Some(20));
+        let flowing = measured_book(&temp, "/books/novel.epub", "epub", None);
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let chapters = format!("/api/v1/books/{scan}/chapters");
+        let (_, _, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &chapters,
+                &admin,
+                Some(serde_json::json!({ "name": "Prologue", "page": 19 })),
+            ),
+        )
+        .await;
+        let chapter = format!("/api/v1/chapters/{}", json(&body)["id"]);
+        let flowing_chapters = format!("/api/v1/books/{flowing}/chapters");
+        let long_name = "a".repeat(201);
+
+        for (method, uri, body, key) in [
+            (
+                "POST",
+                chapters.as_str(),
+                serde_json::json!({ "name": " ", "page": 0 }),
+                "invalid_name",
+            ),
+            (
+                "POST",
+                chapters.as_str(),
+                serde_json::json!({ "name": long_name, "page": 0 }),
+                "invalid_name",
+            ),
+            (
+                "POST",
+                chapters.as_str(),
+                serde_json::json!({ "name": "Past the end", "page": 20 }),
+                "invalid_chapter_page",
+            ),
+            (
+                "POST",
+                chapters.as_str(),
+                serde_json::json!({ "name": "Before the start", "page": -1 }),
+                "invalid_chapter_page",
+            ),
+            (
+                "POST",
+                flowing_chapters.as_str(),
+                serde_json::json!({ "name": "Flowing", "page": 0 }),
+                "invalid_chapter_page",
+            ),
+            (
+                "POST",
+                chapters.as_str(),
+                serde_json::json!({ "name": "No page" }),
+                "invalid_request",
+            ),
+            (
+                "POST",
+                chapters.as_str(),
+                serde_json::json!({ "name": "Half a page", "page": 2.5 }),
+                "invalid_request",
+            ),
+            (
+                "PATCH",
+                chapter.as_str(),
+                serde_json::json!({}),
+                "invalid_request",
+            ),
+            (
+                "PATCH",
+                chapter.as_str(),
+                serde_json::json!({ "page": 20 }),
+                "invalid_chapter_page",
+            ),
+            (
+                "PATCH",
+                chapter.as_str(),
+                serde_json::json!({ "name": "" }),
+                "invalid_name",
+            ),
+        ] {
+            let (status, _, answer) =
+                call(&app, authorized(method, uri, &admin, Some(body.clone()))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri} {body}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": key }), "{body}");
+        }
+
+        for (method, uri, body) in [
+            ("GET", "/api/v1/books/999/chapters", None),
+            (
+                "POST",
+                "/api/v1/books/999/chapters",
+                Some(serde_json::json!({ "name": "Nowhere", "page": 0 })),
+            ),
+            (
+                "PATCH",
+                "/api/v1/chapters/999",
+                Some(serde_json::json!({ "name": "Nowhere" })),
+            ),
+            ("DELETE", "/api/v1/chapters/999", None),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, uri, &admin, body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
+        }
+
+        let (_, _, body) = call(&app, authorized("GET", &chapters, &admin, None)).await;
+        assert_eq!(
+            json(&body).as_array().map(Vec::len),
+            Some(1),
+            "only the first chapter"
+        );
+        assert_eq!(json(&body)[0]["page"], 19, "and as it was added");
     }
 
     #[tokio::test]
