@@ -1,0 +1,24 @@
+# Two-page spreads — checks
+
+No server change in this step: a server restarted for 89's checks is current.
+
+Run the app on this Mac — [`run-macos`](../../bookserver-front-end/docs/run-deploy/local.md#commands)
+in the app's folder; a new build asks for the keychain: enter your Mac password and click Always
+Allow. For the tablet checks, an iPad simulator counts —
+[`simulator`](../../bookserver-front-end/docs/run-deploy/local.md#commands), then `run-device` —
+turned sideways with ⌘→.
+
+## Comics and image folders, on the desktop
+
+- [ ] Open Hellboy BPRD Vol. 1 (4 pages): the reader's bar has an open-book button, "Two pages side by side"; a click fills it, and the cover still shows alone, "Page 1 of 4"
+- [ ] A turn shows pages 2 and 3 side by side, 2 on the left, "Pages 2–3 of 4"; the next shows page 4 alone, and back in the series the book has its finished check
+- [ ] Reading mode → Right to left: page 3 lies on the left of page 2, and a click on the left edge goes forward
+- [ ] A zoom step — Fit width, 200 % — fits the pair as one, not one page of it
+- [ ] Narrow the window until it is taller than wide: one page alone, the open-book button gone; widen it again: the pair is back on the same pages
+- [ ] Picture Book C1, an image folder of landscape photos: each wide photo shows alone, as does a tall photo between two wide ones
+- [ ] The open-book button again — "One page at a time" — goes back to single pages, on the page you were on
+- [ ] Continuous scroll has no open-book button
+
+## On a tablet held sideways
+
+- [ ] Hellboy BPRD Vol. 1 in pairs as on the desktop; turned upright it shows one page, sideways again two
