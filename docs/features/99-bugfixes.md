@@ -8,6 +8,7 @@ tier.
 ## Build
 - [ ] ? h · Wire up or delete `config::get_api_key`, per the API-key decision — it reads `API_KEY`, but nothing calls it, so the env var does nothing [BE]
 - [ ] ? h · A comma inside one author's name — an EPUB's `dc:creator` "Miura, Kentaro" — no longer makes two authors, "Miura" and "Kentaro", in the author filter and a series' authors, per the author-comma decision (`authors.rs`, `browse.rs`) [BE]
+- [ ] 1.5 h · Without the system's CA certificates — a bare container — the server still starts: it logs that online lookups are off, and a lookup answers 502 `provider_unavailable` (`MetadataProviders::new`, `src/main.rs`) [BE]
 
 ## Open decisions
 - [ ] What is `API_KEY` for? — blocks: wiring up or deleting `get_api_key`. Suggested: delete it — authentication runs on sessions (`AuthSession`).
