@@ -1,6 +1,6 @@
 {
   "libraries": "Libraries",
-  "@libraries": "Inside a library: the button that shows or hides the list of libraries, and that list's heading.",
+  "@libraries": "Inside a library or a shortcut such as Continue reading: the button that shows or hides the sidebar, and the heading over the libraries in it.",
   "manage": "Manage",
   "@manage": "Admins only: opens the screen for libraries and series.",
   "settings": "Settings",

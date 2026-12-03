@@ -1,7 +1,7 @@
 {
   "continue_empty": "No book started yet. The ones you're in the middle of show here.",
   "continue_reading": "Continue reading",
-  "@continue_reading": "The button in the libraries' top bar, and the title of the screen it opens: the books the user started and hasn't finished.",
+  "@continue_reading": "The first card on the libraries' grid and the first entry in the sidebar, and the title of the screen they open: the books the user started and hasn't finished.",
   "empty": "No libraries yet. They appear once an admin scans the book folders.",
   "plan_empty": "No series planned yet. Add one from its card's menu, or with the bookmark in its top bar.",
   "plan_to_read": "Plan to read",

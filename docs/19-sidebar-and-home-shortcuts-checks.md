@@ -1,0 +1,6 @@
+# Sidebar and home shortcuts — checks
+
+- [ ] On this Mac, run the new build (`run-macos` in the app's [local.md](../../bookserver-front-end/docs/run-deploy/local.md), step 6) and allow the keychain with your Mac password and Always Allow — Deny lands on the connect screen and proves nothing. The libraries' first card is "Continue reading" („Weiterlesen"), a book icon on a coloured ground in place of a cover, and the top bar has Reload, Search and your account menu, but no book button
+- [ ] With the window wide, the Continue reading card opens Continue reading with the sidebar beside it, "Continue reading" highlighted at its top; Back leads to the libraries
+- [ ] Open a library: its sidebar shows Continue reading first, a line under it, then "Libraries" („Bibliotheken") over your libraries. Click Continue reading: it opens in the library's place, and Back leads straight to the libraries. Open Continue reading again, click a library in its sidebar: its series show, and Back leads to the libraries again
+- [ ] On a phone — the iOS simulator or an Android emulator, step 7 of the same file — open a library and tap the ☰ button beside Back: the list slides over the series with ✕ at its top and Continue reading first; tap it, and Continue reading opens. Its ☰ shows the same list with Continue reading marked, and tapping Continue reading there only closes the list
