@@ -6,8 +6,8 @@ A flowing EPUB shows as its book designs it — its stylesheet and fonts, with a
 app's plain style — and the reader shows the book's own printed page while scrolling.
 
 ## Build
-- [ ] 3 h · Read a flowing book's stylesheets once per book with the fixed-layout reader's parser (`BookStyles` in `epub_layout.dart`: tag, class and id selectors, `@import`, `@font-face`), and find the declarations each element of a block matches, in cascade order, kept to what `HtmlWidget` can read [FE]
-- [ ] 1 h · Rules inside `@media screen` or `@media all` apply — print, Kindle (`amzn-*`) and conditional queries stay dropped; fixed-layout pages too [FE]
+- [x] 3 h · Read a flowing book's stylesheets once per book with the fixed-layout reader's parser (`BookStyles` in `epub_layout.dart`: tag, class and id selectors, `@import`, `@font-face`), and find the declarations each element of a block matches, in cascade order, kept to what `HtmlWidget` can read [FE]
+- [x] 1 h · Rules inside `@media screen` or `@media all` apply — print, Kindle (`amzn-*`) and conditional queries stay dropped; fixed-layout pages too [FE]
 - [ ] 2 h · A book's chapters are opened and split in a background isolate, so reading its styles never stalls the screen [FE]
 - [ ] 4 h · Give a block's elements, the body's included, those declarations as styles `HtmlWidget` applies (`customStylesBuilder`): font family, size, weight and style, colour — on a dark page the app's text colour and no backgrounds, until [08](08-theming-and-branding.md) decides — text alignment, a positive indent, margins, padding and borders, and an image's width; the reader's font size still scales them [FE]
 - [ ] 2 h · Load a flowing book's `@font-face` fonts from its archive, as the fixed-layout reader does, before its first block shows [FE]
