@@ -18,7 +18,6 @@
   "open_failed": "Dieses Buch lässt sich nicht öffnen.",
   "opening": "Das Buch wird geöffnet …",
   "page_failed": "Diese Seite konnte nicht geladen werden.",
-  "page_label": "Seite {page}",
   "page_of": "Seite {page} von {count}",
   "pages_of": "Seiten {first}–{last} von {count}",
   "percent": "{percent} %",

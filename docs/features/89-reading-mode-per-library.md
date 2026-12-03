@@ -1,6 +1,6 @@
 # Reading mode per library
 
-State: in progress
+State: completed
 
 Each user can give a whole library a reading mode, instead of choosing it series by series, and a
 manga library reads right to left from the start.
@@ -11,4 +11,4 @@ manga library reads right to left from the start.
 - [x] 0.5 h · `GET /api/v1/libraries` sends each library's `reading_mode` for the calling user, null when none [BE]
 - [x] 2 h · "Reading mode" in a library card's menu — long press or right click — for every user: the three modes and Default, which clears it, the library's choice ticked; an admin's menu keeps Edit [FE]
 - [x] 0.5 h · Texts for the menu's Default, English and German [BE]
-- [ ] 0.5 h · Check by hand: a manga CBZ without `ComicInfo.xml` opens right to left; a library set to continuous opens its series that way, and a series' own mode still wins
+- [x] 0.5 h · Check by hand: a manga CBZ without `ComicInfo.xml` opens right to left; a library set to continuous opens its series that way, and a series' own mode still wins

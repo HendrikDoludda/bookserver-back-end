@@ -1,6 +1,6 @@
 # Series page layout
 
-State: in progress
+State: completed
 
 A series' page opens with its cover beside its name and details, then a heading and a divider
 above the grid of its books.
@@ -11,4 +11,4 @@ above the grid of its books.
 - [x] 0.5 h · The header also shows above the notice when a filter leaves no books, or the series has none [FE]
 - [x] 0.5 h · A heading and a divider between the details and the grid, by the type of the library the series was opened from: "Issues" for comics and magazines, "Volumes" for books, manga, documents and others [FE]
 - [x] 0.5 h · Texts for the headings, English and German [BE]
-- [ ] 0.5 h · Check by hand on a phone and on the desktop: a series with every detail, one with none, one with a long description, "Issues" in a comics library, and a filter that leaves no books
+- [x] 0.5 h · Check by hand on a phone and on the desktop: a series with every detail, one with none, one with a long description, "Issues" in a comics library, and a filter that leaves no books

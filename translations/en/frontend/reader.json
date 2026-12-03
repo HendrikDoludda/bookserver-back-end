@@ -33,8 +33,6 @@
   "@open_failed": "The book's file arrived, but the app can't read it — for example, because it is damaged.",
   "opening": "Opening the book…",
   "page_failed": "This page couldn't be loaded.",
-  "page_label": "Page {page}",
-  "@page_label": "Shown while reading an EPUB that marks the pages of its printed edition but not how many there are; {page} is a printed page, such as 15 or xii.",
   "page_of": "Page {page} of {count}",
   "@page_of": "Shown while reading a comic; {page} is the page on screen, {count} how many pages the book has.",
   "pages_of": "Pages {first}–{last} of {count}",

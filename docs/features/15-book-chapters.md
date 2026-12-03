@@ -1,6 +1,6 @@
 # Book chapters
 
-State: in progress
+State: completed
 
 Every book's contents list can be filled in by hand: a chapter's name and the page it starts on,
 stored on the server for everyone who reads the book. A scan without contents of its own gets its
@@ -14,4 +14,4 @@ printed contents page typed in once, or its chapters marked on a first read for 
 - [x] 2 h · The contents list shows the added chapters together with the file's own contents — a PDF's outline, a fixed-layout EPUB's — in page order, between the file's top-level entries; a tap goes to the chapter's page, also in continuous scroll [FE]
 - [x] 3 h · "Add chapter" in the contents list for admins: a name and a page — the reader's page number, as "Page X of Y" shows it, starting at the page on screen; rename and remove from the list [FE]
 - [x] 0.5 h · Texts for the button, the dialog and its errors, English and German [BE]
-- [ ] 0.5 h · Check by hand: chapters typed in from a scanned PDF's printed contents page land on the right pages, show for another user, and are gone once their book leaves the catalog
+- [x] 0.5 h · Check by hand: chapters typed in from a scanned PDF's printed contents page land on the right pages, show for another user, and are gone once their book leaves the catalog
