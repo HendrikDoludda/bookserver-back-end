@@ -19,6 +19,13 @@ turned sideways with ⌘→.
 - [ ] The open-book button again — "One page at a time" — goes back to single pages, on the page you were on
 - [ ] Continuous scroll has no open-book button
 
+## Fixed-layout EPUBs, on the desktop
+
+- [ ] `dessertoftheday.epub` (306 pages, no sides declared) with two pages on: the cover alone, then pages 2–3 side by side, "Pages 2–3 of 306"
+- [ ] It opens about as fast as before: every page's size is now read as it opens — judge on a phone or an Apple Silicon Mac, not this Intel Mac
+- [ ] Its contents button goes to a recipe's pair; the last page, 306, shows alone and marks the book finished
+- [ ] With two pages off it reads page by page as before
+
 ## On a tablet held sideways
 
 - [ ] Hellboy BPRD Vol. 1 in pairs as on the desktop; turned upright it shows one page, sideways again two
