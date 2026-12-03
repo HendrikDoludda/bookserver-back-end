@@ -20,6 +20,7 @@
   "info_format": "Format",
   "info_length": "Umfang",
   "info_size": "Größe",
+  "issues": "Ausgaben",
   "jump_to_letter": "Serien, die mit {letter} beginnen",
   "jump_to_others": "Serien, die mit einer Ziffer, einem Zeichen oder einer anderen Schrift beginnen",
   "less": "Weniger",
@@ -71,6 +72,7 @@
   "tag": "Tag",
   "volume": "Band {number}",
   "volume_chapter": "Band {volume}, Kapitel {chapter}",
+  "volumes": "Bände",
   "wikipedia_licence": "Beschreibung aus der Wikipedia, unter CC BY-SA 4.0",
   "word_count": {
     "one": "{count} Wort",

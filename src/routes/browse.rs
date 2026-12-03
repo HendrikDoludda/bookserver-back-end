@@ -328,7 +328,7 @@ impl Page {
 
 /// `text` as names and titles sort: lowercased, decomposed, its accents and other marks dropped —
 /// "Über" sorts as "uber".
-fn folded(text: &str) -> String {
+pub(crate) fn folded(text: &str) -> String {
     text.to_lowercase()
         .nfd()
         .filter(|character| !is_combining_mark(*character))
@@ -350,7 +350,7 @@ fn initial_of_folded(folded: &str) -> char {
 
 /// How a name sorts: the names under `#` first, then by the folded name; `id` puts equal names in
 /// one order.
-fn name_order(name: &str, id: i64) -> (bool, String, i64) {
+pub(crate) fn name_order(name: &str, id: i64) -> (bool, String, i64) {
     let folded = folded(name);
     (initial_of_folded(&folded) != '#', folded, id)
 }

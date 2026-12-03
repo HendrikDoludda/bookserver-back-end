@@ -648,6 +648,7 @@ mod tests {
                 "start_release_year": null,
                 "end_release_year": null,
                 "book_count": 0,
+                "folded_name": "berserk",
                 "library_ids": [library],
             }])
         );

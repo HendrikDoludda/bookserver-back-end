@@ -18,7 +18,7 @@ use crate::{
         LibraryDatabaseColumns, LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection,
         SeriesMatchKey, WithId,
     },
-    routes::covers,
+    routes::{browse, covers},
     scanner::descriptions::MAX_DESCRIPTION_CHARS,
 };
 
@@ -147,11 +147,12 @@ pub async fn change_library(
     .await
 }
 
-/// Every series by name, with its number of books and the libraries it is in.
+/// Every series in the order browse lists names, with its folded name, its number of books and the
+/// libraries it is in.
 pub async fn all_series(db: Arc<Database>) -> Result<Vec<WithId<SeriesListing>>, AppErrors> {
     db.read(|conn| {
-        let ids = Database::all_series_ids_by_name_with_connection(conn)?;
-        let series = Database::get_entries_batch_with_connection::<BookSeriesMetadata>(conn, &ids)?;
+        let mut series = Database::get_all_entries_with_connection::<BookSeriesMetadata>(conn)?;
+        series.sort_by_cached_key(|one| browse::name_order(&one.data.name, one.id));
         let book_counts = Database::count_books_per_series_with_connection(conn)?;
         let mut libraries = Database::libraries_per_series_with_connection(conn)?;
         Ok(series
@@ -159,6 +160,7 @@ pub async fn all_series(db: Arc<Database>) -> Result<Vec<WithId<SeriesListing>>,
             .map(|one| WithId {
                 id: one.id,
                 data: SeriesListing {
+                    folded_name: browse::folded(&one.data.name),
                     series: SeriesSummary::new(
                         one.data,
                         book_counts.get(&one.id).copied().unwrap_or(0),
@@ -1672,6 +1674,32 @@ mod tests {
             [
                 (berserk, "berserk", 1, [library].as_slice()),
                 (monster, "Monster", 0, [].as_slice()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn every_series_is_listed_as_browse_sorts_names_with_its_folded_name() {
+        let temp = TempDatabase::open();
+        let zelda = add_series_row(&temp, "Zelda");
+        let uber = add_series_row(&temp, "Über Alles");
+        let apple = add_series_row(&temp, "apple");
+        let nine = add_series_row(&temp, "9 Lives");
+
+        let listed = all_series(temp.db.clone()).await.unwrap();
+
+        let rows: Vec<(i64, &str)> = listed
+            .iter()
+            .map(|one| (one.id, one.data.folded_name.as_str()))
+            .collect();
+        // SQLite's NOCASE folds A–Z only and would put "Über" last.
+        assert_eq!(
+            rows,
+            [
+                (nine, "9 lives"),
+                (apple, "apple"),
+                (uber, "uber alles"),
+                (zelda, "zelda"),
             ]
         );
     }

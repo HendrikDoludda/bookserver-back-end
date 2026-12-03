@@ -71,11 +71,13 @@ impl SeriesSummary {
     }
 }
 
-/// One series as `GET /api/v1/series` lists it: its summary, and the libraries it is in.
+/// One series as `GET /api/v1/series` lists it: its summary, its name folded as browse sorts it,
+/// and the libraries it is in.
 #[derive(Debug, Serialize)]
 pub struct SeriesListing {
     #[serde(flatten)]
     pub series: SeriesSummary,
+    pub folded_name: String,
     pub library_ids: Vec<i64>,
 }
 

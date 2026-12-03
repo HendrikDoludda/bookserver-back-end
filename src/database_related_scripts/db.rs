@@ -633,27 +633,6 @@ impl Database {
         )
     }
 
-    /// The ids of every series, by name.
-    pub fn all_series_ids_by_name_with_connection(
-        conn: &Connection,
-    ) -> Result<Vec<i64>, DatabaseError> {
-        let mut stmt = conn
-            .prepare("SELECT id FROM series ORDER BY name COLLATE NOCASE, id")
-            .map_err(logged(
-                "reading",
-                "series",
-                DatabaseError::TaskPreparationFailure,
-            ))?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(logged("reading", "series", DatabaseError::QueryFailure))?;
-        rows.collect::<Result<Vec<i64>, _>>().map_err(logged(
-            "reading",
-            "series",
-            DatabaseError::NextRowFailure,
-        ))
-    }
-
     /// The libraries each series is in, by series id, each list by library id; a series in no
     /// library is absent.
     pub fn libraries_per_series_with_connection(
@@ -1508,19 +1487,6 @@ mod tests {
 
         assert_eq!(counts, HashMap::from([(alpha, 3), (beta, 1)]));
         assert_eq!(counts.get(&empty), None, "a series without books is absent");
-    }
-
-    #[test]
-    fn every_series_comes_by_name_ignoring_case() {
-        let conn = memory_connection();
-        let zeta = insert_series(&conn, "zeta");
-        let beta = insert_series(&conn, "Beta");
-        let alpha = insert_series(&conn, "alpha");
-
-        let ids = Database::all_series_ids_by_name_with_connection(&conn).unwrap();
-
-        // A plain byte order would put "Beta" first.
-        assert_eq!(ids, [alpha, beta, zeta]);
     }
 
     #[test]

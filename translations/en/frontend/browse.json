@@ -35,6 +35,8 @@
   "@info_length": "On a book's Info sheet, before its number of pages, or a flowing EPUB's number of words.",
   "info_size": "Size",
   "@info_size": "On a book's Info sheet, before the size of its file.",
+  "issues": "Issues",
+  "@issues": "Heads the books of a series opened from a comics or magazines library.",
   "jump_to_letter": "Series starting with {letter}",
   "@jump_to_letter": "Read aloud for a letter of the A–Z bar beside a library's series; {letter} is A to Z.",
   "jump_to_others": "Series starting with a digit, a sign or another script",
@@ -118,6 +120,8 @@
   "@volume": "A book's label in a series' list; {number} is its volume number.",
   "volume_chapter": "Volume {volume}, chapter {chapter}",
   "@volume_chapter": "A book's label in a series' list, for a book that has both numbers.",
+  "volumes": "Volumes",
+  "@volumes": "Heads the books of a series opened from a books, manga, documents or other library.",
   "wikipedia_licence": "Description from Wikipedia, under CC BY-SA 4.0",
   "@wikipedia_licence": "Under details from Wikidata: the description is the opening of the series' English Wikipedia article; tapping it opens the licence.",
   "word_count": {

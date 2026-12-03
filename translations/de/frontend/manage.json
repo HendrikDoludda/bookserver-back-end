@@ -89,6 +89,8 @@
   "save": "Speichern",
   "series": "Serien",
   "series_empty": "Es gibt noch keine Serien. Ein Scan findet sie in den Ordnern des Servers.",
+  "series_filter": "Serie suchen",
+  "series_filter_none": "Keine Serie passt.",
   "set_by_hand": "Von Hand gesetzt: Scans und Online-Quellen lassen es, wie es ist. Leere es, damit sie es füllen.",
   "source_types": "Für {types}",
   "start_year": "Zuerst erschienen",
