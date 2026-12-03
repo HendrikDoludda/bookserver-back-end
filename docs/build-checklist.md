@@ -15,7 +15,7 @@
 | Search | 3 | completed | [11-search](features/11-search.md) |
 | Display titles | 3 | completed | [17-display-titles](features/17-display-titles.md) |
 | Book file info | 3 | completed | [18-book-file-info](features/18-book-file-info.md) |
-| Plan to read | 3 | not started | [40-plan-to-read](features/40-plan-to-read.md) |
+| Plan to read | 3 | in progress | [40-plan-to-read](features/40-plan-to-read.md) |
 | Sorting, filtering, paging & A–Z bar | 3 | completed | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
 | Book metadata | 3 | completed | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | completed | [64-manga-metadata](features/64-manga-metadata.md) |

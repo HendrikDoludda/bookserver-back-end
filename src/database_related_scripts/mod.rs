@@ -5,6 +5,7 @@ pub mod db_from_row;
 pub mod db_login_challenges;
 pub mod db_login_throttle;
 pub mod db_metadata;
+pub mod db_plan_to_read;
 pub mod db_reading_modes;
 pub mod db_reading_progress;
 pub mod db_search;

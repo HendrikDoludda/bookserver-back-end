@@ -289,6 +289,8 @@ pub struct LibrarySeries {
     pub score: Option<i64>,
     /// `A` to `Z`, or `#`, as `browse::initial` files its name.
     pub initial: char,
+    /// Whether it is on the calling user's plan to read.
+    pub planned: bool,
 }
 
 /// `GET /api/v1/search?query=`: the words to look for.
@@ -297,8 +299,8 @@ pub struct SearchQuery {
     pub query: String,
 }
 
-/// One series as `GET /search` finds it: as a library's series list sends it, with the libraries
-/// it is in.
+/// One series as `GET /search` finds it and `GET /series/planned` lists it: as a library's series
+/// list sends it, with the libraries it is in.
 #[derive(Debug, Serialize)]
 pub struct FoundSeries {
     #[serde(flatten)]
@@ -315,7 +317,8 @@ pub struct SearchResults {
 }
 
 /// One series as `GET /series/{id}` answers it: its summary, how many of its books the calling user
-/// finished, its match's provider and score, and its books' authors and tags.
+/// finished, its match's provider and score, its books' authors and tags, and whether the calling
+/// user plans to read it.
 #[derive(Debug, Serialize)]
 pub struct SeriesDetails {
     #[serde(flatten)]
@@ -331,6 +334,8 @@ pub struct SeriesDetails {
     pub tags: Vec<String>,
     /// Its fields an admin set by hand, by name.
     pub hand_edited: HandEdited,
+    /// Whether it is on the calling user's plan to read.
+    pub planned: bool,
 }
 
 /// How `GET /libraries/{id}/series` orders a library's series, as its `sort` names it.

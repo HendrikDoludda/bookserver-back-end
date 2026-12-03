@@ -24,10 +24,10 @@ use crate::{
             add_library, add_series_to_library, choose_library_cover, choose_series_cover,
             delete_library, delete_series, get_cover, get_libraries, get_library_authors,
             get_library_tags, get_page, get_pages, get_progress, get_series, get_series_children,
-            get_series_in_library, list_series, merge_series, remove_series_from_library,
-            request_file, reset_library_cover, reset_series_cover, retrieve_metadata,
-            save_progress, search_catalog, set_reading_mode, started_books, update_book,
-            update_library, update_series,
+            get_series_in_library, list_series, merge_series, plan_series, planned_series,
+            remove_series_from_library, request_file, reset_library_cover, reset_series_cover,
+            retrieve_metadata, save_progress, search_catalog, set_reading_mode, started_books,
+            unplan_series, update_book, update_library, update_series,
         },
         locales::{get_translations, list_locales},
         metadata::{
@@ -88,6 +88,7 @@ pub fn set_up_routes() -> Router<AppState> {
             post(rematch_library_metadata),
         )
         .route("/series", get(list_series))
+        .route("/series/planned", get(planned_series))
         .route(
             "/series/{id}",
             get(get_series).patch(update_series).delete(delete_series),
@@ -99,6 +100,10 @@ pub fn set_up_routes() -> Router<AppState> {
             put(choose_series_cover).delete(reset_series_cover),
         )
         .route("/series/{id}/reading_mode", put(set_reading_mode))
+        .route(
+            "/series/{id}/planned",
+            put(plan_series).delete(unplan_series),
+        )
         .route(
             "/series/{id}/metadata/candidates",
             get(get_metadata_candidates),
@@ -461,6 +466,7 @@ mod tests {
                 "finished_count": 0,
                 "score": null,
                 "initial": "T",
+                "planned": false,
             }]),
             "no description: the series' own answer carries it"
         );
@@ -1094,6 +1100,7 @@ mod tests {
                     "finished_count": 0,
                     "score": null,
                     "initial": "B",
+                    "planned": false,
                     "library_ids": [1],
                 }],
                 "books": [],
@@ -2124,6 +2131,7 @@ mod tests {
                 "authors": ["Naoki Urasawa", "Takashi Nagasaki"],
                 "tags": ["Sci-Fi", "Mystery", "Drama"],
                 "hand_edited": [],
+                "planned": false,
             })
         );
 
@@ -2167,6 +2175,7 @@ mod tests {
                 "authors": [],
                 "tags": [],
                 "hand_edited": [],
+                "planned": false,
             })
         );
 
@@ -2441,6 +2450,135 @@ mod tests {
         );
         let (_, _, body) = call(&app, authorized("GET", "/api/v1/books/started", &bob, None)).await;
         assert_eq!(json(&body), serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_member_plans_a_series_finds_it_planned_everywhere_and_takes_it_off() {
+        let temp = TempDatabase::open();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let (library, berserk) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Manga', 'manga')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                conn.execute("INSERT INTO series (name) VALUES ('Berserk')", [])
+                    .unwrap();
+                let berserk = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                    [library, berserk],
+                )
+                .unwrap();
+                Ok((library, berserk))
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let planned_uri = format!("/api/v1/series/{berserk}/planned");
+        let list_uri = format!("/api/v1/libraries/{library}/series");
+        let series_uri = format!("/api/v1/series/{berserk}");
+        let planned_flags = |app: &Router, token: &str| {
+            let (app, token) = (app.clone(), token.to_string());
+            let (list_uri, series_uri) = (list_uri.clone(), series_uri.clone());
+            async move {
+                let (_, _, list) = call(&app, authorized("GET", &list_uri, &token, None)).await;
+                let (_, _, one) = call(&app, authorized("GET", &series_uri, &token, None)).await;
+                (
+                    json(&list)[0]["planned"].clone(),
+                    json(&one)["planned"].clone(),
+                )
+            }
+        };
+
+        for _ in 0..2 {
+            let (status, _, body) = call(&app, authorized("PUT", &planned_uri, &alice, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "twice is fine");
+            assert!(body.is_empty());
+        }
+
+        let (status, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/series/planned", &alice, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "`planned` is no series id");
+        assert_eq!(
+            json(&body),
+            serde_json::json!([{
+                "id": berserk,
+                "name": "Berserk",
+                "start_release_year": null,
+                "end_release_year": null,
+                "book_count": 0,
+                "finished_count": 0,
+                "score": null,
+                "initial": "B",
+                "planned": true,
+                "library_ids": [library],
+            }]),
+            "listed once, as a search finds a series"
+        );
+        assert_eq!(
+            planned_flags(&app, &alice).await,
+            (true.into(), true.into())
+        );
+
+        let (_, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/series/planned", &bob, None),
+        )
+        .await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!([]),
+            "alice's plan isn't bob's"
+        );
+        assert_eq!(
+            planned_flags(&app, &bob).await,
+            (false.into(), false.into())
+        );
+
+        for _ in 0..2 {
+            let (status, _, body) =
+                call(&app, authorized("DELETE", &planned_uri, &alice, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "twice is fine");
+            assert!(body.is_empty());
+        }
+        let (_, _, body) = call(
+            &app,
+            authorized("GET", "/api/v1/series/planned", &alice, None),
+        )
+        .await;
+        assert_eq!(json(&body), serde_json::json!([]));
+        assert_eq!(
+            planned_flags(&app, &alice).await,
+            (false.into(), false.into())
+        );
+    }
+
+    #[tokio::test]
+    async fn planning_a_series_that_does_not_exist_answers_404_either_way() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        for method in ["PUT", "DELETE"] {
+            let (status, _, body) = call(
+                &app,
+                authorized(method, "/api/v1/series/999/planned", &member, None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "not_found" }),
+                "{method}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4048,6 +4186,9 @@ mod tests {
         ("PUT", "/api/v1/series/1/cover"),
         ("DELETE", "/api/v1/series/1/cover"),
         ("PUT", "/api/v1/series/1/reading_mode"),
+        ("GET", "/api/v1/series/planned"),
+        ("PUT", "/api/v1/series/1/planned"),
+        ("DELETE", "/api/v1/series/1/planned"),
         ("GET", "/api/v1/series/1/metadata/candidates"),
         ("PUT", "/api/v1/series/1/metadata_source"),
         ("GET", "/api/v1/books/started"),

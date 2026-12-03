@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::{
-    data_models::books_model::{BookSummary, FoundSeries, SearchResults, StartedBook},
-    database_related_scripts::{db_metadata, db_reading_progress, db_search_index},
+    data_models::books_model::{BookSummary, SearchResults, StartedBook},
+    database_related_scripts::{db_reading_progress, db_search_index},
     db::Database,
     error_types::AppErrors,
     models::{BookMetadata, BookSeriesMetadata, WithId},
@@ -64,28 +64,9 @@ pub async fn search(
                 .into_iter()
                 .map(|one| (one.id, one.data.name))
                 .collect();
-        let book_counts = Database::count_books_per_series_with_connection(conn)?;
-        let finished_counts = db_reading_progress::finished_per_series(conn, user_id)?;
-        let scores = db_metadata::scores(conn)?;
-        let mut libraries = Database::libraries_per_series_with_connection(conn)?;
         let progress = db_reading_progress::of_books(conn, user_id, &book_ids)?;
         Ok(SearchResults {
-            series: series
-                .into_iter()
-                .map(|one| WithId {
-                    id: one.id,
-                    data: FoundSeries {
-                        library_ids: libraries.remove(&one.id).unwrap_or_default(),
-                        series: browse::library_series(
-                            one.data,
-                            one.id,
-                            &book_counts,
-                            &finished_counts,
-                            &scores,
-                        ),
-                    },
-                })
-                .collect(),
+            series: browse::found_series(conn, user_id, series)?,
             books: books
                 .into_iter()
                 .map(|book| WithId {

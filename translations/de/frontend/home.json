@@ -2,6 +2,8 @@
   "continue_empty": "Noch kein Buch angefangen. Die, die du gerade liest, erscheinen hier.",
   "continue_reading": "Weiterlesen",
   "empty": "Noch keine Bibliotheken. Sie erscheinen, sobald ein Admin die Buchordner scannt.",
+  "plan_empty": "Noch keine Serie auf deiner Leseliste. Füge eine über das Menü ihrer Karte hinzu oder mit dem Lesezeichen in ihrer oberen Leiste.",
+  "plan_to_read": "Leseliste",
   "reload": "Neu laden",
   "title": "Bibliotheken"
 }

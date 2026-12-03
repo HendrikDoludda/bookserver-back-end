@@ -147,6 +147,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0021_search_index.sql"),
         step: None,
     },
+    Migration {
+        version: 22,
+        name: "plan_to_read",
+        sql: include_str!("../../migrations/0022_plan_to_read.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -622,6 +628,72 @@ mod tests {
         }
         let left = || -> Vec<(i64, i64)> {
             conn.prepare("SELECT user_id, series_id FROM reading_modes ORDER BY user_id, series_id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        conn.execute("DELETE FROM users WHERE id = ?1", [alice])
+            .unwrap();
+        assert_eq!(left(), [(bob, berserk), (bob, monster)]);
+
+        conn.execute("DELETE FROM series WHERE id = ?1", [berserk])
+            .unwrap();
+        assert_eq!(left(), [(bob, monster)]);
+    }
+
+    fn add_plan(conn: &Connection, user_id: i64, series_id: i64) -> rusqlite::Result<usize> {
+        conn.execute(
+            "INSERT INTO plan_to_read (user_id, series_id, added_at) VALUES (?1, ?2, 100)",
+            params![user_id, series_id],
+        )
+    }
+
+    #[test]
+    fn a_plan_is_one_per_user_and_series_and_only_for_ones_that_exist() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let berserk = insert_series(&conn, "berserk");
+
+        assert!(add_plan(&conn, alice, berserk).is_ok());
+        assert!(
+            add_plan(&conn, alice, berserk).is_err(),
+            "one plan per user and series"
+        );
+        assert!(
+            add_plan(&conn, alice, berserk + 1).is_err(),
+            "only a series that exists"
+        );
+        assert!(
+            add_plan(&conn, alice + 1, berserk).is_err(),
+            "only a user that exists"
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO plan_to_read (user_id, series_id) VALUES (?1, ?2)",
+                params![alice, insert_series(&conn, "monster")],
+            )
+            .is_err(),
+            "a plan has a time"
+        );
+    }
+
+    #[test]
+    fn deleting_a_user_or_a_series_deletes_only_their_plans() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let berserk = insert_series(&conn, "berserk");
+        let monster = insert_series(&conn, "monster");
+        for user_id in [alice, bob] {
+            for series_id in [berserk, monster] {
+                add_plan(&conn, user_id, series_id).unwrap();
+            }
+        }
+        let left = || -> Vec<(i64, i64)> {
+            conn.prepare("SELECT user_id, series_id FROM plan_to_read ORDER BY user_id, series_id")
                 .unwrap()
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap()

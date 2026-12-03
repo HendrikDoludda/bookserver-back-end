@@ -13,12 +13,12 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::{
     data_models::books_model::{
-        file_name, BookDetails, BookListQuery, BookOrder, BookSummary, LibrarySeries, SeriesBook,
-        SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary,
+        file_name, BookDetails, BookListQuery, BookOrder, BookSummary, FoundSeries, LibrarySeries,
+        SeriesBook, SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary,
     },
-    database_related_scripts::{db_metadata, db_reading_progress},
+    database_related_scripts::{db_metadata, db_plan_to_read, db_reading_progress},
     db::Database,
-    error_types::AppErrors,
+    error_types::{AppErrors, DatabaseError},
     models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, WithId, UNKNOWN_AUTHOR},
     routes::reading_modes,
 };
@@ -49,8 +49,9 @@ pub fn book_details(
 const MAX_PAGE: u32 = 500;
 
 /// A library's series as `GET /libraries/{id}/series` lists them — each with its number of books,
-/// how many of them the user finished, its score and its initial — with the filters, in the order
-/// and the page `query` asks for; 400 `invalid_request` for a page it can't hold.
+/// how many of them the user finished, its score, its initial and whether the user plans to read
+/// it — with the filters, in the order and the page `query` asks for; 400 `invalid_request` for a
+/// page it can't hold.
 pub async fn series_of_library(
     db: Arc<Database>,
     user_id: i64,
@@ -81,6 +82,7 @@ pub async fn series_of_library(
             let finished_counts =
                 db_reading_progress::finished_per_series_in_library(conn, user_id, library_id)?;
             let scores = db_metadata::scores_in_library(conn, library_id)?;
+            let planned = db_plan_to_read::planned(conn, user_id)?;
             let newest_books = match sort {
                 SeriesOrder::Name => HashMap::new(),
                 SeriesOrder::Added => {
@@ -96,7 +98,14 @@ pub async fn series_of_library(
                 .into_iter()
                 .map(|one| WithId {
                     id: one.id,
-                    data: library_series(one.data, one.id, &book_counts, &finished_counts, &scores),
+                    data: library_series(
+                        one.data,
+                        one.id,
+                        &book_counts,
+                        &finished_counts,
+                        &scores,
+                        &planned,
+                    ),
                 })
                 .collect::<Vec<_>>();
             Ok((series, newest_books, books))
@@ -125,13 +134,15 @@ pub async fn series_of_library(
 }
 
 /// The series `series_id` as a library's series list sends it: its number of books, how many of
-/// them the user finished and its score taken from those maps, each by series id.
+/// them the user finished and its score taken from those maps, each by series id, and whether it
+/// is among the ones the user `planned`.
 pub(crate) fn library_series(
     series: BookSeriesMetadata,
     series_id: i64,
     book_counts: &HashMap<i64, i64>,
     finished_counts: &HashMap<i64, i64>,
     scores: &HashMap<i64, i64>,
+    planned: &HashSet<i64>,
 ) -> LibrarySeries {
     LibrarySeries {
         initial: initial(&series.name),
@@ -141,7 +152,40 @@ pub(crate) fn library_series(
         book_count: book_counts.get(&series_id).copied().unwrap_or(0),
         finished_count: finished_counts.get(&series_id).copied().unwrap_or(0),
         score: scores.get(&series_id).copied(),
+        planned: planned.contains(&series_id),
     }
+}
+
+/// `series`, in their order, as a search finds them and the plan to read lists them: each as a
+/// library's series list sends it to `user_id`, counting its books in every library, with the
+/// libraries it is in.
+pub(crate) fn found_series(
+    conn: &Connection,
+    user_id: i64,
+    series: Vec<WithId<BookSeriesMetadata>>,
+) -> Result<Vec<WithId<FoundSeries>>, DatabaseError> {
+    let book_counts = Database::count_books_per_series_with_connection(conn)?;
+    let finished_counts = db_reading_progress::finished_per_series(conn, user_id)?;
+    let scores = db_metadata::scores(conn)?;
+    let planned = db_plan_to_read::planned(conn, user_id)?;
+    let mut libraries = Database::libraries_per_series_with_connection(conn)?;
+    Ok(series
+        .into_iter()
+        .map(|one| WithId {
+            id: one.id,
+            data: FoundSeries {
+                library_ids: libraries.remove(&one.id).unwrap_or_default(),
+                series: library_series(
+                    one.data,
+                    one.id,
+                    &book_counts,
+                    &finished_counts,
+                    &scores,
+                    &planned,
+                ),
+            },
+        })
+        .collect())
 }
 
 /// A series' books as `GET /series/{id}/books` lists them — each with the user's progress in it —
@@ -185,8 +229,9 @@ pub async fn books_of_series(
 }
 
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
-/// finished, its match's provider and score, and its books' authors and tags, each once in the
-/// order the books in reading order first name them; 404 `not_found` for one that doesn't exist.
+/// finished, its match's provider and score, its books' authors and tags, each once in the order
+/// the books in reading order first name them, and whether the user plans to read it; 404
+/// `not_found` for one that doesn't exist.
 pub async fn series_details(
     db: Arc<Database>,
     user_id: i64,
@@ -210,6 +255,7 @@ pub async fn series_details(
             ),
             tags: first_of_each(books.iter().flat_map(|book| book.data.tags.iter().cloned())),
             hand_edited: series.hand_edited.clone(),
+            planned: db_plan_to_read::is_planned(conn, user_id, series_id)?,
             series: SeriesSummary::new(series, books.len() as i64),
         })
     })
@@ -412,6 +458,7 @@ mod tests {
                 finished_count: 0,
                 score: None,
                 initial: initial(name),
+                planned: false,
             },
         }
     }

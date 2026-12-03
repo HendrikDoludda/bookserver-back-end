@@ -32,6 +32,9 @@
     "one": "{count} Seite",
     "other": "{count} Seiten"
   },
+  "plan_add": "Zur Leseliste hinzufügen",
+  "plan_not_saved": "Die Leseliste konnte nicht geändert werden.",
+  "plan_remove": "Von der Leseliste entfernen",
   "provider_anilist": "AniList",
   "provider_comicvine": "Comic Vine",
   "provider_mangadex": "MangaDex",

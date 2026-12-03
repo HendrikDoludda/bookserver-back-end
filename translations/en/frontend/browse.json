@@ -54,6 +54,12 @@
     "other": "{count} pages",
     "@other": "A book's length on its Info sheet; {count} is its number of pages."
   },
+  "plan_add": "Add to Plan to read",
+  "@plan_add": "In a series card's long-press or right-click menu, and read aloud for the bookmark button in a series' top bar, while the series isn't on the user's plan to read.",
+  "plan_not_saved": "Plan to read couldn't be changed.",
+  "@plan_not_saved": "When adding a series to the user's plan to read, or removing it, failed.",
+  "plan_remove": "Remove from Plan to read",
+  "@plan_remove": "In a series card's long-press or right-click menu, and read aloud for the bookmark button in a series' top bar, while the series is on the user's plan to read.",
   "provider_anilist": "AniList",
   "@provider_anilist": "An online source, named as it writes its name; the same in every language.",
   "provider_comicvine": "Comic Vine",

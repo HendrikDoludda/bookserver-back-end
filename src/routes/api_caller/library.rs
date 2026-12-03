@@ -15,11 +15,11 @@ use axum::{
 use crate::{
     book_pages::{self, PageContent},
     data_models::books_model::{
-        BookChanges, BookDetails, BookListQuery, BookSummary, LibraryChanges, LibraryCoverChoice,
-        LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary, PageSummary, ProgressChange,
-        ReadingModeChange, ReadingModeSetting, SearchQuery, SearchResults, SeriesBook,
-        SeriesChanges, SeriesCoverChoice, SeriesDetails, SeriesListQuery, SeriesListing,
-        SeriesMerge, SeriesSummary, StartedBook,
+        BookChanges, BookDetails, BookListQuery, BookSummary, FoundSeries, LibraryChanges,
+        LibraryCoverChoice, LibraryOverview, LibrarySeries, LibrarySummary, NewLibrary,
+        PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting, SearchQuery,
+        SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
+        SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
     },
     database_related_scripts::db_reading_progress,
     db::{convert_system_time_to_unix_time, Database},
@@ -28,8 +28,8 @@ use crate::{
         BookMetadata, BookSeriesMetadata, DatabaseTypes, LibraryMetadata, ReadingProgress, WithId,
     },
     routes::{
-        book_management, browse, covers::CoverKind, library_management, reading_modes,
-        reading_progress, search, served_files,
+        book_management, browse, covers::CoverKind, library_management, plan_to_read,
+        reading_modes, reading_progress, search, served_files,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
@@ -310,6 +310,38 @@ pub async fn set_reading_mode(
 ) -> Result<Json<ReadingModeSetting>, AppErrors> {
     let mode = reading_modes::set_mode(db, session.0.user_id, series_id, &change.mode).await?;
     Ok(Json(ReadingModeSetting { mode }))
+}
+
+/// `GET /api/v1/series/planned`: the series on the calling user's plan to read that are in a
+/// library, the last added first, each as `GET /api/v1/search` finds a series.
+pub async fn planned_series(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+) -> Result<Json<Vec<WithId<FoundSeries>>>, AppErrors> {
+    Ok(Json(
+        plan_to_read::planned_series(db, session.0.user_id).await?,
+    ))
+}
+
+/// `PUT /api/v1/series/{id}/planned`: the series is on the calling user's plan to read.
+pub async fn plan_series(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    plan_to_read::plan(db, session.0.user_id, id, now).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/v1/series/{id}/planned`: the series is off the calling user's plan to read.
+pub async fn unplan_series(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    plan_to_read::unplan(db, session.0.user_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Serve the cover a book, a series or a library shows: `kind` is `book`, `series` or `library`.
