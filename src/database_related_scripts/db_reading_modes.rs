@@ -1,6 +1,9 @@
-//! The `reading_modes` table, and how a `ReadingMode` and a book's `ReadingDirection` are stored.
-//! Its key is two columns (user and series), so it gets these dedicated functions instead of the
-//! generic `Extract` / `Update` traits.
+//! The `reading_modes` and `library_reading_modes` tables — a user's mode for a series and for a
+//! library — and how a `ReadingMode` and a book's `ReadingDirection` are stored. Their keys are two
+//! columns (the user, and the series or the library), so they get these dedicated functions
+//! instead of the generic `Extract` / `Update` traits.
+
+use std::collections::HashMap;
 
 use rusqlite::{
     params,
@@ -11,7 +14,7 @@ use rusqlite::{
 use crate::{
     database_related_scripts::db::logged,
     error_types::DatabaseError,
-    models::{ReadingDirection, ReadingMode},
+    models::{LibraryType, ReadingDirection, ReadingMode},
 };
 
 impl ToSql for ReadingMode {
@@ -93,6 +96,119 @@ pub fn carry_over(conn: &Connection, from: i64, into: i64) -> Result<(), Databas
         "inserting into",
         "reading_modes",
         DatabaseError::InsertionFailure,
+    ))?;
+    Ok(())
+}
+
+/// One library a series is in, with the user's mode for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesLibrary {
+    pub library_type: LibraryType,
+    /// The user's mode for the library; `None` while they have chosen none.
+    pub mode: Option<ReadingMode>,
+}
+
+/// The libraries the series is in, the oldest first, each with the user's mode for it.
+pub fn libraries_of_series(
+    conn: &Connection,
+    user_id: i64,
+    series_id: i64,
+) -> Result<Vec<SeriesLibrary>, DatabaseError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT library.library_type, library_reading_modes.mode \
+             FROM library_elements \
+             JOIN library ON library.id = library_elements.library_id \
+             LEFT JOIN library_reading_modes \
+               ON library_reading_modes.library_id = library.id \
+               AND library_reading_modes.user_id = ?1 \
+             WHERE library_elements.series_id = ?2 \
+             ORDER BY library.id",
+        )
+        .map_err(logged(
+            "reading",
+            "library_reading_modes",
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+    let libraries = stmt
+        .query_map(params![user_id, series_id], |row| {
+            Ok(SeriesLibrary {
+                library_type: LibraryType::from_str(&row.get::<_, String>(0)?),
+                mode: row.get(1)?,
+            })
+        })
+        .map_err(logged(
+            "reading",
+            "library_reading_modes",
+            DatabaseError::QueryFailure,
+        ))?;
+    libraries.collect::<Result<_, _>>().map_err(logged(
+        "reading",
+        "library_reading_modes",
+        DatabaseError::NextRowFailure,
+    ))
+}
+
+/// The user's mode for each library they chose one for, by library id.
+pub fn library_modes(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<HashMap<i64, ReadingMode>, DatabaseError> {
+    let mut stmt = conn
+        .prepare("SELECT library_id, mode FROM library_reading_modes WHERE user_id = ?1")
+        .map_err(logged(
+            "reading",
+            "library_reading_modes",
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+    let modes = stmt
+        .query_map([user_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(logged(
+            "reading",
+            "library_reading_modes",
+            DatabaseError::QueryFailure,
+        ))?;
+    modes.collect::<Result<_, _>>().map_err(logged(
+        "reading",
+        "library_reading_modes",
+        DatabaseError::NextRowFailure,
+    ))
+}
+
+/// Stores the user's mode for the library, replacing an earlier one.
+pub fn save_for_library(
+    conn: &Connection,
+    user_id: i64,
+    library_id: i64,
+    mode: ReadingMode,
+) -> Result<(), DatabaseError> {
+    conn.execute(
+        "INSERT INTO library_reading_modes (user_id, library_id, mode) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (user_id, library_id) DO UPDATE SET mode = excluded.mode",
+        params![user_id, library_id, mode],
+    )
+    .map_err(logged(
+        "inserting into",
+        "library_reading_modes",
+        DatabaseError::InsertionFailure,
+    ))?;
+    Ok(())
+}
+
+/// Takes the user's mode off the library, if they chose one.
+pub fn remove_for_library(
+    conn: &Connection,
+    user_id: i64,
+    library_id: i64,
+) -> Result<(), DatabaseError> {
+    conn.execute(
+        "DELETE FROM library_reading_modes WHERE user_id = ?1 AND library_id = ?2",
+        params![user_id, library_id],
+    )
+    .map_err(logged(
+        "deleting from",
+        "library_reading_modes",
+        DatabaseError::QueryFailure,
     ))?;
     Ok(())
 }
@@ -224,5 +340,102 @@ mod tests {
             row.get::<_, ReadingDirection>(0)
         });
         assert!(direction.is_err(), "got {direction:?}");
+    }
+
+    fn insert_library(conn: &Connection, name: &str, library_type: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO library (library_name, library_type) VALUES (?1, ?2)",
+            [name, library_type],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn link(conn: &Connection, library_id: i64, series_id: i64) {
+        conn.execute(
+            "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+            [library_id, series_id],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_library_mode_is_listed_once_saved_replaced_by_a_later_one_and_gone_once_removed() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let manga = insert_library(&conn, "Manga", "manga");
+        let comics = insert_library(&conn, "Comics", "comics");
+        assert_eq!(library_modes(&conn, alice).unwrap(), HashMap::new());
+
+        save_for_library(&conn, alice, manga, ReadingMode::Rtl).unwrap();
+        save_for_library(&conn, alice, comics, ReadingMode::Ltr).unwrap();
+        save_for_library(&conn, alice, manga, ReadingMode::Continuous).unwrap();
+        save_for_library(&conn, bob, manga, ReadingMode::Rtl).unwrap();
+        assert_eq!(
+            library_modes(&conn, alice).unwrap(),
+            HashMap::from([(manga, ReadingMode::Continuous), (comics, ReadingMode::Ltr)])
+        );
+
+        remove_for_library(&conn, alice, manga).unwrap();
+        remove_for_library(&conn, alice, manga).unwrap();
+        assert_eq!(
+            library_modes(&conn, alice).unwrap(),
+            HashMap::from([(comics, ReadingMode::Ltr)]),
+            "removing twice is fine"
+        );
+        assert_eq!(
+            library_modes(&conn, bob).unwrap(),
+            HashMap::from([(manga, ReadingMode::Rtl)]),
+            "bob's own stays"
+        );
+    }
+
+    #[test]
+    fn a_mode_for_a_library_that_does_not_exist_is_refused() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+
+        assert!(matches!(
+            save_for_library(&conn, alice, 999, ReadingMode::Ltr),
+            Err(DatabaseError::InsertionFailure)
+        ));
+        assert_eq!(library_modes(&conn, alice).unwrap(), HashMap::new());
+    }
+
+    #[test]
+    fn a_series_libraries_come_oldest_first_each_with_the_users_mode() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let berserk = insert_series(&conn, "berserk");
+        let alone = insert_series(&conn, "alone");
+        let manga = insert_library(&conn, "Manga", "manga");
+        let books = insert_library(&conn, "Books", "books");
+        let elsewhere = insert_library(&conn, "Elsewhere", "comics");
+        link(&conn, books, berserk);
+        link(&conn, manga, berserk);
+        save_for_library(&conn, alice, books, ReadingMode::Ltr).unwrap();
+        save_for_library(&conn, alice, elsewhere, ReadingMode::Rtl).unwrap();
+
+        assert_eq!(
+            libraries_of_series(&conn, alice, berserk).unwrap(),
+            [
+                SeriesLibrary {
+                    library_type: LibraryType::Manga,
+                    mode: None,
+                },
+                SeriesLibrary {
+                    library_type: LibraryType::Books,
+                    mode: Some(ReadingMode::Ltr),
+                },
+            ],
+            "by age, not by when they were linked; not a library the series isn't in"
+        );
+        assert!(libraries_of_series(&conn, bob, berserk)
+            .unwrap()
+            .iter()
+            .all(|library| library.mode.is_none()));
+        assert!(libraries_of_series(&conn, alice, alone).unwrap().is_empty());
     }
 }

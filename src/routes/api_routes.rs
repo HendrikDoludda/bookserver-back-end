@@ -22,12 +22,13 @@ use crate::{
         helpers::{method_not_allowed, not_found, ping_server},
         library::{
             add_library, add_series_to_library, choose_library_cover, choose_series_cover,
-            delete_library, delete_series, get_cover, get_libraries, get_library_authors,
-            get_library_tags, get_page, get_pages, get_progress, get_series, get_series_children,
-            get_series_in_library, list_series, merge_series, plan_series, planned_series,
-            remove_series_from_library, request_file, reset_library_cover, reset_series_cover,
-            retrieve_metadata, save_progress, search_catalog, set_reading_mode, started_books,
-            unplan_series, update_book, update_library, update_series,
+            clear_library_reading_mode, delete_library, delete_series, get_cover, get_libraries,
+            get_library_authors, get_library_tags, get_page, get_pages, get_progress, get_series,
+            get_series_children, get_series_in_library, list_series, merge_series, plan_series,
+            planned_series, remove_series_from_library, request_file, reset_library_cover,
+            reset_series_cover, retrieve_metadata, save_progress, search_catalog,
+            set_library_reading_mode, set_reading_mode, started_books, unplan_series, update_book,
+            update_library, update_series,
         },
         locales::{get_translations, list_locales},
         metadata::{
@@ -81,6 +82,10 @@ pub fn set_up_routes() -> Router<AppState> {
         .route(
             "/libraries/{id}/cover",
             put(choose_library_cover).delete(reset_library_cover),
+        )
+        .route(
+            "/libraries/{id}/reading_mode",
+            put(set_library_reading_mode).delete(clear_library_reading_mode),
         )
         .route("/libraries/{id}/metadata/scan", post(scan_library_metadata))
         .route(
@@ -449,6 +454,7 @@ mod tests {
                 "series_count": 1,
                 "book_count": 0,
                 "finished_count": 0,
+                "reading_mode": null,
             }])
         );
 
@@ -1431,6 +1437,7 @@ mod tests {
                 "series_count": 1,
                 "book_count": 1,
                 "finished_count": 0,
+                "reading_mode": null,
             }]),
             "the stored book's series joined the folder's library"
         );
@@ -2754,6 +2761,130 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
         assert_eq!(mode(&app, mode_of(manga, &alice)).await, "ltr", "unchanged");
+    }
+
+    #[tokio::test]
+    async fn a_member_gives_a_library_a_mode_its_series_open_in_over_http() {
+        let temp = TempDatabase::open();
+        let (library, series, scan) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Manga', 'manga')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                conn.execute("INSERT INTO series (name) VALUES ('berserk')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                    [library, series],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, series) \
+                     VALUES ('Berserk', 'Kentaro Miura', 'pdf', 'ja', '', '/manga/v01.pdf', ?1)",
+                    [series],
+                )
+                .unwrap();
+                Ok((library, series, conn.last_insert_rowid()))
+            })
+            .unwrap();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/libraries/{library}/reading_mode");
+        let book = format!("/api/v1/books/{scan}");
+        async fn field(app: &Router, request: Request<Body>, name: &str) -> serde_json::Value {
+            let (status, _, body) = call(app, request).await;
+            assert_eq!(status, StatusCode::OK);
+            json(&body)[name].clone()
+        }
+        let opens_in = |token: &str| authorized("GET", &book, token, None);
+        let libraries = |token: &str| authorized("GET", "/api/v1/libraries", token, None);
+
+        assert_eq!(
+            field(&app, opens_in(&alice), "reading_mode").await,
+            "rtl",
+            "a PDF in a manga library"
+        );
+        let (_, _, listed) = call(&app, libraries(&alice)).await;
+        assert_eq!(json(&listed)[0]["id"], library);
+        assert_eq!(json(&listed)[0]["reading_mode"], serde_json::Value::Null);
+
+        let continuous = serde_json::json!({ "mode": "continuous" });
+        let (status, _, body) = call(
+            &app,
+            authorized("PUT", &uri, &alice, Some(continuous.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&body), continuous);
+        assert_eq!(
+            field(&app, opens_in(&alice), "reading_mode").await,
+            "continuous"
+        );
+        assert_eq!(field(&app, opens_in(&bob), "reading_mode").await, "rtl");
+        let (_, _, listed) = call(&app, libraries(&alice)).await;
+        assert_eq!(json(&listed)[0]["reading_mode"], "continuous");
+        let (_, _, listed) = call(&app, libraries(&bob)).await;
+        assert_eq!(json(&listed)[0]["id"], library);
+        assert_eq!(
+            json(&listed)[0]["reading_mode"],
+            serde_json::Value::Null,
+            "bob's own"
+        );
+
+        for _ in 0..2 {
+            let (status, _, body) = call(&app, authorized("DELETE", &uri, &alice, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert!(body.is_empty());
+        }
+        assert_eq!(field(&app, opens_in(&alice), "reading_mode").await, "rtl");
+
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "PUT",
+                &uri,
+                &alice,
+                Some(serde_json::json!({ "mode": "sideways" })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "invalid_reading_mode" })
+        );
+        let missing = format!("/api/v1/libraries/{}/reading_mode", library + 1);
+        for request in [
+            authorized("PUT", &missing, &alice, Some(continuous.clone())),
+            authorized("DELETE", &missing, &alice, None),
+        ] {
+            let (status, _, answer) = call(&app, request).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
+        }
+
+        call(&app, authorized("PUT", &uri, &alice, Some(continuous))).await;
+        call(
+            &app,
+            authorized(
+                "PUT",
+                &format!("/api/v1/series/{series}/reading_mode"),
+                &alice,
+                Some(serde_json::json!({ "mode": "ltr" })),
+            ),
+        )
+        .await;
+        assert_eq!(
+            field(&app, opens_in(&alice), "reading_mode").await,
+            "ltr",
+            "the series' own beats the library's"
+        );
     }
 
     #[tokio::test]
@@ -4177,6 +4308,8 @@ mod tests {
         ("DELETE", "/api/v1/libraries/1/series/1"),
         ("PUT", "/api/v1/libraries/1/cover"),
         ("DELETE", "/api/v1/libraries/1/cover"),
+        ("PUT", "/api/v1/libraries/1/reading_mode"),
+        ("DELETE", "/api/v1/libraries/1/reading_mode"),
         ("POST", "/api/v1/libraries/1/metadata/scan"),
         ("POST", "/api/v1/libraries/1/metadata/rematch"),
         ("GET", "/api/v1/series"),

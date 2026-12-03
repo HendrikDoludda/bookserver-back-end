@@ -8,8 +8,8 @@
 | Series page layout | F1 | in progress | [44-series-page-layout](features/44-series-page-layout.md) |
 | Series search in the library form | F1 | in progress | [45-series-search](features/45-series-search.md) |
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
-| Two-page spreads | F1 | not started | [88-two-page-spreads](features/88-two-page-spreads.md) |
-| Reading mode per library | F1 | not started | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
+| Two-page spreads | F1 | in progress | [88-two-page-spreads](features/88-two-page-spreads.md) |
+| Reading mode per library | F1 | in progress | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |

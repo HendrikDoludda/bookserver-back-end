@@ -21,7 +21,7 @@ use crate::{
         SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
         SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
     },
-    database_related_scripts::db_reading_progress,
+    database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError},
     models::{
@@ -39,8 +39,8 @@ use super::extractors::{AdminSession, AuthSession, JsonBody, PathParams, QueryPa
 
 // === Library, series & book handlers =========================================
 
-/// Return every library with its number of series and of books, and how many of those books the
-/// calling user finished, each paired with its row id.
+/// Return every library with its number of series and of books, how many of those books the
+/// calling user finished, and the mode they chose for its series, each paired with its row id.
 pub async fn get_libraries(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -52,6 +52,7 @@ pub async fn get_libraries(
             let series_counts = Database::count_series_per_library_with_connection(conn)?;
             let book_counts = Database::count_books_per_library_with_connection(conn)?;
             let finished_counts = db_reading_progress::finished_per_library(conn, user_id)?;
+            let modes = db_reading_modes::library_modes(conn, user_id)?;
             let count = |counts: &HashMap<i64, i64>, id| counts.get(&id).copied().unwrap_or(0);
             Ok(libraries
                 .into_iter()
@@ -60,6 +61,7 @@ pub async fn get_libraries(
                     data: LibraryOverview {
                         book_count: count(&book_counts, library.id),
                         finished_count: count(&finished_counts, library.id),
+                        reading_mode: modes.get(&library.id).copied(),
                         library: LibrarySummary::new(
                             library.data,
                             count(&series_counts, library.id),
@@ -310,6 +312,30 @@ pub async fn set_reading_mode(
 ) -> Result<Json<ReadingModeSetting>, AppErrors> {
     let mode = reading_modes::set_mode(db, session.0.user_id, series_id, &change.mode).await?;
     Ok(Json(ReadingModeSetting { mode }))
+}
+
+/// `PUT /api/v1/libraries/{id}/reading_mode`: the calling user's mode for every series of the
+/// library they chose none for; answers it as stored.
+pub async fn set_library_reading_mode(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(library_id): PathParams<i64>,
+    JsonBody(change): JsonBody<ReadingModeChange>,
+) -> Result<Json<ReadingModeSetting>, AppErrors> {
+    let mode =
+        reading_modes::set_library_mode(db, session.0.user_id, library_id, &change.mode).await?;
+    Ok(Json(ReadingModeSetting { mode }))
+}
+
+/// `DELETE /api/v1/libraries/{id}/reading_mode`: the calling user's mode for the library is gone,
+/// also when they had none.
+pub async fn clear_library_reading_mode(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(library_id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    reading_modes::clear_library_mode(db, session.0.user_id, library_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/v1/series/planned`: the series on the calling user's plan to read that are in a

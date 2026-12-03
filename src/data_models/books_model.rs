@@ -38,14 +38,16 @@ impl LibrarySummary {
     }
 }
 
-/// One library as `GET /libraries` lists it: its summary, how many books its series hold, and how
-/// many of them the calling user finished.
+/// One library as `GET /libraries` lists it: its summary, how many books its series hold, how
+/// many of them the calling user finished, and the mode they chose for its series.
 #[derive(Debug, Serialize)]
 pub struct LibraryOverview {
     #[serde(flatten)]
     pub library: LibrarySummary,
     pub book_count: i64,
     pub finished_count: i64,
+    /// `None` while the user has chosen none.
+    pub reading_mode: Option<ReadingMode>,
 }
 
 /// One series as a library's series list sends it, and how many books it holds — never its

@@ -153,6 +153,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0022_plan_to_read.sql"),
         step: None,
     },
+    Migration {
+        version: 23,
+        name: "library_reading_modes",
+        sql: include_str!("../../migrations/0023_library_reading_modes.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -708,6 +714,87 @@ mod tests {
         conn.execute("DELETE FROM series WHERE id = ?1", [berserk])
             .unwrap();
         assert_eq!(left(), [(bob, monster)]);
+    }
+
+    fn add_library(conn: &Connection, name: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO library (library_name, library_type) VALUES (?1, 'manga')",
+            [name],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn add_library_mode(
+        conn: &Connection,
+        user_id: i64,
+        library_id: i64,
+        mode: &str,
+    ) -> rusqlite::Result<usize> {
+        conn.execute(
+            "INSERT INTO library_reading_modes (user_id, library_id, mode) VALUES (?1, ?2, ?3)",
+            params![user_id, library_id, mode],
+        )
+    }
+
+    #[test]
+    fn a_library_reading_mode_is_rtl_ltr_or_continuous_and_one_per_user_and_library() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let manga = add_library(&conn, "Manga");
+
+        for refused in ["sideways", "RTL", ""] {
+            assert!(
+                add_library_mode(&conn, alice, manga, refused).is_err(),
+                "{refused:?} must be refused"
+            );
+        }
+        assert!(add_library_mode(&conn, alice, manga, "rtl").is_ok());
+        assert!(
+            add_library_mode(&conn, alice, manga, "ltr").is_err(),
+            "one mode per user and library"
+        );
+        assert!(
+            add_library_mode(&conn, alice, manga + 1, "rtl").is_err(),
+            "only a library that exists"
+        );
+        assert!(
+            add_library_mode(&conn, alice + 1, manga, "rtl").is_err(),
+            "only a user that exists"
+        );
+    }
+
+    #[test]
+    fn deleting_a_user_or_a_library_deletes_only_their_library_reading_modes() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let manga = add_library(&conn, "Manga");
+        let comics = add_library(&conn, "Comics");
+        for user_id in [alice, bob] {
+            for library_id in [manga, comics] {
+                add_library_mode(&conn, user_id, library_id, "rtl").unwrap();
+            }
+        }
+        let left = || -> Vec<(i64, i64)> {
+            conn.prepare(
+                "SELECT user_id, library_id FROM library_reading_modes \
+                 ORDER BY user_id, library_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+
+        conn.execute("DELETE FROM users WHERE id = ?1", [alice])
+            .unwrap();
+        assert_eq!(left(), [(bob, manga), (bob, comics)]);
+
+        conn.execute("DELETE FROM library WHERE id = ?1", [manga])
+            .unwrap();
+        assert_eq!(left(), [(bob, comics)]);
     }
 
     #[test]
