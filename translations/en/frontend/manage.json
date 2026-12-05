@@ -41,6 +41,13 @@
   "description": "Description",
   "display_title": "Title",
   "@display_title": "On a book's form: the title its card and its reader show. Its place in its series still comes from its file's name.",
+  "drop_files": "Drop the files to add them",
+  "@drop_files": "Shown over the upload screen on a computer while files are dragged over it.",
+  "dropped_folders": {
+    "one": "{count} folder was left out. Drop the files inside it instead.",
+    "other": "{count} folders were left out. Drop the files inside them instead.",
+    "@other": "Said after files were dropped onto the upload screen together with folders, which it can't take; {count} is the number of folders."
+  },
   "edit_book": "Edit book",
   "@edit_book": "In a book card's long-press or right-click menu, for admins only, and the title of the form it opens.",
   "edit_library": "Edit library",

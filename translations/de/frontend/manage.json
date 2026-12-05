@@ -30,6 +30,11 @@
   "delete_series_explanation": "Nur eine Serie ohne Bücher kann gelöscht werden.",
   "description": "Beschreibung",
   "display_title": "Titel",
+  "drop_files": "Lass die Dateien los, um sie hinzuzufügen",
+  "dropped_folders": {
+    "one": "{count} Ordner wurde ausgelassen. Zieh stattdessen die Dateien darin hierher.",
+    "other": "{count} Ordner wurden ausgelassen. Zieh stattdessen die Dateien darin hierher."
+  },
   "edit_book": "Buch bearbeiten",
   "edit_library": "Bibliothek bearbeiten",
   "edit_series": "Serie bearbeiten",
