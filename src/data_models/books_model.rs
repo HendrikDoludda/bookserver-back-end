@@ -1,7 +1,8 @@
 use std::path::Path;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
+use super::present;
 use crate::{
     db::checked_unix_time,
     metadata::{provider_of_library, MetadataProvider},
@@ -200,17 +201,6 @@ pub struct SeriesMerge {
 #[derive(Debug, Deserialize)]
 pub struct LibraryCoverChoice {
     pub series_id: i64,
-}
-
-/// Reads a PATCH field that can be cleared, together with `#[serde(default)]`: left out is
-/// `None`, `null` is `Some(None)`, a value is `Some(Some(value))`.
-// A plain `Option` reads a left-out field and `null` alike, so nothing could be cleared.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 /// One book as the app gets it — never the server's file path, the file's hash or the cover's

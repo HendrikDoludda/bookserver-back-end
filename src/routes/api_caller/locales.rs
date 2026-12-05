@@ -1,5 +1,5 @@
-//! The translation catalog's handlers. Neither takes a session: the login screen needs its texts
-//! before anyone has signed in.
+//! The translation catalog's handlers. Its reads take no session: the login screen needs its
+//! texts before anyone has signed in. Its changes are the admins'.
 
 use std::sync::Arc;
 
@@ -15,13 +15,15 @@ use axum::{
 };
 
 use crate::{
-    data_models::translations_model::{Locale, TranslationsQuery},
+    data_models::translations_model::{
+        EditorText, Locale, LocaleChanges, ManagedLocale, NewLocale, TextChange, TranslationsQuery,
+    },
     db::Database,
     error_types::{internal_error_response, AppErrors},
-    routes::translations,
+    routes::{translation_editing, translations},
 };
 
-use super::extractors::{PathParams, QueryParams};
+use super::extractors::{AdminSession, JsonBody, PathParams, QueryParams};
 
 /// `GET /api/v1/locales`: the languages the server offers, in their order.
 pub async fn list_locales(State(db): State<Arc<Database>>) -> Result<Json<Vec<Locale>>, AppErrors> {
@@ -45,6 +47,72 @@ pub async fn get_translations(
         }
     };
     Ok(revalidated_json(&headers, body))
+}
+
+/// `GET /api/v1/locales/managed`: every language, offered or not, in its order, with how much of
+/// the English source it has a text of its own for.
+pub async fn list_managed_locales(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+) -> Result<Json<Vec<ManagedLocale>>, AppErrors> {
+    Ok(Json(translation_editing::managed_locales(db).await?))
+}
+
+/// `POST /api/v1/locales` with `{"code", "display_name", "icon"?}`: answers 201 with the new
+/// language, last in the order and not offered yet.
+pub async fn add_locale(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    JsonBody(new): JsonBody<NewLocale>,
+) -> Result<(StatusCode, Json<ManagedLocale>), AppErrors> {
+    let locale = translation_editing::add_locale(db, new).await?;
+    Ok((StatusCode::CREATED, Json(locale)))
+}
+
+/// `PATCH /api/v1/locales/{code}` with `{"display_name"?, "icon"?, "enabled"?, "is_default"?,
+/// "sort_order"?}`: answers the changed language.
+pub async fn update_locale(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(code): PathParams<String>,
+    JsonBody(changes): JsonBody<LocaleChanges>,
+) -> Result<Json<ManagedLocale>, AppErrors> {
+    Ok(Json(
+        translation_editing::change_locale(db, code, changes).await?,
+    ))
+}
+
+/// `GET /api/v1/locales/{code}/texts`: every key, frontend and email alike, with its English
+/// text, its hint and the language's own text.
+pub async fn list_locale_texts(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(code): PathParams<String>,
+) -> Result<Json<Vec<EditorText>>, AppErrors> {
+    Ok(Json(translation_editing::texts(db, code).await?))
+}
+
+/// `PUT /api/v1/locales/{code}/texts/{namespace}/{name}` with `{"text"}`: answers the key as the
+/// editor lists it.
+pub async fn save_locale_text(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams((code, namespace, name)): PathParams<(String, String, String)>,
+    JsonBody(change): JsonBody<TextChange>,
+) -> Result<Json<EditorText>, AppErrors> {
+    let text = translation_editing::save_text(db, code, namespace, name, change.text).await?;
+    Ok(Json(text))
+}
+
+/// `DELETE /api/v1/locales/{code}/texts/{namespace}/{name}`: answers the key as the editor lists
+/// it now — in a shipped language with its shipped text back.
+pub async fn delete_locale_text(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams((code, namespace, name)): PathParams<(String, String, String)>,
+) -> Result<Json<EditorText>, AppErrors> {
+    let text = translation_editing::delete_text(db, code, namespace, name).await?;
+    Ok(Json(text))
 }
 
 /// A JSON answer with its ETag, the BLAKE3 hash of `body`; or 304 without the body when the

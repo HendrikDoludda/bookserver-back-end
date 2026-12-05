@@ -171,6 +171,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0025_upload_staging.sql"),
         step: None,
     },
+    Migration {
+        version: 26,
+        name: "admin_translations",
+        sql: include_str!("../../migrations/0026_admin_translations.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -288,7 +294,9 @@ pub fn run(conn: &mut Connection) -> Result<(), DatabaseError> {
 mod tests {
     use super::*;
     use crate::database_related_scripts::db::configure;
-    use crate::test_support::{insert_user, memory_connection, migrated_connection};
+    use crate::test_support::{
+        insert_language, insert_texts, insert_user, memory_connection, migrated_connection,
+    };
     use rusqlite::params;
 
     #[test]
@@ -2286,5 +2294,79 @@ mod tests {
         assert!(key(None, Some("c2VhbGVk"), Some(1)).is_err());
         assert!(key(Some("anilist"), None, Some(1)).is_err());
         assert!(key(Some("anilist"), Some("c2VhbGVk"), None).is_err());
+    }
+
+    #[test]
+    fn a_database_of_the_twenty_fifth_schema_keeps_every_text_none_of_them_by_an_admin() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the twenty-fifth schema left it.
+        for migration in &MIGRATIONS[..25] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=25 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        insert_language(&conn, "en", 1);
+        insert_language(&conn, "qaa", 2);
+        insert_texts(
+            &conn,
+            "frontend",
+            "test",
+            "title",
+            &[("en", "Title"), ("qaa", "Titel")],
+        );
+        insert_texts(&conn, "backend", "mail", "subject", &[("en", "Code")]);
+        let texts = |conn: &Connection| -> Vec<(String, String)> {
+            conn.prepare("SELECT locale_code, value FROM translations ORDER BY locale_code, value")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = texts(&conn);
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 26));
+        assert_eq!(texts(&conn), before);
+        let by_admin: Vec<bool> = conn
+            .prepare("SELECT by_admin FROM translations")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(by_admin, [false, false, false], "no text is an admin's yet");
+    }
+
+    #[test]
+    fn a_text_is_by_an_admin_or_not_and_nothing_else() {
+        let conn = migrated_connection();
+        insert_language(&conn, "qaa", 1);
+        insert_texts(&conn, "frontend", "test", "title", &[]);
+        let text = |code: &str, by_admin: i64| {
+            conn.execute(
+                "INSERT INTO translations (locale_code, key_id, value, by_admin) \
+                 SELECT ?1, id, 'Text', ?2 FROM translation_keys",
+                params![code, by_admin],
+            )
+        };
+
+        text("qaa", 1).unwrap();
+        conn.execute("DELETE FROM translations", []).unwrap();
+        text("qaa", 0).unwrap();
+        conn.execute("DELETE FROM translations", []).unwrap();
+        assert!(text("qaa", 2).is_err());
     }
 }

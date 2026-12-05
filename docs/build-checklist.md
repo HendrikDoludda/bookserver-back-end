@@ -31,7 +31,7 @@
 | Backend admin web view | 4 | not started | [06-admin-web-view](features/06-admin-web-view.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
 | Sensitive content flag | 4 | in progress | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
-| Translation editor | 4 | not started | [56-translation-editor](features/56-translation-editor.md) |
+| Translation editor | 4 | in progress | [56-translation-editor](features/56-translation-editor.md) |
 | Bulk upload | 4 | in progress | [60-bulk-upload](features/60-bulk-upload.md) |
 | Folder picker for uploads | 4 | in progress | [61-folder-picker](features/61-folder-picker.md) |
 | Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |

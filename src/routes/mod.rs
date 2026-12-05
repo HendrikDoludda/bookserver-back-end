@@ -22,6 +22,7 @@ pub mod search;
 pub mod served_files;
 pub mod totp_cipher;
 pub mod totp_management;
+pub mod translation_editing;
 pub mod translations;
 pub mod uploads;
 pub mod user_management;

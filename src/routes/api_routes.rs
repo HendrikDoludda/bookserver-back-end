@@ -31,7 +31,10 @@ use crate::{
             set_library_reading_mode, set_reading_mode, started_books, unplan_series, update_book,
             update_chapter, update_library, update_series,
         },
-        locales::{get_translations, list_locales},
+        locales::{
+            add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
+            list_managed_locales, save_locale_text, update_locale,
+        },
         metadata::{
             choose_metadata_source, get_metadata_candidates, get_metadata_contact,
             list_metadata_providers, metadata_scan_status, rematch_library_metadata,
@@ -182,8 +185,15 @@ pub fn set_up_routes() -> Router<AppState> {
         )
         .route("/users", get(list_users))
         .route("/users/{id}", patch(update_user))
-        .route("/locales", get(list_locales))
-        .route("/locales/{code}/translations", get(get_translations));
+        .route("/locales", get(list_locales).post(add_locale))
+        .route("/locales/managed", get(list_managed_locales))
+        .route("/locales/{code}", patch(update_locale))
+        .route("/locales/{code}/translations", get(get_translations))
+        .route("/locales/{code}/texts", get(list_locale_texts))
+        .route(
+            "/locales/{code}/texts/{namespace}/{name}",
+            put(save_locale_text).delete(delete_locale_text),
+        );
 
     Router::new()
         .route("/health", get(ping_server))
@@ -4808,6 +4818,14 @@ mod tests {
         (status, headers, body)
     }
 
+    /// `call` for an answer longer than its 4 KB, such as a whole language's texts.
+    async fn call_long(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, body.to_vec())
+    }
+
     /// A request to a route behind `AuthSession` that answers 200 for any live session.
     fn guarded(authorization: Option<&str>) -> Request<Body> {
         let mut request = Request::get("/api/v1/account/totp");
@@ -5199,8 +5217,8 @@ mod tests {
     }
 
     /// Every route except `/health`, the public `/api/v1/auth/…` routes and the catalog's reads
-    /// (`/api/v1/locales…`). A route added to the table belongs here too, so this test proves it
-    /// can't be reached without a login.
+    /// (`GET /api/v1/locales`, `GET /api/v1/locales/{code}/translations`). A route added to the
+    /// table belongs here too, so this test proves it can't be reached without a login.
     const GUARDED_ROUTES: &[(&str, &str)] = &[
         ("GET", "/api/v1/libraries"),
         ("POST", "/api/v1/libraries"),
@@ -5277,6 +5295,12 @@ mod tests {
         ("POST", "/api/v1/account/totp/recovery_codes"),
         ("GET", "/api/v1/users"),
         ("PATCH", "/api/v1/users/1"),
+        ("POST", "/api/v1/locales"),
+        ("GET", "/api/v1/locales/managed"),
+        ("PATCH", "/api/v1/locales/de"),
+        ("GET", "/api/v1/locales/de/texts"),
+        ("PUT", "/api/v1/locales/de/texts/browse/title"),
+        ("DELETE", "/api/v1/locales/de/texts/browse/title"),
     ];
 
     #[tokio::test]
@@ -5473,6 +5497,297 @@ mod tests {
             etag_of_answer(&app, german).await,
             "another selection is another answer"
         );
+    }
+
+    #[tokio::test]
+    async fn only_an_admin_manages_languages_and_their_texts() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let text = serde_json::json!({ "text": "Verfasser" });
+
+        for (method, uri, body) in [
+            (
+                "POST",
+                "/api/v1/locales",
+                Some(serde_json::json!({ "code": "pl", "display_name": "Polski" })),
+            ),
+            ("GET", "/api/v1/locales/managed", None),
+            (
+                "PATCH",
+                "/api/v1/locales/de",
+                Some(serde_json::json!({ "enabled": false })),
+            ),
+            ("GET", "/api/v1/locales/de/texts", None),
+            ("PUT", "/api/v1/locales/de/texts/browse/author", Some(text)),
+            ("DELETE", "/api/v1/locales/de/texts/browse/author", None),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, uri, &member, body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
+        }
+        let (_, _, answer) = call(&app, bare("GET", "/api/v1/locales")).await;
+        let codes: Vec<String> = json(&answer)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|locale| locale["code"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            codes,
+            ["en", "de"],
+            "no language added, German still offered"
+        );
+        let (_, answer) = call_long(&app, bare("GET", "/api/v1/locales/de/translations")).await;
+        assert_eq!(json(&answer)["browse"]["author"], "Autor");
+    }
+
+    #[tokio::test]
+    async fn an_admin_adds_a_language_translates_it_and_offers_it() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let send = |method: &'static str, uri: &'static str, body: Option<serde_json::Value>| {
+            call(&app, authorized(method, uri, &admin, body))
+        };
+
+        let (status, _, answer) = send(
+            "POST",
+            "/api/v1/locales",
+            Some(serde_json::json!({ "code": "pl", "display_name": "Polski", "icon": "🇵🇱" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let total = json(&answer)["total"].clone();
+        assert!(total.as_i64().unwrap() > 100, "{total}");
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({
+                "code": "pl",
+                "display_name": "Polski",
+                "icon": "🇵🇱",
+                "is_default": false,
+                "enabled": false,
+                "sort_order": 3,
+                "translated": 0,
+                "total": total,
+            })
+        );
+        let (status, _, answer) = send(
+            "POST",
+            "/api/v1/locales",
+            Some(serde_json::json!({ "code": "pl", "display_name": "Polski" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "language_taken" })
+        );
+
+        let (status, _, answer) = send(
+            "PUT",
+            "/api/v1/locales/pl/texts/browse/book_count.few",
+            Some(serde_json::json!({ "text": "{count} książki" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({
+                "namespace": "browse",
+                "name": "book_count.few",
+                "english": null,
+                "hint": null,
+                "text": "{count} książki",
+            })
+        );
+        let (status, _, answer) = send(
+            "PUT",
+            "/api/v1/locales/pl/texts/browse/author",
+            Some(serde_json::json!({ "text": "Autor" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&answer)["text"], "Autor");
+
+        let (status, _, answer) = send(
+            "PATCH",
+            "/api/v1/locales/pl",
+            Some(serde_json::json!({ "enabled": true, "icon": null })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&answer)["enabled"], true);
+        assert_eq!(json(&answer)["icon"], serde_json::Value::Null);
+        assert_eq!(json(&answer)["display_name"], "Polski");
+        assert_eq!(
+            json(&answer)["translated"],
+            1,
+            "the author; few has no English"
+        );
+
+        let (_, _, answer) = call(&app, bare("GET", "/api/v1/locales")).await;
+        assert_eq!(json(&answer)[2]["code"], "pl");
+        let (_, answer) = call_long(&app, bare("GET", "/api/v1/locales/pl/translations")).await;
+        assert_eq!(json(&answer)["browse"]["book_count.few"], "{count} książki");
+        assert_eq!(json(&answer)["browse"]["author"], "Autor");
+        assert_eq!(json(&answer)["browse"]["book_count.other"], "{count} books");
+
+        let (status, _, answer) = send("GET", "/api/v1/locales/managed", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let codes: Vec<String> = json(&answer)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|locale| locale["code"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(codes, ["en", "de", "pl"]);
+
+        let (status, answer) = call_long(
+            &app,
+            authorized("GET", "/api/v1/locales/pl/texts", &admin, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let few = json(&answer)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|text| text["name"] == "book_count.few")
+            .cloned()
+            .unwrap();
+        assert_eq!(few["text"], "{count} książki");
+
+        let (status, _, answer) = send(
+            "DELETE",
+            "/api/v1/locales/pl/texts/browse/book_count.few",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&answer)["text"], serde_json::Value::Null);
+        let (status, _, answer) =
+            send("DELETE", "/api/v1/locales/de/texts/browse/author", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&answer)["text"], "Autor", "German's shipped text");
+    }
+
+    #[tokio::test]
+    async fn the_editor_s_refusals_answer_their_own_status_and_key() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let text = |text: &str| Some(serde_json::json!({ "text": text }));
+
+        for (method, uri, body, status, key) in [
+            (
+                "POST",
+                "/api/v1/locales",
+                Some(serde_json::json!({ "code": "Polish", "display_name": "Polski" })),
+                StatusCode::BAD_REQUEST,
+                "invalid_language_code",
+            ),
+            (
+                "POST",
+                "/api/v1/locales",
+                Some(serde_json::json!({ "code": "pl", "display_name": " " })),
+                StatusCode::BAD_REQUEST,
+                "invalid_name",
+            ),
+            (
+                "POST",
+                "/api/v1/locales",
+                Some(serde_json::json!({ "code": "pl", "display_name": "Polski", "icon": "" })),
+                StatusCode::BAD_REQUEST,
+                "invalid_icon",
+            ),
+            (
+                "PATCH",
+                "/api/v1/locales/en",
+                Some(serde_json::json!({ "enabled": false })),
+                StatusCode::CONFLICT,
+                "default_language_disabled",
+            ),
+            (
+                "PATCH",
+                "/api/v1/locales/de",
+                Some(serde_json::json!({ "is_default": false })),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                "PATCH",
+                "/api/v1/locales/de",
+                Some(serde_json::json!({ "icon": 5 })),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                "PATCH",
+                "/api/v1/locales/pl",
+                Some(serde_json::json!({ "enabled": true })),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                "GET",
+                "/api/v1/locales/pl/texts",
+                None,
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                "PUT",
+                "/api/v1/locales/en/texts/browse/author",
+                text("Writer"),
+                StatusCode::CONFLICT,
+                "source_language_read_only",
+            ),
+            (
+                "PUT",
+                "/api/v1/locales/de/texts/browse/book_count.one",
+                text("ein Buch"),
+                StatusCode::BAD_REQUEST,
+                "placeholder_mismatch",
+            ),
+            (
+                "PUT",
+                "/api/v1/locales/de/texts/browse/nope",
+                text("Nein"),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                "DELETE",
+                "/api/v1/locales/de/texts/browse/nope",
+                None,
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                "PUT",
+                "/api/v1/locales/de/texts/browse/author",
+                text(" "),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                "PUT",
+                "/api/v1/locales/de/texts/browse",
+                text("Autor"),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+        ] {
+            let (answered, _, answer) = call(&app, authorized(method, uri, &admin, body)).await;
+            assert_eq!(answered, status, "{method} {uri}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": key }),
+                "{method} {uri}"
+            );
+        }
     }
 
     #[tokio::test]

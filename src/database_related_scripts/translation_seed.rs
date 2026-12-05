@@ -90,7 +90,7 @@ pub(crate) struct KeyName {
 }
 
 impl KeyName {
-    fn new(namespace: &str, name: String) -> Self {
+    pub(crate) fn new(namespace: &str, name: String) -> Self {
         KeyName {
             namespace: namespace.to_string(),
             name,
@@ -171,7 +171,8 @@ pub(crate) fn shipped() -> Result<Catalog, ShippedTranslationError> {
 }
 
 /// Brings the catalog tables in line with `catalog` and counts what that changed. Languages
-/// only get added: a language's row belongs to the admins once it exists.
+/// only get added: a language's row belongs to the admins once it exists. So does a text an
+/// admin wrote, until an admin deletes it.
 pub(crate) fn sync(conn: &Connection, catalog: &Catalog) -> Result<SyncSummary, DatabaseError> {
     let mut summary = SyncSummary::default();
 
@@ -196,7 +197,28 @@ pub(crate) fn sync(conn: &Connection, catalog: &Catalog) -> Result<SyncSummary, 
         stored_texts.insert(code.as_str(), db_translations::texts_of(conn, code)?);
     }
 
-    for (name, key) in &catalog.keys {
+    // An extra count form no shipped file names, of a count text the files still ship: an admin
+    // may have written it for a language that uses it.
+    let kept: Vec<(KeyName, Key)> = stored_keys
+        .keys()
+        .filter(|name| !catalog.keys.contains_key(*name))
+        .filter_map(|name| {
+            let (source, _) = source_of(&catalog.keys, name)?;
+            let key = Key {
+                audience: source.audience,
+                hint: None,
+                english: None,
+                translated: BTreeMap::new(),
+            };
+            Some((name.clone(), key))
+        })
+        .collect();
+
+    for (name, key) in catalog
+        .keys
+        .iter()
+        .chain(kept.iter().map(|(name, key)| (name, key)))
+    {
         let id = match stored_keys.remove(name) {
             Some(stored) => {
                 if stored.audience != key.audience || stored.hint != key.hint {
@@ -223,7 +245,8 @@ pub(crate) fn sync(conn: &Connection, catalog: &Catalog) -> Result<SyncSummary, 
         };
         for (code, texts) in &mut stored_texts {
             match (texts.remove(&id), key.text(code)) {
-                (Some(stored), Some(shipped)) if stored == shipped => {}
+                (Some(stored), _) if stored.by_admin => {}
+                (Some(stored), Some(shipped)) if stored.value == shipped => {}
                 (_, Some(shipped)) => {
                     db_translations::save_text(conn, code, id, shipped)?;
                     summary.texts_changed += 1;
@@ -478,17 +501,28 @@ fn flatten(
 /// The English text whose placeholders a translation of `name` must keep: the key's own, or — for
 /// a plural form English doesn't use, next to an English `.one` and `.other` — the `.other` text.
 fn source_text<'a>(keys: &'a BTreeMap<KeyName, Key>, name: &KeyName) -> Option<&'a str> {
-    if let Some(english) = keys.get(name).and_then(|key| key.english.as_deref()) {
-        return Some(english);
+    source_of(keys, name).map(|(_, english)| english)
+}
+
+/// The key `source_text` takes the English text from, with that text; `None` when a translation
+/// of `name` has no English text to follow.
+pub(crate) fn source_of<'a>(
+    keys: &'a BTreeMap<KeyName, Key>,
+    name: &KeyName,
+) -> Option<(&'a Key, &'a str)> {
+    let in_english = |name: &KeyName| {
+        let key = keys.get(name)?;
+        Some((key, key.english.as_deref()?))
+    };
+    if let Some(source) = in_english(name) {
+        return Some(source);
     }
     let (base, form) = name.name.rsplit_once('.')?;
     if !EXTRA_PLURAL_FORMS.contains(&form) {
         return None;
     }
-    let english_form = |form: &str| {
-        keys.get(&KeyName::new(&name.namespace, format!("{base}.{form}")))
-            .and_then(|key| key.english.as_deref())
-    };
+    let english_form =
+        |form: &str| in_english(&KeyName::new(&name.namespace, format!("{base}.{form}")));
     english_form("one")?;
     english_form("other")
 }
@@ -500,7 +534,7 @@ fn is_name(segment: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-fn placeholders(text: &str) -> BTreeSet<&str> {
+pub(crate) fn placeholders(text: &str) -> BTreeSet<&str> {
     PLACEHOLDER
         .captures_iter(text)
         .filter_map(|captures| captures.get(1))
@@ -972,7 +1006,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plural_form_english_doesnt_use_is_stored_without_english_and_leaves_with_its_file() {
+    fn a_plural_form_english_doesnt_use_is_stored_without_english_and_its_text_leaves_with_its_file(
+    ) {
         let conn = migrated_connection();
         let with_few = catalog(&[
             ENGLISH,
@@ -996,24 +1031,201 @@ mod tests {
 
         let summary = sync(&conn, &catalog(&[ENGLISH, TEST_LANGUAGE, ENGLISH_BOOKS])).unwrap();
 
-        let names: Vec<String> = db_translations::all_keys(&conn)
-            .unwrap()
-            .into_iter()
-            .map(|key| key.name)
-            .collect();
-        assert!(!names.contains(&"book_count.few".to_string()), "{names:?}");
+        assert!(
+            key_names(&conn).contains(&"browse.book_count.few".to_string()),
+            "the key stays while English ships one and other: an admin's text may need it"
+        );
         assert_eq!(
             stored_texts(&conn).len(),
             3,
-            "the few text went with its key"
+            "the few text went with its file"
         );
         assert_eq!(
             summary,
             SyncSummary {
                 languages_added: 0,
-                keys_changed: 1,
-                texts_changed: 0,
+                keys_changed: 0,
+                texts_changed: 1,
             }
+        );
+    }
+
+    /// Every key as `namespace.name`, sorted.
+    fn key_names(conn: &Connection) -> Vec<String> {
+        let mut names: Vec<String> = db_translations::all_keys(conn)
+            .unwrap()
+            .into_iter()
+            .map(|key| format!("{}.{}", key.namespace, key.name))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Stores `text` as an admin's in the language `code`, for the key `namespace.name`, creating
+    /// the key with `audience` if there is none.
+    fn admin_text(conn: &Connection, audience: &str, key: &str, code: &str, text: &str) {
+        let (namespace, name) = key.split_once('.').unwrap();
+        conn.execute(
+            "INSERT INTO translation_keys (audience, namespace, name) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (namespace, name) DO NOTHING",
+            params![audience, namespace, name],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO translations (locale_code, key_id, value, by_admin) \
+             SELECT ?1, id, ?2, TRUE FROM translation_keys WHERE namespace = ?3 AND name = ?4 \
+             ON CONFLICT (locale_code, key_id) DO UPDATE SET value = excluded.value, by_admin = TRUE",
+            params![code, text, namespace, name],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_text_an_admin_wrote_survives_every_sync_while_its_key_ships() {
+        let conn = migrated_connection();
+        let shipped = |translated: &'static str| {
+            catalog(&[
+                ENGLISH,
+                TEST_LANGUAGE,
+                (
+                    "en/frontend/test.json",
+                    r#"{"title": "Title", "subtitle": "Subtitle", "footer": "Footer"}"#,
+                ),
+                ("qaa/frontend/test.json", translated),
+            ])
+        };
+        sync(
+            &conn,
+            &shipped(r#"{"title": "Old in qaa", "subtitle": "Sub in qaa", "footer": "Foot"}"#),
+        )
+        .unwrap();
+        admin_text(&conn, "frontend", "test.title", "qaa", "Mine");
+        admin_text(&conn, "frontend", "test.subtitle", "qaa", "Also mine");
+
+        let summary = sync(&conn, &shipped(r#"{"title": "New in qaa"}"#)).unwrap();
+
+        assert_eq!(
+            stored_texts(&conn),
+            texts(&[
+                ("en", "test.footer", "Footer"),
+                ("en", "test.subtitle", "Subtitle"),
+                ("en", "test.title", "Title"),
+                ("qaa", "test.subtitle", "Also mine"),
+                ("qaa", "test.title", "Mine"),
+            ]),
+            "a new shipped value doesn't replace an admin's text, nor do the files dropping it \
+             delete it; qaa's own footer follows the files"
+        );
+        assert_eq!(
+            summary,
+            SyncSummary {
+                languages_added: 0,
+                keys_changed: 0,
+                texts_changed: 1,
+            },
+            "only qaa's footer"
+        );
+        assert_eq!(
+            sync(&conn, &shipped(r#"{"title": "New in qaa"}"#)).unwrap(),
+            SyncSummary::default()
+        );
+
+        sync(
+            &conn,
+            &catalog(&[
+                ENGLISH,
+                TEST_LANGUAGE,
+                ("en/frontend/test.json", r#"{"subtitle": "Subtitle"}"#),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            stored_texts(&conn).get(&("qaa".to_string(), "test.subtitle".to_string())),
+            Some(&"Also mine".to_string())
+        );
+        assert!(
+            !key_names(&conn).contains(&"test.title".to_string()),
+            "a key the English files drop goes, with an admin's text of it"
+        );
+    }
+
+    #[test]
+    fn an_extra_count_form_an_admin_wrote_keeps_its_key_while_english_ships_one_and_other() {
+        let conn = migrated_connection();
+        let books = catalog(&[ENGLISH, TEST_LANGUAGE, SECOND_TEST_LANGUAGE, ENGLISH_BOOKS]);
+        sync(&conn, &books).unwrap();
+        // qac is a language an admin added, which no shipped file knows.
+        conn.execute(
+            "INSERT INTO locales (code, display_name, sort_order) VALUES ('qac', 'Polski', 4)",
+            [],
+        )
+        .unwrap();
+        admin_text(
+            &conn,
+            "frontend",
+            "browse.book_count.few",
+            "qac",
+            "{count} książki",
+        );
+        admin_text(
+            &conn,
+            "frontend",
+            "browse.book_count.many",
+            "qaa",
+            "{count} in qaa",
+        );
+
+        assert_eq!(sync(&conn, &books).unwrap(), SyncSummary::default());
+        let stored = stored_texts(&conn);
+        assert_eq!(
+            stored.get(&("qac".to_string(), "browse.book_count.few".to_string())),
+            Some(&"{count} książki".to_string())
+        );
+        assert_eq!(
+            stored.get(&("qaa".to_string(), "browse.book_count.many".to_string())),
+            Some(&"{count} in qaa".to_string()),
+            "an admin's text in a shipped language too"
+        );
+
+        // The namespace moves to backend/: a kept key moves with its count text.
+        let moved = catalog(&[
+            ENGLISH,
+            TEST_LANGUAGE,
+            SECOND_TEST_LANGUAGE,
+            (
+                "en/backend/browse.json",
+                r#"{"book_count": {"one": "{count} book", "other": "{count} books"}}"#,
+            ),
+        ]);
+        sync(&conn, &moved).unwrap();
+        let audiences: Vec<(String, Audience)> = db_translations::all_keys(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|key| key.name.starts_with("book_count."))
+            .map(|key| (key.name, key.audience))
+            .collect();
+        assert!(
+            audiences
+                .iter()
+                .all(|(_, audience)| *audience == Audience::Backend),
+            "{audiences:?}"
+        );
+        assert_eq!(audiences.len(), 4, "one, other, few and many");
+
+        let without_one = catalog(&[
+            ENGLISH,
+            TEST_LANGUAGE,
+            SECOND_TEST_LANGUAGE,
+            (
+                "en/backend/browse.json",
+                r#"{"book_count": {"other": "{count} books"}}"#,
+            ),
+        ]);
+        sync(&conn, &without_one).unwrap();
+        assert_eq!(
+            key_names(&conn),
+            ["browse.book_count.other"],
+            "without an English one, the extra forms go, an admin's texts with them"
         );
     }
 

@@ -649,12 +649,31 @@ pub enum ShippedTranslationError {
     },
 }
 
+/// The catalog as the apps read it, and as admins change it.
 #[derive(Error, Debug)]
 pub enum TranslationError {
     #[error("The server doesn't offer this language")]
     UnknownLocale,
     #[error("The catalog has no text for {key}")]
     MissingText { key: String },
+    #[error("The code isn't shaped like a language's: de, fil or pt-BR")]
+    InvalidLanguageCode,
+    #[error("A language with this code exists already")]
+    LanguageTaken,
+    #[error("The language's name is empty or longer than 200 characters")]
+    InvalidName,
+    #[error("The language's icon is empty or longer than 32 characters")]
+    InvalidIcon,
+    #[error("The default language would be one the server doesn't offer")]
+    DefaultLanguageDisabled,
+    #[error("English is the source of every text, so its texts aren't changed here")]
+    SourceReadOnly,
+    #[error("The text's placeholders aren't those of its English text")]
+    PlaceholderMismatch,
+    #[error("The catalog has no such key, nor is it a count form of one it has")]
+    UnknownKey,
+    #[error("The shipped translations could not be read")]
+    ShippedUnreadable,
 }
 
 impl TranslationError {
@@ -662,6 +681,21 @@ impl TranslationError {
         match self {
             TranslationError::UnknownLocale => (StatusCode::NOT_FOUND, "not_found"),
             TranslationError::MissingText { .. } => INTERNAL,
+            TranslationError::InvalidLanguageCode => {
+                (StatusCode::BAD_REQUEST, "invalid_language_code")
+            }
+            TranslationError::LanguageTaken => (StatusCode::CONFLICT, "language_taken"),
+            TranslationError::InvalidName => (StatusCode::BAD_REQUEST, "invalid_name"),
+            TranslationError::InvalidIcon => (StatusCode::BAD_REQUEST, "invalid_icon"),
+            TranslationError::DefaultLanguageDisabled => {
+                (StatusCode::CONFLICT, "default_language_disabled")
+            }
+            TranslationError::SourceReadOnly => (StatusCode::CONFLICT, "source_language_read_only"),
+            TranslationError::PlaceholderMismatch => {
+                (StatusCode::BAD_REQUEST, "placeholder_mismatch")
+            }
+            TranslationError::UnknownKey => (StatusCode::NOT_FOUND, "not_found"),
+            TranslationError::ShippedUnreadable => INTERNAL,
         }
     }
 }
@@ -1135,6 +1169,46 @@ mod tests {
                 "not_found",
             ),
             (
+                TranslationError::InvalidLanguageCode.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_language_code",
+            ),
+            (
+                TranslationError::LanguageTaken.into(),
+                StatusCode::CONFLICT,
+                "language_taken",
+            ),
+            (
+                TranslationError::InvalidName.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_name",
+            ),
+            (
+                TranslationError::InvalidIcon.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_icon",
+            ),
+            (
+                TranslationError::DefaultLanguageDisabled.into(),
+                StatusCode::CONFLICT,
+                "default_language_disabled",
+            ),
+            (
+                TranslationError::SourceReadOnly.into(),
+                StatusCode::CONFLICT,
+                "source_language_read_only",
+            ),
+            (
+                TranslationError::PlaceholderMismatch.into(),
+                StatusCode::BAD_REQUEST,
+                "placeholder_mismatch",
+            ),
+            (
+                TranslationError::UnknownKey.into(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
                 AppErrors::InvalidRequest,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -1213,6 +1287,7 @@ mod tests {
                 key: "email.verify_email.body".to_string(),
             }
             .into(),
+            TranslationError::ShippedUnreadable.into(),
         ];
 
         for error in cases {
