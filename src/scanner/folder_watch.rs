@@ -41,7 +41,7 @@ const LONGEST: Duration = Duration::from_secs(5 * 60);
 
 /// How long a call into a folder or its watcher may take before the server stops waiting: on a
 /// share that stopped answering it never returns, while a healthy one answers in milliseconds.
-const CALL_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const CALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// How often every folder is looked at: an unplugged drive plugged back in is watched again within
 /// a minute, for one `stat` per folder.
@@ -117,7 +117,7 @@ enum Decision {
 }
 
 /// How a call under a time limit ended.
-enum Call<T> {
+pub(crate) enum Call<T> {
     Returned(T),
     Panicked,
     TookTooLong,
@@ -325,7 +325,7 @@ impl FolderWatch {
 }
 
 /// Runs `work` on the blocking pool and waits for it at most `limit`; past that, it is left behind.
-async fn within<T: Send + 'static>(
+pub(crate) async fn within<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Call<T> {

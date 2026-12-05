@@ -23,5 +23,6 @@ pub mod served_files;
 pub mod totp_cipher;
 pub mod totp_management;
 pub mod translations;
+pub mod uploads;
 pub mod user_management;
 pub mod user_settings;

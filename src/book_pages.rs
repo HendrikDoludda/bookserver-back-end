@@ -146,7 +146,7 @@ pub(crate) fn page_media_type(file_name: &str) -> Option<&'static str> {
 }
 
 // `2.jpg` before `10.jpg`, and case only decides between names that differ in nothing else.
-fn natural_order(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_order(a: &str, b: &str) -> Ordering {
     natord::compare_ignore_case(a, b).then_with(|| a.cmp(b))
 }
 

@@ -376,32 +376,32 @@ struct Found {
 }
 
 impl Found {
-    /// The name its title, volume, chapter and page are read from: a file's without its
-    /// extension, a folder's whole — "Mr. Robot" has none to drop.
-    fn name(&self) -> String {
-        let name = match self.format {
-            BookFormat::ImageComic => self.path.file_name(),
-            _ => self.path.file_stem(),
-        };
-        name.unwrap_or_default().to_string_lossy().into_owned()
-    }
-
-    /// Its title and numbers. A name that leaves no title — `Chapter 12`, `v01` — takes the
-    /// title of the nearest folder above it that has one.
+    /// Its title and numbers, as [`parsed_name_at`] reads them.
     fn parsed_name(&self) -> ParsedName {
-        let mut parsed = parse_name(&self.name());
-        if parsed.title.is_empty() {
-            parsed.title = self
-                .path
-                .ancestors()
-                .skip(1)
-                .filter_map(Path::file_name)
-                .map(|name| parse_name(&name.to_string_lossy()).title)
-                .find(|title| !title.is_empty())
-                .unwrap_or_default();
-        }
-        parsed
+        parsed_name_at(&self.path, &self.format)
     }
+}
+
+/// The title and numbers of a book at `path` in `format`, read from its name: a file's without
+/// its extension, a folder's whole — "Mr. Robot" has none to drop. A name that leaves no title —
+/// `Chapter 12`, `v01` — takes the title of the nearest folder above it that has one. The walk
+/// reads every book it finds through this, and an upload's preview a file not written yet.
+pub(crate) fn parsed_name_at(path: &Path, format: &BookFormat) -> ParsedName {
+    let name = match format {
+        BookFormat::ImageComic => path.file_name(),
+        _ => path.file_stem(),
+    };
+    let mut parsed = parse_name(&name.unwrap_or_default().to_string_lossy());
+    if parsed.title.is_empty() {
+        parsed.title = path
+            .ancestors()
+            .skip(1)
+            .filter_map(Path::file_name)
+            .map(|name| parse_name(&name.to_string_lossy()).title)
+            .find(|title| !title.is_empty())
+            .unwrap_or_default();
+    }
+    parsed
 }
 
 /// What a walk found: the books, and the folders it couldn't read.
@@ -474,7 +474,7 @@ pub(crate) fn is_hidden(name: &OsStr) -> bool {
 }
 
 /// The format of a book file, by its extension in any case.
-fn book_format(path: &Path) -> Option<BookFormat> {
+pub(crate) fn book_format(path: &Path) -> Option<BookFormat> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "pdf" => Some(BookFormat::Pdf),
         "epub" => Some(BookFormat::Epub),
@@ -1119,16 +1119,29 @@ pub(crate) fn match_key(title: &str) -> String {
     title.to_lowercase().nfc().collect()
 }
 
-/// The series a book titled `title` joins: the one whose [`match_key`] is the title's and that holds
-/// a book of the same directory, else a new one named as found and put into the directory's
-/// library, if it has one. A failing lookup fails the book, as "none" would make a second series.
+/// The series a book titled `title` in the directory `directory_id` joins: the one whose
+/// [`match_key`] — its own, or one a merge left it — is the title's and that holds a book of the
+/// same directory; none when no series does, and the book starts a new one.
+pub(crate) fn series_by_title(
+    conn: &Connection,
+    title: &str,
+    directory_id: i64,
+) -> Result<Option<i64>, DatabaseError> {
+    Database::series_of_directory_by_match_key_with_connection(
+        conn,
+        directory_id,
+        &match_key(title),
+    )
+}
+
+/// The series a book titled `title` joins: [`series_by_title`]'s, else a new one named as found and
+/// put into the directory's library, if it has one. A failing lookup fails the book, as "none"
+/// would make a second series.
 fn series_for(conn: &Connection, title: &str, directory_id: i64) -> Result<i64, DatabaseError> {
-    let key = match_key(title);
-    if let Some(id) =
-        Database::series_of_directory_by_match_key_with_connection(conn, directory_id, &key)?
-    {
+    if let Some(id) = series_by_title(conn, title, directory_id)? {
         return Ok(id);
     }
+    let key = match_key(title);
     // Read here rather than when the scan started: the library may have been deleted since, and
     // linking to it would fail the book.
     let directory = Database::get_entry_with_connection::<Directory>(conn, directory_id)?;
@@ -1918,6 +1931,61 @@ mod tests {
     }
 
     #[test]
+    fn a_title_finds_its_directory_s_series_by_its_own_key_or_one_a_merge_left_it() {
+        let manga = TempDir::new();
+        let comics = TempDir::new();
+        let temp = TempDatabase::open();
+        let manga_directory = add_directory(&temp.db, manga.path(), None);
+        let comics_directory = add_directory(&temp.db, comics.path(), None);
+        let first = scan_books(
+            &manga,
+            &temp.db,
+            manga_directory,
+            &["Berserk v01.cbz", "Berserk Deluxe v01.cbz"],
+        );
+        let merged = series_of(&temp.db, &first[0]).unwrap();
+        let kept = series_of(&temp.db, &first[1]).unwrap();
+        // As a merge leaves them: the book moved, the key kept, the merged series gone.
+        sql(
+            &temp.db,
+            &format!("UPDATE books SET series = {kept} WHERE series = {merged}"),
+        );
+        sql(
+            &temp.db,
+            &format!(
+                "INSERT INTO series_match_keys (series_id, match_key) VALUES ({kept}, 'berserk')"
+            ),
+        );
+        sql(&temp.db, &format!("DELETE FROM series WHERE id = {merged}"));
+        let elsewhere = scan_books(&comics, &temp.db, comics_directory, &["Berserk v01.cbz"]);
+        let comics_berserk = series_of(&temp.db, &elsewhere[0]).unwrap();
+        let lookup = |title: &str, directory| {
+            temp.db
+                .read_now(|conn| Ok(series_by_title(conn, title, directory)?))
+                .unwrap()
+        };
+
+        assert_eq!(
+            lookup("BERSERK DELUXE", manga_directory),
+            Some(kept),
+            "its own key, in any capitals"
+        );
+        assert_eq!(
+            lookup("Berserk", manga_directory),
+            Some(kept),
+            "a key a merge left it"
+        );
+        assert_eq!(lookup("Berserk", comics_directory), Some(comics_berserk));
+        assert_eq!(
+            lookup("Berserk Deluxe", comics_directory),
+            None,
+            "another directory's series"
+        );
+        assert_eq!(lookup("Vagabond", manga_directory), None);
+        assert_eq!(count(&temp.db, "series"), 2, "a lookup makes no series");
+    }
+
+    #[test]
     fn a_failing_series_lookup_stores_no_book_and_no_second_series() {
         let dir = TempDir::new();
         let temp = TempDatabase::open();
@@ -2702,6 +2770,72 @@ mod tests {
         assert_eq!(
             series_rows(&temp.db),
             [("Berserk".to_string(), "berserk".to_string())]
+        );
+    }
+
+    /// The title, volume, chapter and page stored for the book at `file_path`.
+    fn stored_name(
+        db: &Database,
+        file_path: &Path,
+    ) -> (String, Option<i64>, Option<f64>, Option<i64>) {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT title, volume_number, chapter_number, page_number \
+                     FROM books WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_path_parses_as_the_walk_stores_the_book_found_there() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        // The directory's own folder names a title, which a title-less book at its root takes.
+        let root = dir.path().join("Hellsing");
+        dir.write_cbz(
+            "Hellsing/Berserk/Berserk v03 c12.cbz",
+            &[("001.jpg", b"not a picture")],
+        );
+        dir.write_cbz("Hellsing/v01.cbz", &[("001.jpg", b"not a picture")]);
+        dir.write("Hellsing/Dune/v02/001.jpg", b"not a picture");
+        let directory = add_directory(&temp.db, &root, None);
+        let covers = covers_in(&dir);
+
+        let books = walk(&root, &root, &Heartbeat::default()).books;
+        for book in &books {
+            store(&temp.db, &covers, directory, book).unwrap();
+        }
+
+        let stored: Vec<_> = books
+            .iter()
+            .map(|book| stored_name(&temp.db, &book.path))
+            .collect();
+        let previewed: Vec<_> = books
+            .iter()
+            .map(|book| {
+                let parsed = parsed_name_at(&book.path, &book.format);
+                (
+                    parsed.title,
+                    parsed.volume_number,
+                    parsed.chapter_number,
+                    parsed.page_number,
+                )
+            })
+            .collect();
+        assert_eq!(previewed, stored);
+        assert_eq!(
+            stored,
+            [
+                ("Berserk".to_string(), Some(3), Some(12.0), None),
+                ("Dune".to_string(), Some(2), None, None),
+                ("Hellsing".to_string(), Some(1), None, None),
+            ],
+            "a file in a folder, an image folder, and a title-less file at the root"
         );
     }
 

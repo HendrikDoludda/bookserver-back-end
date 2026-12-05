@@ -450,6 +450,78 @@ impl DirectoryError {
     }
 }
 
+/// What an admin uploads into an added directory, and where it goes.
+#[derive(Error, Debug)]
+pub enum UploadError {
+    #[error("A folder's name breaks the name rules, or the folders go too deep")]
+    InvalidFolderName,
+    #[error("The file's name breaks the name rules")]
+    InvalidFileName,
+    #[error("The file is of a kind the scan doesn't read")]
+    UnsupportedFileType,
+    #[error(
+        "A page image or ComicInfo.xml would go into the directory's root, where it makes no book"
+    )]
+    PagesInRoot,
+    #[error("The file is empty")]
+    EmptyFile,
+    #[error("The file arrived shorter or longer than announced, or stopped arriving")]
+    Incomplete,
+    #[error("The folder the path names doesn't exist")]
+    FolderNotFound,
+    #[error("A name on the path is a file, not a folder")]
+    NotAFolder,
+    #[error("Several folders match a name once case and accents are folded")]
+    FolderAmbiguous,
+    #[error("A file of that name, case and accents folded, is there already")]
+    FileTaken,
+    #[error("The folder holds book files, so it takes no page images")]
+    FolderHoldsBooks,
+    #[error("The folder holds page images, so it takes no book files")]
+    FolderHoldsPages,
+    #[error("The server may not write into the folder")]
+    FolderNotWritable,
+    #[error("The upload didn't announce its length")]
+    LengthRequired,
+    #[error("The file is larger than the drive's file system takes")]
+    FileTooLarge,
+    #[error(
+        "The directory's folder is missing, a symlink, or empty while the catalog holds its books"
+    )]
+    DirectoryUnavailable,
+    #[error("The drive has no room left for the file")]
+    InsufficientStorage,
+}
+
+impl UploadError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            UploadError::InvalidFolderName => (StatusCode::BAD_REQUEST, "invalid_folder_name"),
+            UploadError::InvalidFileName => (StatusCode::BAD_REQUEST, "invalid_file_name"),
+            UploadError::UnsupportedFileType => (StatusCode::BAD_REQUEST, "unsupported_file_type"),
+            UploadError::PagesInRoot => (StatusCode::BAD_REQUEST, "pages_in_root"),
+            UploadError::EmptyFile => (StatusCode::BAD_REQUEST, "empty_file"),
+            UploadError::Incomplete => (StatusCode::BAD_REQUEST, "upload_incomplete"),
+            UploadError::FolderNotFound => (StatusCode::NOT_FOUND, "not_found"),
+            UploadError::NotAFolder => (StatusCode::CONFLICT, "not_a_folder"),
+            UploadError::FolderAmbiguous => (StatusCode::CONFLICT, "folder_ambiguous"),
+            UploadError::FileTaken => (StatusCode::CONFLICT, "file_taken"),
+            UploadError::FolderHoldsBooks => (StatusCode::CONFLICT, "folder_holds_books"),
+            UploadError::FolderHoldsPages => (StatusCode::CONFLICT, "folder_holds_pages"),
+            // Not 403, which the app reads as a role it lacks.
+            UploadError::FolderNotWritable => (StatusCode::CONFLICT, "folder_not_writable"),
+            UploadError::LengthRequired => (StatusCode::LENGTH_REQUIRED, "length_required"),
+            UploadError::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
+            UploadError::DirectoryUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
+            }
+            UploadError::InsufficientStorage => {
+                (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
+            }
+        }
+    }
+}
+
 /// Looking a series up online.
 #[derive(Error, Debug)]
 pub enum MetadataError {
@@ -604,6 +676,8 @@ pub enum AppErrors {
     #[error(transparent)]
     Directory(#[from] DirectoryError),
     #[error(transparent)]
+    Upload(#[from] UploadError),
+    #[error(transparent)]
     Scan(#[from] ScanError),
     #[error(transparent)]
     Metadata(#[from] MetadataError),
@@ -623,6 +697,7 @@ impl AppErrors {
             AppErrors::ReadingMode(err) => err.status_and_key(),
             AppErrors::Library(err) => err.status_and_key(),
             AppErrors::Directory(err) => err.status_and_key(),
+            AppErrors::Upload(err) => err.status_and_key(),
             AppErrors::Scan(err) => err.status_and_key(),
             AppErrors::Metadata(err) => err.status_and_key(),
             AppErrors::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
@@ -869,6 +944,91 @@ mod tests {
                 DirectoryError::Overlaps.into(),
                 StatusCode::CONFLICT,
                 "directory_overlaps",
+            ),
+            (
+                UploadError::InvalidFolderName.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_name",
+            ),
+            (
+                UploadError::InvalidFileName.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_file_name",
+            ),
+            (
+                UploadError::UnsupportedFileType.into(),
+                StatusCode::BAD_REQUEST,
+                "unsupported_file_type",
+            ),
+            (
+                UploadError::PagesInRoot.into(),
+                StatusCode::BAD_REQUEST,
+                "pages_in_root",
+            ),
+            (
+                UploadError::EmptyFile.into(),
+                StatusCode::BAD_REQUEST,
+                "empty_file",
+            ),
+            (
+                UploadError::Incomplete.into(),
+                StatusCode::BAD_REQUEST,
+                "upload_incomplete",
+            ),
+            (
+                UploadError::FolderNotFound.into(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                UploadError::NotAFolder.into(),
+                StatusCode::CONFLICT,
+                "not_a_folder",
+            ),
+            (
+                UploadError::FolderAmbiguous.into(),
+                StatusCode::CONFLICT,
+                "folder_ambiguous",
+            ),
+            (
+                UploadError::FileTaken.into(),
+                StatusCode::CONFLICT,
+                "file_taken",
+            ),
+            (
+                UploadError::FolderHoldsBooks.into(),
+                StatusCode::CONFLICT,
+                "folder_holds_books",
+            ),
+            (
+                UploadError::FolderHoldsPages.into(),
+                StatusCode::CONFLICT,
+                "folder_holds_pages",
+            ),
+            (
+                UploadError::FolderNotWritable.into(),
+                StatusCode::CONFLICT,
+                "folder_not_writable",
+            ),
+            (
+                UploadError::LengthRequired.into(),
+                StatusCode::LENGTH_REQUIRED,
+                "length_required",
+            ),
+            (
+                UploadError::FileTooLarge.into(),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "file_too_large",
+            ),
+            (
+                UploadError::DirectoryUnavailable.into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "directory_unavailable",
+            ),
+            (
+                UploadError::InsufficientStorage.into(),
+                StatusCode::INSUFFICIENT_STORAGE,
+                "insufficient_storage",
             ),
             (
                 ScanError::InProgress.into(),

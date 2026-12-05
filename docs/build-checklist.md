@@ -27,7 +27,7 @@
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |
 | Merge series | 3 | completed | [97-merge-series](features/97-merge-series.md) |
 | Authors from files | 3 | completed | [98-authors-from-files](features/98-authors-from-files.md) |
-| File upload & ingestion | 4 | not started | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
+| File upload & ingestion | 4 | in progress | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
 | Backend admin web view | 4 | not started | [06-admin-web-view](features/06-admin-web-view.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
 | Sensitive content flag | 4 | in progress | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
