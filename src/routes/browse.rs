@@ -230,8 +230,8 @@ pub async fn books_of_series(
 
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
 /// finished, its match's provider and score, its books' authors and tags, each once in the order
-/// the books in reading order first name them, and whether the user plans to read it; 404
-/// `not_found` for one that doesn't exist.
+/// the books in reading order first name them, whether it is sensitive by its own flag or by a
+/// library's, and whether the user plans to read it; 404 `not_found` for one that doesn't exist.
 pub async fn series_details(
     db: Arc<Database>,
     user_id: i64,
@@ -255,6 +255,10 @@ pub async fn series_details(
             ),
             tags: first_of_each(books.iter().flat_map(|book| book.data.tags.iter().cloned())),
             hand_edited: series.hand_edited.clone(),
+            is_sensitive: series.is_sensitive,
+            library_sensitive: Database::series_in_sensitive_library_with_connection(
+                conn, series_id,
+            )?,
             planned: db_plan_to_read::is_planned(conn, user_id, series_id)?,
             series: SeriesSummary::new(series, books.len() as i64),
         })

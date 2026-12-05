@@ -524,6 +524,7 @@ pub enum SeriesDatabaseColumns {
     CoverImage,
     StartReleaseYear,
     EndReleaseYear,
+    IsSensitive,
     HandEdited,
 }
 
@@ -535,6 +536,7 @@ impl AsRef<str> for SeriesDatabaseColumns {
             SeriesDatabaseColumns::CoverImage => "cover_image",
             SeriesDatabaseColumns::StartReleaseYear => "start_release_year",
             SeriesDatabaseColumns::EndReleaseYear => "end_release_year",
+            SeriesDatabaseColumns::IsSensitive => "is_sensitive",
             SeriesDatabaseColumns::HandEdited => "hand_edited",
         }
     }
@@ -616,6 +618,7 @@ pub enum LibraryDatabaseColumns {
     LibraryType,
     CoverImage,
     Description,
+    IsSensitive,
     AdultMetadata,
     MetadataProvider,
 }
@@ -627,6 +630,7 @@ impl AsRef<str> for LibraryDatabaseColumns {
             LibraryDatabaseColumns::LibraryType => "library_type",
             LibraryDatabaseColumns::CoverImage => "cover_image",
             LibraryDatabaseColumns::Description => "description",
+            LibraryDatabaseColumns::IsSensitive => "is_sensitive",
             LibraryDatabaseColumns::AdultMetadata => "adult_metadata",
             LibraryDatabaseColumns::MetadataProvider => "metadata_provider",
         }

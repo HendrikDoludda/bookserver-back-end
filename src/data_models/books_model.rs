@@ -18,6 +18,8 @@ pub struct LibrarySummary {
     pub name: String,
     pub library_type: LibraryType,
     pub description: Option<String>,
+    /// None of its series is looked up online.
+    pub is_sensitive: bool,
     pub adult_metadata: bool,
     /// The provider its series are looked up through — the admin's choice, else its type's
     /// default; `None` for a type no provider covers.
@@ -31,6 +33,7 @@ impl LibrarySummary {
             name: library.name,
             library_type: library.library_type,
             description: library.description,
+            is_sensitive: library.is_sensitive,
             adult_metadata: library.adult_metadata,
             metadata_provider: provider_of_library(library.library_type, library.metadata_provider),
             series_count,
@@ -99,6 +102,7 @@ pub struct LibraryChanges {
     pub library_type: Option<LibraryType>,
     #[serde(default, deserialize_with = "present")]
     pub description: Option<Option<String>>,
+    pub is_sensitive: Option<bool>,
     pub adult_metadata: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub metadata_provider: Option<Option<MetadataProvider>>,
@@ -115,6 +119,7 @@ pub struct SeriesChanges {
     pub start_release_year: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present")]
     pub end_release_year: Option<Option<i64>>,
+    pub is_sensitive: Option<bool>,
 }
 
 /// `POST /api/v1/books/{id}/chapters`: a chapter's name, and the page it starts on, counted from 0.
@@ -352,6 +357,10 @@ pub struct SeriesDetails {
     pub tags: Vec<String>,
     /// Its fields an admin set by hand, by name.
     pub hand_edited: HandEdited,
+    /// Its own flag: never looked up online.
+    pub is_sensitive: bool,
+    /// Whether a library it is in is sensitive, which keeps it offline whatever its own flag says.
+    pub library_sensitive: bool,
     /// Whether it is on the calling user's plan to read.
     pub planned: bool,
 }

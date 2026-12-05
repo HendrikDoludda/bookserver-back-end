@@ -512,6 +512,7 @@ mod tests {
             description: None,
             start_release_year: None,
             end_release_year: None,
+            is_sensitive: None,
         }
     }
 

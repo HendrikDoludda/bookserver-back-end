@@ -85,12 +85,14 @@ pub async fn change_library(
         name,
         library_type,
         description,
+        is_sensitive,
         adult_metadata,
         metadata_provider,
     } = changes;
     if name.is_none()
         && library_type.is_none()
         && description.is_none()
+        && is_sensitive.is_none()
         && adult_metadata.is_none()
         && metadata_provider.is_none()
     {
@@ -130,6 +132,10 @@ pub async fn change_library(
         if let Some(description) = &description {
             columns.push(LibraryDatabaseColumns::Description);
             values.push(description);
+        }
+        if let Some(is_sensitive) = &is_sensitive {
+            columns.push(LibraryDatabaseColumns::IsSensitive);
+            values.push(is_sensitive);
         }
         if let Some(adult_metadata) = &adult_metadata {
             columns.push(LibraryDatabaseColumns::AdultMetadata);
@@ -224,11 +230,13 @@ pub async fn change_series(
         description,
         start_release_year,
         end_release_year,
+        is_sensitive,
     } = changes;
     if name.is_none()
         && description.is_none()
         && start_release_year.is_none()
         && end_release_year.is_none()
+        && is_sensitive.is_none()
     {
         return Err(AppErrors::InvalidRequest);
     }
@@ -273,6 +281,10 @@ pub async fn change_series(
             columns.push(SeriesDatabaseColumns::EndReleaseYear);
             values.push(year);
             marks.set(HandField::EndReleaseYear, year.is_some());
+        }
+        if let Some(is_sensitive) = &is_sensitive {
+            columns.push(SeriesDatabaseColumns::IsSensitive);
+            values.push(is_sensitive);
         }
         let marks = marks.stored();
         columns.push(SeriesDatabaseColumns::HandEdited);
@@ -570,6 +582,7 @@ mod tests {
             name: name.map(String::from),
             library_type,
             description: description.map(|text| text.map(String::from)),
+            is_sensitive: None,
             adult_metadata: None,
             metadata_provider: None,
         }
@@ -710,6 +723,43 @@ mod tests {
                 .get_entry::<LibraryMetadata>(created.id)
                 .unwrap()
                 .adult_metadata
+        );
+    }
+
+    #[tokio::test]
+    async fn a_library_is_marked_sensitive_and_unmarked_and_nothing_else_changes() {
+        let temp = TempDatabase::open();
+        let created = create_library(temp.db.clone(), new_library("Private"))
+            .await
+            .unwrap();
+        assert!(!created.data.is_sensitive, "a new library starts open");
+        let mark = |on| {
+            change_library(
+                temp.db.clone(),
+                created.id,
+                LibraryChanges {
+                    is_sensitive: Some(on),
+                    ..changes(None, None, None)
+                },
+            )
+        };
+
+        let marked = mark(true).await.unwrap();
+        assert!(marked.data.is_sensitive);
+        assert_eq!(marked.data.name, "Private", "nothing else changes");
+        assert_eq!(marked.data.description.as_deref(), Some("Picked by hand"));
+        let stored = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
+        assert!(stored.is_sensitive);
+        assert!(!stored.adult_metadata, "a different switch");
+
+        let unmarked = mark(false).await.unwrap();
+        assert!(!unmarked.data.is_sensitive);
+        assert!(
+            !temp
+                .db
+                .get_entry::<LibraryMetadata>(created.id)
+                .unwrap()
+                .is_sensitive
         );
     }
 
@@ -1014,6 +1064,7 @@ mod tests {
             description: description.map(|text| text.map(String::from)),
             start_release_year,
             end_release_year,
+            is_sensitive: None,
         }
     }
 
@@ -1102,6 +1153,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(series_marks(&temp, berserk), "");
+    }
+
+    /// Changes only the series' sensitive flag.
+    fn sensitive_series(on: bool) -> SeriesChanges {
+        SeriesChanges {
+            is_sensitive: Some(on),
+            ..series_changes(None, None, None, None)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_series_is_marked_sensitive_and_unmarked_and_nothing_else_changes() {
+        let temp = TempDatabase::open();
+        let berserk = add_series_row(&temp, "berserk");
+        let change = |changes| change_series(temp.db.clone(), berserk, changes);
+        change(series_changes(
+            Some("Berserk"),
+            Some(Some("Dark fantasy")),
+            Some(Some(1989)),
+            None,
+        ))
+        .await
+        .unwrap();
+        let stored =
+            |temp: &TempDatabase| temp.db.get_entry::<BookSeriesMetadata>(berserk).unwrap();
+        assert!(!stored(&temp).is_sensitive, "a series starts open");
+
+        let marked = change(sensitive_series(true)).await.unwrap();
+        assert_eq!(marked.data.name, "Berserk", "nothing else changes");
+        assert_eq!(marked.data.description.as_deref(), Some("Dark fantasy"));
+        assert_eq!(marked.data.start_release_year, Some(1989));
+        assert!(stored(&temp).is_sensitive);
+        assert_eq!(
+            series_marks(&temp, berserk),
+            "description,start_release_year",
+            "no scan or match writes the flag, so it carries no mark"
+        );
+
+        change(sensitive_series(false)).await.unwrap();
+        assert!(!stored(&temp).is_sensitive);
+    }
+
+    #[tokio::test]
+    async fn a_series_or_its_library_marked_sensitive_by_a_change_is_refused_a_lookup() {
+        let temp = TempDatabase::open();
+        // A comics library looks its series up through Wikidata, which needs no key.
+        let library = create_library(temp.db.clone(), new_library("Comics"))
+            .await
+            .unwrap()
+            .id;
+        let saga = add_series_row(&temp, "saga");
+        add_series(temp.db.clone(), library, saga).await.unwrap();
+        let cleared = || {
+            temp.db
+                .clone()
+                .read(move |conn| crate::metadata::clear(conn, saga).map(|_| ()))
+        };
+        let refused = |result: Result<(), AppErrors>| {
+            matches!(
+                result,
+                Err(AppErrors::Metadata(MetadataError::SensitiveItem))
+            )
+        };
+        let mark_library = |on| {
+            change_library(
+                temp.db.clone(),
+                library,
+                LibraryChanges {
+                    is_sensitive: Some(on),
+                    ..changes(None, None, None)
+                },
+            )
+        };
+        assert!(cleared().await.is_ok(), "open, so it may be looked up");
+
+        change_series(temp.db.clone(), saga, sensitive_series(true))
+            .await
+            .unwrap();
+        assert!(refused(cleared().await), "by its own flag");
+        change_series(temp.db.clone(), saga, sensitive_series(false))
+            .await
+            .unwrap();
+        assert!(cleared().await.is_ok(), "unmarked, it may be again");
+
+        mark_library(true).await.unwrap();
+        assert!(refused(cleared().await), "by its library's flag");
+        mark_library(false).await.unwrap();
+        assert!(cleared().await.is_ok());
     }
 
     #[tokio::test]

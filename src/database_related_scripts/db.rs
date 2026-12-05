@@ -923,6 +923,22 @@ impl Database {
         .map_err(logged("reading", "library", DatabaseError::QueryFailure))
     }
 
+    /// Whether any library the series is in is sensitive — the libraries' half of
+    /// `series_is_sensitive_with_connection`; `false` for a series in none.
+    pub fn series_in_sensitive_library_with_connection(
+        conn: &Connection,
+        series_id: i64,
+    ) -> Result<bool, DatabaseError> {
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM library_elements \
+             JOIN library ON library.id = library_elements.library_id \
+             WHERE library_elements.series_id = ?1 AND library.is_sensitive)",
+            [series_id],
+            |row| row.get(0),
+        )
+        .map_err(logged("reading", "library", DatabaseError::QueryFailure))
+    }
+
     /// Each library the series is in, by id; empty for a series in none.
     pub fn libraries_of_series_with_connection(
         conn: &Connection,
@@ -1395,6 +1411,37 @@ mod tests {
             Database::series_is_sensitive_with_connection(&conn, loose + 1),
             Err(DatabaseError::EntryNotFound)
         ));
+    }
+
+    #[test]
+    fn a_series_is_in_a_sensitive_library_only_through_one_of_its_libraries() {
+        let conn = memory_connection();
+        let open = insert_library(&conn, "open");
+        let hidden = insert_library(&conn, "hidden");
+        let plain = insert_series(&conn, "plain");
+        let own = insert_series(&conn, "own");
+        let shared = insert_series(&conn, "shared");
+        let loose = insert_series(&conn, "loose");
+        for (library, series) in [(open, plain), (open, own), (open, shared), (hidden, shared)] {
+            link(&conn, library, series);
+        }
+        conn.execute(
+            "UPDATE library SET is_sensitive = 1 WHERE id = ?1",
+            [hidden],
+        )
+        .unwrap();
+        conn.execute("UPDATE series SET is_sensitive = 1 WHERE id = ?1", [own])
+            .unwrap();
+        let in_sensitive_library =
+            |id| Database::series_in_sensitive_library_with_connection(&conn, id).unwrap();
+
+        assert!(
+            !in_sensitive_library(plain),
+            "its one library isn't sensitive"
+        );
+        assert!(!in_sensitive_library(own), "its own flag is the other half");
+        assert!(in_sensitive_library(shared), "one of its two libraries is");
+        assert!(!in_sensitive_library(loose), "in no library");
     }
 
     #[test]

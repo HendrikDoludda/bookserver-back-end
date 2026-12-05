@@ -455,6 +455,7 @@ mod tests {
                 "name": "/books",
                 "library_type": "books",
                 "description": null,
+                "is_sensitive": false,
                 "adult_metadata": false,
                 "metadata_provider": "openlibrary",
                 "series_count": 1,
@@ -562,6 +563,7 @@ mod tests {
                 "name": "Favourites",
                 "library_type": "comics",
                 "description": "Picked by hand",
+                "is_sensitive": false,
                 "adult_metadata": false,
                 "metadata_provider": "wikidata",
                 "series_count": 0,
@@ -579,6 +581,7 @@ mod tests {
                 "name": "Favourites",
                 "library_type": "books",
                 "description": null,
+                "is_sensitive": false,
                 "adult_metadata": false,
                 "metadata_provider": "openlibrary",
                 "series_count": 0,
@@ -781,6 +784,16 @@ mod tests {
                 format!("/api/v1/series/{berserk}/merges"),
                 Some(serde_json::json!({ "series_id": berserk + 1 })),
             ),
+            (
+                "PATCH",
+                format!("/api/v1/libraries/{library}"),
+                Some(serde_json::json!({ "is_sensitive": true })),
+            ),
+            (
+                "PATCH",
+                format!("/api/v1/series/{berserk}"),
+                Some(serde_json::json!({ "is_sensitive": true })),
+            ),
         ] {
             let (status, _, answer) = call(&app, authorized(method, &uri, &member, body)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
@@ -807,6 +820,20 @@ mod tests {
             .unwrap();
         assert_eq!(names, ["manga"], "a member creates and renames nothing");
         assert_eq!(links, 0, "a member links nothing");
+        let flagged: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT (SELECT COUNT(*) FROM library WHERE is_sensitive) \
+                         + (SELECT COUNT(*) FROM series WHERE is_sensitive)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(flagged, 0, "a member marks nothing sensitive");
         let series: Vec<String> = temp
             .db
             .setup_new_transaction(|conn| {
@@ -1438,6 +1465,7 @@ mod tests {
                 "name": "Manga",
                 "library_type": "comics",
                 "description": null,
+                "is_sensitive": false,
                 "adult_metadata": false,
                 "metadata_provider": "wikidata",
                 "series_count": 1,
@@ -2145,6 +2173,8 @@ mod tests {
                 "authors": ["Naoki Urasawa", "Takashi Nagasaki"],
                 "tags": ["Sci-Fi", "Mystery", "Drama"],
                 "hand_edited": [],
+                "is_sensitive": false,
+                "library_sensitive": false,
                 "planned": false,
             })
         );
@@ -2189,6 +2219,8 @@ mod tests {
                 "authors": [],
                 "tags": [],
                 "hand_edited": [],
+                "is_sensitive": false,
+                "library_sensitive": false,
                 "planned": false,
             })
         );
@@ -5795,6 +5827,103 @@ mod tests {
                 Ok(series)
             })
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_series_marked_sensitive_by_itself_or_its_library_says_which_and_is_never_looked_up()
+    {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let berserk = series_in_library(&temp, "Berserk", "manga", false);
+        let library: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT library_id FROM library_elements WHERE series_id = ?1",
+                        [berserk],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
+        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let series_uri = format!("/api/v1/series/{berserk}");
+        let library_uri = format!("/api/v1/libraries/{library}");
+        let candidates = format!("/api/v1/series/{berserk}/metadata/candidates");
+        let mark = |uri: &str, on: bool| {
+            authorized(
+                "PATCH",
+                uri,
+                &admin,
+                Some(serde_json::json!({ "is_sensitive": on })),
+            )
+        };
+        let shown = || authorized("GET", &series_uri, &member, None);
+        let flags = |body: &[u8]| {
+            let body = json(body);
+            (
+                body["is_sensitive"].clone(),
+                body["library_sensitive"].clone(),
+            )
+        };
+
+        let (status, _, changed) = call(&app, mark(&library_uri, true)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&changed)["is_sensitive"], true);
+        assert_eq!(
+            json(&changed)["adult_metadata"],
+            false,
+            "a different switch"
+        );
+        let (_, _, body) = call(&app, shown()).await;
+        assert_eq!(
+            flags(&body),
+            (false.into(), true.into()),
+            "sensitive through its library alone"
+        );
+        let (status, _, refusal) = call(&app, authorized("GET", &candidates, &admin, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            json(&refusal),
+            serde_json::json!({ "error": "sensitive_item" })
+        );
+
+        let (status, _, _) = call(&app, mark(&series_uri, true)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = call(&app, mark(&library_uri, false)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, body) = call(&app, shown()).await;
+        assert_eq!(flags(&body), (true.into(), false.into()), "by its own flag");
+        let (status, _, _) = call(&app, authorized("GET", &candidates, &admin, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (status, _, _) = call(&app, mark(&series_uri, false)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, body) = call(&app, shown()).await;
+        assert_eq!(flags(&body), (false.into(), false.into()));
+        let (status, _, _) = call(&app, authorized("GET", &candidates, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK, "open again, so it is looked up");
+        assert_eq!(
+            stub.seen().len(),
+            1,
+            "only the open series' lookup reached the provider"
+        );
+
+        for (uri, body) in [
+            (&series_uri, serde_json::json!({ "is_sensitive": "yes" })),
+            (&library_uri, serde_json::json!({ "is_sensitive": 1 })),
+        ] {
+            let (status, _, answer) =
+                call(&app, authorized("PATCH", uri, &admin, Some(body.clone()))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "invalid_request" })
+            );
+        }
     }
 
     #[tokio::test]

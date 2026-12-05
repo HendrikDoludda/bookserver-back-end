@@ -30,7 +30,7 @@
 | File upload & ingestion | 4 | not started | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
 | Backend admin web view | 4 | not started | [06-admin-web-view](features/06-admin-web-view.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
-| Sensitive content flag | 4 | not started | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
+| Sensitive content flag | 4 | in progress | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
 | Translation editor | 4 | not started | [56-translation-editor](features/56-translation-editor.md) |
 | Bulk upload | 4 | not started | [60-bulk-upload](features/60-bulk-upload.md) |
 | Folder picker for uploads | 4 | not started | [61-folder-picker](features/61-folder-picker.md) |
