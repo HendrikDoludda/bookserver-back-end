@@ -43,7 +43,7 @@
   "provider_rate_limited": "Die Online-Quelle ist ausgelastet. Warte einen Moment und versuche es dann noch einmal.",
   "provider_unavailable": "Die Online-Quelle ist gerade nicht erreichbar. Versuche es später noch einmal.",
   "scan_in_progress": "Ein Scan läuft bereits oder wartet. Versuche es noch einmal, wenn er fertig ist.",
-  "sensitive_item": "Diese Serie ist als sensibel markiert und wird deshalb nie online nachgeschlagen.",
+  "sensitive_item": "Diese Serie oder eine ihrer Bibliotheken ist als sensibel markiert, deshalb wird die Serie nie online nachgeschlagen.",
   "series_not_empty": "Diese Serie enthält noch Bücher und kann deshalb nicht gelöscht werden.",
   "too_many_attempts": "Zu viele Versuche. Warte einen Moment und versuche es dann noch einmal.",
   "totp_already_enabled": "Die Zwei-Faktor-Authentifizierung ist bereits aktiv.",

@@ -66,6 +66,8 @@
   "libraries": "Libraries",
   "libraries_empty": "There are no libraries yet.",
   "library_name": "Library name",
+  "library_sensitive_refused": "This library is marked sensitive, so its series are never looked up online.",
+  "@library_sensitive_refused": "Said when Fetch details online or Re-match on a library's form is refused because the library is marked sensitive.",
   "library_series": "Series in this library",
   "merge": "Merge",
   "merge_series": "Merge into another series",

@@ -69,7 +69,7 @@
   "@provider_unavailable": "It didn't answer in time, or its answer couldn't be read; the details are in the server's log.",
   "scan_in_progress": "A scan is already running or waiting. Try again once it has finished.",
   "@scan_in_progress": "The server runs one scan at a time, and refuses another while one runs or waits to run.",
-  "sensitive_item": "This series is marked sensitive, so it is never looked up online.",
+  "sensitive_item": "This series, or a library it is in, is marked sensitive, so it is never looked up online.",
   "@sensitive_item": "Marked by its own flag or by a library it is in. Its details can only be entered by hand.",
   "series_not_empty": "This series still has books, so it can't be deleted.",
   "@series_not_empty": "A series empties once its files are gone from the scanned folders.",

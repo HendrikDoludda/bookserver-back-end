@@ -49,6 +49,7 @@
   "libraries": "Bibliotheken",
   "libraries_empty": "Es gibt noch keine Bibliotheken.",
   "library_name": "Name der Bibliothek",
+  "library_sensitive_refused": "Diese Bibliothek ist als sensibel markiert, deshalb werden ihre Serien nie online nachgeschlagen.",
   "library_series": "Serien in dieser Bibliothek",
   "merge": "Zusammenführen",
   "merge_series": "Mit einer anderen Serie zusammenführen",
