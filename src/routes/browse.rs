@@ -1,6 +1,6 @@
 //! What the browse lists show — a library's series, a series' books — filtered, ordered and cut to
-//! the page a request asks for; the tags and authors a library's series can be filtered by; and
-//! what is known about one series or one book.
+//! the page a request asks for; the tags and authors a library's series can be filtered by; what is
+//! known about one series or one book; and the book that follows a book in its series.
 
 use std::{
     cmp::Reverse,
@@ -226,6 +226,31 @@ pub async fn books_of_series(
         .collect();
     order_books(&mut books, sort);
     Ok(page.cut(books))
+}
+
+/// The book after `book_id` in its series' reading order, as `GET /series/{id}/books` lists it to
+/// `user_id`; none for a series' last book and for a book in no series, 404 `not_found` for one
+/// that doesn't exist.
+pub async fn next_book(
+    db: Arc<Database>,
+    user_id: i64,
+    book_id: i64,
+) -> Result<Option<WithId<SeriesBook>>, AppErrors> {
+    let series = Arc::clone(&db)
+        .read(move |conn| {
+            Ok(Database::get_entry_with_connection::<BookMetadata>(conn, book_id)?.series)
+        })
+        .await?;
+    let Some(series_id) = series else {
+        return Ok(None);
+    };
+    // The whole list for one entry, so the next book is always the one the series' list shows
+    // after it.
+    let books = books_of_series(db, user_id, series_id, BookListQuery::default()).await?;
+    Ok(books
+        .into_iter()
+        .skip_while(|book| book.id != book_id)
+        .nth(1))
 }
 
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user

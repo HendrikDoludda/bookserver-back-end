@@ -24,7 +24,7 @@ use crate::{
             add_chapter, add_library, add_series_to_library, choose_library_cover,
             choose_series_cover, clear_library_reading_mode, delete_chapter, delete_library,
             delete_series, get_cover, get_libraries, get_library_authors, get_library_tags,
-            get_page, get_pages, get_progress, get_series, get_series_children,
+            get_next_book, get_page, get_pages, get_progress, get_series, get_series_children,
             get_series_in_library, list_chapters, list_series, merge_series, plan_series,
             planned_series, remove_series_from_library, request_file, reset_library_cover,
             reset_series_cover, retrieve_metadata, save_progress, search_catalog,
@@ -117,6 +117,7 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/series/{id}/metadata_source", put(choose_metadata_source))
         .route("/books/started", get(started_books))
         .route("/books/{id}", get(retrieve_metadata).patch(update_book))
+        .route("/books/{id}/next", get(get_next_book))
         .route("/books/{id}/file", get(request_file))
         .route("/books/{id}/pages", get(get_pages))
         .route("/books/{id}/pages/{number}", get(get_page))
@@ -1806,6 +1807,87 @@ mod tests {
         assert_eq!(ids("?sort=title").await, [arger, berserk, zelda]);
         assert_eq!(ids("?sort=added").await, [berserk, zelda, arger]);
         assert_eq!(ids("?sort=title&limit=1&offset=1").await, [berserk]);
+    }
+
+    #[tokio::test]
+    async fn a_book_s_next_is_what_its_series_lists_after_it_with_the_caller_s_progress() {
+        let temp = TempDatabase::open();
+        let (series, [c1_5, extra, v2, c1, v1], loose) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('mixed')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                let book = |title: &str,
+                            volume: Option<i64>,
+                            chapter: Option<f64>,
+                            series: Option<i64>| {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         volume_number, chapter_number, series) \
+                         VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, ?3, ?4, ?5)",
+                        rusqlite::params![
+                            title,
+                            format!("/books/{title}.cbz"),
+                            volume,
+                            chapter,
+                            series
+                        ],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                // Added out of reading order: the volumes, then the chapters without one, then a
+                // book with neither.
+                let books = [
+                    book("Mixed c1.5", None, Some(1.5), Some(series)),
+                    book("Extra", None, None, Some(series)),
+                    book("Mixed v2", Some(2), None, Some(series)),
+                    book("Mixed c1", None, Some(1.0), Some(series)),
+                    book("Mixed v1", Some(1), None, Some(series)),
+                ];
+                Ok((series, books, book("Loose", Some(1), None, None)))
+            })
+            .unwrap();
+        let alice = logged_in(&temp, "alice", "admin");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        for (token, position) in [(&alice, 9), (&bob, 3)] {
+            let uri = format!("/api/v1/books/{v2}/progress");
+            let body = serde_json::json!({ "position": position, "total": 10 });
+            let (status, _, _) = call(&app, authorized("PATCH", &uri, token, Some(body))).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let next = |book: i64, token: &str| {
+            let uri = format!("/api/v1/books/{book}/next");
+            let (app, token) = (app.clone(), token.to_string());
+            async move {
+                let (status, _, body) = call(&app, authorized("GET", &uri, &token, None)).await;
+                assert_eq!(status, StatusCode::OK, "{uri}");
+                json(&body)
+            }
+        };
+
+        for token in [&alice, &bob] {
+            let uri = format!("/api/v1/series/{series}/books");
+            let (_, _, body) = call(&app, authorized("GET", &uri, token, None)).await;
+            let listed = json(&body).as_array().unwrap().clone();
+            let ids: Vec<_> = listed.iter().map(|book| book["id"].clone()).collect();
+            assert_eq!(ids, [v1, v2, c1, c1_5, extra]);
+            for pair in listed.windows(2) {
+                let book = pair[0]["id"].as_i64().unwrap();
+                assert_eq!(next(book, token).await, pair[1], "after {book}");
+            }
+            assert_eq!(next(extra, token).await, serde_json::Value::Null);
+        }
+        assert_eq!(next(v1, &bob).await["progress"]["position"], 3);
+        assert_eq!(next(v1, &alice).await["progress"]["position"], 9);
+        assert_eq!(next(loose, &bob).await, serde_json::Value::Null);
+
+        let unknown = format!("/api/v1/books/{}/next", loose + 1);
+        let (status, _, body) = call(&app, authorized("GET", &unknown, &bob, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
     }
 
     #[tokio::test]
@@ -4366,6 +4448,7 @@ mod tests {
         ("GET", "/api/v1/books/started"),
         ("GET", "/api/v1/books/1"),
         ("PATCH", "/api/v1/books/1"),
+        ("GET", "/api/v1/books/1/next"),
         ("GET", "/api/v1/books/1/file"),
         ("GET", "/api/v1/books/1/pages"),
         ("GET", "/api/v1/books/1/pages/1"),

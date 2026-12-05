@@ -138,6 +138,19 @@ pub async fn get_series_children(
     ))
 }
 
+/// `GET /api/v1/books/{id}/next`: the book after this one in its series' reading order, as
+/// `GET /api/v1/series/{id}/books` lists it with the calling user's progress — `null` for a
+/// series' last book and for a book in no series.
+pub async fn get_next_book(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(book_id): PathParams<i64>,
+) -> Result<Json<Option<WithId<SeriesBook>>>, AppErrors> {
+    Ok(Json(
+        browse::next_book(db, session.0.user_id, book_id).await?,
+    ))
+}
+
 /// Stream a book's file, with HTTP range support.
 pub async fn request_file(
     _session: AuthSession,

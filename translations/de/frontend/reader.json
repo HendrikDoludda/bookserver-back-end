@@ -15,6 +15,7 @@
   "mode_ltr": "Von links nach rechts",
   "mode_not_saved": "Der Lesemodus konnte nicht gespeichert werden.",
   "mode_rtl": "Von rechts nach links",
+  "next_book": "Weiter: {name}",
   "open_failed": "Dieses Buch lässt sich nicht öffnen.",
   "opening": "Das Buch wird geöffnet …",
   "page_failed": "Diese Seite konnte nicht geladen werden.",

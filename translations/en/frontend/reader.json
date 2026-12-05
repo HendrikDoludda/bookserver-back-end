@@ -29,6 +29,8 @@
   "@mode_not_saved": "The book stays in the new mode while it is open; the server keeps the old one.",
   "mode_rtl": "Right to left",
   "@mode_rtl": "Page by page, the next page to the left, as manga are read.",
+  "next_book": "Next: {name}",
+  "@next_book": "The button over a book's last page, or at the bottom of its scroll, that opens the next book of its series. {name} is how that book's card names it, such as \"Volume 5\".",
   "open_failed": "This book can't be opened.",
   "@open_failed": "The book's file arrived, but the app can't read it — for example, because it is damaged.",
   "opening": "Opening the book…",

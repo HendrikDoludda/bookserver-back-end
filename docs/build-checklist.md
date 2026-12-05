@@ -10,7 +10,7 @@
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
 | Two-page spreads | F1 | completed | [88-two-page-spreads](features/88-two-page-spreads.md) |
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
-| Next volume button | F1 | not started | [100-next-volume](features/100-next-volume.md) |
+| Next volume button | F1 | in progress | [100-next-volume](features/100-next-volume.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
