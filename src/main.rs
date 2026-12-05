@@ -1,6 +1,7 @@
 use anyhow::Context;
 use bookserver_backend::app_state::AppState;
 use bookserver_backend::config;
+use bookserver_backend::database_related_scripts::db::checked_unix_time;
 use bookserver_backend::database_related_scripts::db_metadata;
 use bookserver_backend::database_related_scripts::db_users;
 use bookserver_backend::db::Database;
@@ -14,11 +15,13 @@ use bookserver_backend::routes::api_routes::start_server;
 use bookserver_backend::routes::email_helper::Mailer;
 use bookserver_backend::routes::registration::SetupCode;
 use bookserver_backend::routes::totp_cipher::TotpCipher;
+use bookserver_backend::routes::uploads;
 use bookserver_backend::scanner::cover_image_retriever::{bind_pdfium, Covers};
 use bookserver_backend::scanner::folder_watch::FolderWatch;
 use bookserver_backend::scanner::scan_jobs::ScanJobs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -32,6 +35,8 @@ async fn main() -> anyhow::Result<()> {
         data.display()
     );
     let db = Arc::new(Database::in_folder(&data).context("Failed to initialize the database")?);
+    let started = checked_unix_time(SystemTime::now()).unwrap_or_default();
+    tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
     let secrets = config::load_or_create_secrets(&data).context("Failed to load secrets.toml")?;
     let signing_key = secrets.signing_key()?;
     let totp_cipher = TotpCipher::from_signing_key(&signing_key);

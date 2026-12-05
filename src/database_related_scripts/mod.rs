@@ -12,6 +12,7 @@ pub mod db_search;
 pub mod db_search_index;
 pub mod db_translations;
 pub mod db_update;
+pub mod db_upload_staging;
 pub mod db_users;
 pub mod extract;
 pub mod insert;

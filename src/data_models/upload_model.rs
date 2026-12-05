@@ -20,10 +20,15 @@ pub struct UploadPreviewRequest {
     pub names: Vec<String>,
 }
 
-/// What the scan will make of each file of a preview, in the order they were sent, and the room
-/// uploads into the folder have.
+/// What the scan will make of each file of a preview, in the order they were sent, the folder they
+/// go into, and the room uploads into it have.
 #[derive(Debug, Serialize)]
 pub struct UploadPreview {
+    /// The folder as it will be on disk, `/` between its names: the existing ones spelled as the
+    /// disk spells them, the rest as typed; empty for the directory's own folder.
+    pub folder: String,
+    /// The folders of `folder` an upload makes, from the outermost.
+    pub new_folders: Vec<String>,
     /// The bytes uploads into the folder may still take on its drive.
     pub room: u64,
     pub files: Vec<FilePreview>,
@@ -60,6 +65,13 @@ pub enum FileKind {
     Page,
     /// A folder of pages' `ComicInfo.xml`, read with its pages.
     ComicInfo,
+}
+
+/// `PUT /directories/{id}/files/{*path}`'s answer: where the file was stored inside its directory,
+/// `/` between the names, the existing folders spelled as the disk spells them.
+#[derive(Debug, Serialize)]
+pub struct UploadedFile {
+    pub path: String,
 }
 
 /// The series a previewed book joins.

@@ -1,23 +1,38 @@
 //! What admins put into an added directory: the names a folder or a file may take, the kinds of
 //! file the scan reads, and how deep a folder and how long a path may be; an upload's folder,
-//! found on disk as the scan reads folders; the folders a directory holds; and what the scan will
-//! make of a file before it is sent.
+//! found on disk as the scan reads folders; the folders a directory holds; what the scan will make
+//! of a file before it is sent; and storing one — streamed into a staging file, placed without
+//! overwriting anything, and handed to the scans of changes.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::{OsStr, OsString},
-    fs, io,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    mem,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, PoisonError,
+    },
+    time::{Duration, SystemTime},
 };
 
-use tracing::warn;
+use axum::{
+    body::Bytes,
+    http::{header, HeaderMap},
+};
+use futures::{Stream, StreamExt};
+use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::{
     book_pages::{self, natural_order},
-    data_models::upload_model::{
-        FileKind, FilePreview, PreviewSeries, UploadPreview, UploadPreviewRequest,
+    data_models::{
+        scan_model::{ScanScope, ScanTrigger},
+        upload_model::{FileKind, FilePreview, PreviewSeries, UploadPreview, UploadPreviewRequest},
     },
+    database_related_scripts::{db::checked_unix_time, db_upload_staging},
     db::Database,
     error_types::{AppErrors, UploadError},
     models::{
@@ -27,7 +42,9 @@ use crate::{
     scanner::{
         comic_info,
         folder_scanner::{self, match_key, parsed_name_at, series_by_title},
-        folder_watch::{within, Call, CALL_LIMIT},
+        folder_watch::{within, Call, FolderWatch, CALL_LIMIT},
+        lock,
+        scan_jobs::ScanJobs,
     },
 };
 
@@ -59,6 +76,19 @@ pub const MAX_PREVIEW_NAMES: usize = 500;
 /// What uploads leave free on the drive that holds the server's data folder.
 // SQLite fails a write on a full disk, and the covers are written to that drive too.
 const DATA_RESERVE: u64 = 1024 * 1024 * 1024;
+
+/// How long an upload waits for the next bytes of its file before it ends.
+// A phone gone to sleep sends nothing more, and would hold its staging file and its room for good.
+pub const IDLE_LIMIT: Duration = Duration::from_secs(2 * 60);
+
+/// How many bytes an upload hands its drive at once.
+// Few calls into a slow share, while a request holds little memory.
+const PIECE_BYTES: usize = 1024 * 1024;
+
+/// How many bytes an upload writes between two syncs to disk.
+// The system may hold gigabytes not yet written to a slow drive, more than one closing sync
+// flushes within `CALL_LIMIT`; 64 MiB takes 13 s at 5 MB/s.
+const SYNC_BYTES: u64 = 64 * 1024 * 1024;
 
 /// What a file is to the scan, by its name.
 #[derive(Debug)]
@@ -188,7 +218,7 @@ fn is_device_name(name: &str) -> bool {
 
 /// An upload's folder inside its directory: its folders as far as they exist, spelled as the disk
 /// spells them, and the rest as typed, for the server to make.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Folder {
     root: PathBuf,
     names: Vec<String>,
@@ -221,6 +251,17 @@ impl Folder {
     pub fn path(&self) -> PathBuf {
         joined(&self.root, &self.names)
     }
+
+    /// Its folders that don't exist yet, from the outermost: the ones an upload makes.
+    pub fn missing(&self) -> &[String] {
+        &self.names[self.existing..]
+    }
+
+    /// Its path inside the directory, `/` between its names on every system; empty for the
+    /// directory's own folder.
+    pub fn relative(&self) -> String {
+        self.names.join("/")
+    }
 }
 
 fn joined(root: &Path, names: &[String]) -> PathBuf {
@@ -238,10 +279,7 @@ pub fn find_folder(
     holds_books: bool,
 ) -> Result<Folder, UploadError> {
     let folder = locate(root, names, holds_books)?;
-    if !folder.names[folder.existing..]
-        .iter()
-        .all(|name| is_valid_new_name(name))
-    {
+    if !folder.missing().iter().all(|name| is_valid_new_name(name)) {
         return Err(UploadError::InvalidFolderName);
     }
     Ok(folder)
@@ -339,13 +377,20 @@ fn inside(root: &Path, folder: &Path) -> Result<(), UploadError> {
     }
 }
 
-/// A failed call into a folder on an upload's path: no permission is the server account's; a
-/// folder gone meanwhile is missing; anything else — a share that broke off, a failing drive —
-/// leaves the directory unavailable.
+/// A failed call into a folder on an upload's path: no permission, or a drive mounted read-only,
+/// is the server account's; a folder gone meanwhile is missing; a full drive or quota has no room,
+/// and a file system too small a file for the bytes; anything else — a share that broke off, a
+/// failing drive — leaves the directory unavailable.
 fn disk_error(error: io::Error) -> UploadError {
     match error.kind() {
-        io::ErrorKind::PermissionDenied => UploadError::FolderNotWritable,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            UploadError::FolderNotWritable
+        }
         io::ErrorKind::NotFound => UploadError::FolderNotFound,
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            UploadError::InsufficientStorage
+        }
+        io::ErrorKind::FileTooLarge => UploadError::FileTooLarge,
         _ => {
             warn!("a folder of an added directory can't be read: {error}");
             UploadError::DirectoryUnavailable
@@ -537,8 +582,9 @@ pub async fn folders_at(
 }
 
 /// What the scan will make of each of `request.names` once uploaded into `request.folder` of the
-/// directory `directory_id` — or why its upload would be refused — and the room uploads there
-/// have. A problem with the folder itself answers for the request; nothing is written.
+/// directory `directory_id`, or why its upload would be refused; that folder as it will be on
+/// disk; and the room uploads there have. A problem with the folder itself answers for the
+/// request; nothing is written.
 pub async fn preview(
     db: Arc<Database>,
     directory_id: i64,
@@ -615,7 +661,527 @@ pub async fn preview(
             },
         })
         .collect();
-    Ok(UploadPreview { room, files })
+    Ok(UploadPreview {
+        folder: folder.relative(),
+        new_folders: folder.missing().to_vec(),
+        room,
+        files,
+    })
+}
+
+/// The length an upload's request announces: 411 `length_required` without a `Content-Length`,
+/// 400 `empty_file` for none, and `invalid_request` for a `Content-Encoding` but `identity` — the
+/// bytes are stored as they arrive.
+pub fn declared_length(headers: &HeaderMap) -> Result<u64, AppErrors> {
+    if let Some(encoding) = headers.get(header::CONTENT_ENCODING) {
+        let identity = encoding
+            .to_str()
+            .is_ok_and(|encoding| encoding.trim().eq_ignore_ascii_case("identity"));
+        if !identity {
+            return Err(AppErrors::InvalidRequest);
+        }
+    }
+    let length = headers
+        .get(header::CONTENT_LENGTH)
+        .ok_or(UploadError::LengthRequired)?
+        .to_str()
+        .ok()
+        .and_then(|length| length.trim().parse::<u64>().ok())
+        .ok_or(AppErrors::InvalidRequest)?;
+    if length == 0 {
+        return Err(UploadError::EmptyFile.into());
+    }
+    Ok(length)
+}
+
+/// An upload: who sends it, where it goes — `path` inside the directory, `/` between its folders,
+/// the last name the file's — and how many bytes it announced.
+pub struct Upload {
+    pub admin_id: i64,
+    pub directory_id: i64,
+    pub path: String,
+    pub length: u64,
+}
+
+/// Stores the file `body` brings at `upload.path` inside its directory, making the folders missing
+/// on the way, and hands it to the scans of changes; answers the path it took there, `/` between
+/// the names, the existing folders spelled as the disk spells them. Nothing is ever overwritten,
+/// and a refused or broken upload leaves nothing behind.
+pub async fn store<S, E>(
+    db: Arc<Database>,
+    watch: FolderWatch,
+    scans: ScanJobs,
+    upload: Upload,
+    body: S,
+) -> Result<String, AppErrors>
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin,
+{
+    let (typed, name) = match upload.path.rsplit_once('/') {
+        Some((folder, name)) => (folder_names(folder)?, name.to_string()),
+        None => (Vec::new(), upload.path.clone()),
+    };
+    let (root, holds_books) = directory(Arc::clone(&db), upload.directory_id).await?;
+    let data_folder = db.folder().to_path_buf();
+    let length = upload.length;
+    let (folder, made, mut reservation) = {
+        let name = name.clone();
+        on_disk(move || {
+            prepare(
+                &root,
+                &typed,
+                holds_books,
+                &name,
+                length,
+                &data_folder,
+                &RESERVED,
+            )
+        })
+        .await?
+    };
+    let _uploading = watch.uploading(folder.path());
+    let staging_name = format!("{STAGING_PREFIX}{}", Uuid::new_v4());
+    let mut staging = Staging {
+        db: Arc::clone(&db),
+        path: folder.path().join(staging_name),
+        file: None,
+        made,
+        pending: true,
+    };
+    let placed = receive_and_place(
+        &db,
+        &mut staging,
+        &folder,
+        &name,
+        &upload,
+        &mut reservation,
+        body,
+    )
+    .await;
+    let target = match placed {
+        Ok(target) => target,
+        Err(error) => {
+            staging.give_up().await;
+            return Err(error);
+        }
+    };
+
+    let stored = if folder.is_root() {
+        name
+    } else {
+        format!("{}/{name}", folder.relative())
+    };
+    info!(
+        "the admin {} uploaded {stored:?} into the directory {}",
+        upload.admin_id, upload.directory_id
+    );
+    if !watch.written(target.clone()) {
+        scans.queue(ScanScope::folder(folder.path()), ScanTrigger::Watcher);
+    }
+    Ok(stored)
+}
+
+/// Readies an upload of `length` bytes named `name` into the folders `typed` of the directory at
+/// `root`: its folder found, the name checked against it, its room taken from `reserved`, and the
+/// missing folders made — so a refused upload leaves nothing behind. Answers the folder, the
+/// folders made, and the room taken.
+fn prepare(
+    root: &Path,
+    typed: &[String],
+    holds_books: bool,
+    name: &str,
+    length: u64,
+    data_folder: &Path,
+    reserved: &'static Reserved,
+) -> Result<(Folder, Vec<PathBuf>, Reservation), UploadError> {
+    let folder = find_folder(root, typed, holds_books)?;
+    let contents = if folder.exists() {
+        contents_of(&folder.deepest())?
+    } else {
+        Contents::default()
+    };
+    check_name(&folder, &contents, name)?;
+    let room = room_at(&folder.deepest(), data_folder).map_err(disk_error)?;
+    let reservation = reserved.take(length, room)?;
+    let made = make_folders(&folder)?;
+    Ok((folder, made, reservation))
+}
+
+/// Makes the folders of `folder` that don't exist yet, one by one, and answers those it made; one
+/// another upload made meanwhile is used. A failure removes what this call made.
+fn make_folders(folder: &Folder) -> Result<Vec<PathBuf>, UploadError> {
+    let mut made = Vec::new();
+    let mut path = folder.deepest();
+    for name in folder.missing() {
+        path.push(name);
+        if let Err(error) = fs::create_dir(&path) {
+            let theirs = error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
+            if !theirs {
+                remove_empty(&made);
+                return Err(match error.kind() {
+                    io::ErrorKind::AlreadyExists => UploadError::NotAFolder,
+                    _ => disk_error(error),
+                });
+            }
+        } else {
+            made.push(path.clone());
+        }
+    }
+    Ok(made)
+}
+
+/// Removes `folders`, the deepest first, as long as each is empty.
+fn remove_empty(folders: &[PathBuf]) {
+    for folder in folders.iter().rev() {
+        if fs::remove_dir(folder).is_err() {
+            break;
+        }
+    }
+}
+
+/// Notes the staging file, makes it, fills it with what `body` brings and places it in `folder`
+/// as `name`, while the directory is still added; answers where it lies.
+async fn receive_and_place<S, E>(
+    db: &Arc<Database>,
+    staging: &mut Staging,
+    folder: &Folder,
+    name: &str,
+    upload: &Upload,
+    reservation: &mut Reservation,
+    mut body: S,
+) -> Result<PathBuf, AppErrors>
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin,
+{
+    let noted = staging.noted();
+    let now = checked_unix_time(SystemTime::now()).unwrap_or_default();
+    Arc::clone(db)
+        .transact(move |conn| Ok(db_upload_staging::add(conn, &noted, now)?))
+        .await?;
+    let path = staging.path.clone();
+    let file = on_disk(move || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(disk_error)
+    })
+    .await?;
+    staging.file = Some(file);
+
+    let mut piece = Vec::with_capacity(PIECE_BYTES);
+    let mut received: u64 = 0;
+    let mut unsynced: u64 = 0;
+    loop {
+        let next = tokio::time::timeout(IDLE_LIMIT, body.next())
+            .await
+            .map_err(|_| UploadError::Incomplete)?;
+        let Some(bytes) = next else {
+            break;
+        };
+        let bytes = bytes.map_err(|_| UploadError::Incomplete)?;
+        received += bytes.len() as u64;
+        if received > upload.length {
+            return Err(UploadError::Incomplete.into());
+        }
+        piece.extend_from_slice(&bytes);
+        if piece.len() >= PIECE_BYTES {
+            let written = piece.len() as u64;
+            piece = staging.write(piece).await?;
+            reservation.written(written);
+            unsynced += written;
+            if unsynced >= SYNC_BYTES {
+                staging.sync().await?;
+                unsynced = 0;
+            }
+        }
+    }
+    if received < upload.length {
+        return Err(UploadError::Incomplete.into());
+    }
+    if !piece.is_empty() {
+        staging.write(piece).await?;
+    }
+    staging.finish().await?;
+
+    directory(Arc::clone(db), upload.directory_id).await?;
+    let (folder, name, path) = (folder.clone(), name.to_string(), staging.path.clone());
+    let target = on_disk(move || place(&folder, &name, &path)).await?;
+    staging.pending = false;
+    let noted = staging.noted();
+    // A note left by a failure here names a file gone already: the next start forgets it.
+    let _ = Arc::clone(db)
+        .transact(move |conn| Ok(db_upload_staging::remove(conn, &noted)?))
+        .await;
+    Ok(target)
+}
+
+/// Places the finished staging file at `staging` as `name` in `folder`, under the folder's hold:
+/// its rules and the folded names read again, as other uploads may have placed files meanwhile;
+/// the name claimed by an exclusive create, which no other writer can win as well; then the
+/// staging file renamed over the claim. Answers where it lies.
+fn place(folder: &Folder, name: &str, staging: &Path) -> Result<PathBuf, UploadError> {
+    let target = folder.path().join(name);
+    {
+        let _held = PLACING.hold(&folder.path());
+        check_name(folder, &contents_of(&folder.path())?, name)?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => UploadError::FileTaken,
+                _ => disk_error(error),
+            })?;
+    }
+    if let Err(error) = rename_over(staging, &target) {
+        let _ = fs::remove_file(&target);
+        return Err(disk_error(error));
+    }
+    Ok(target)
+}
+
+/// Renames `from` over `to` — three tries on Windows, where a virus scanner may hold a new file
+/// for a moment.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    let tries = if cfg!(windows) { 3 } else { 1 };
+    let mut renamed = fs::rename(from, to);
+    for _ in 1..tries {
+        if renamed.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        renamed = fs::rename(from, to);
+    }
+    renamed
+}
+
+/// The bytes the uploads under way have still to write.
+#[derive(Debug, Default)]
+struct Reserved(AtomicU64);
+
+/// The room every upload takes from: one fits only beside those under way, wherever they go.
+static RESERVED: Reserved = Reserved(AtomicU64::new(0));
+
+impl Reserved {
+    /// Takes `length` bytes of `room` for an upload, beside what those under way still need: 507
+    /// `insufficient_storage` when it doesn't fit.
+    fn take(&'static self, length: u64, room: u64) -> Result<Reservation, UploadError> {
+        self.0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |reserved| {
+                (length <= room.saturating_sub(reserved)).then_some(reserved + length)
+            })
+            .map(|_| Reservation {
+                reserved: self,
+                left: length,
+            })
+            .map_err(|_| UploadError::InsufficientStorage)
+    }
+}
+
+/// An upload's room, given back as its bytes are written and the rest once it ends.
+#[derive(Debug)]
+struct Reservation {
+    reserved: &'static Reserved,
+    left: u64,
+}
+
+impl Reservation {
+    /// Gives back the room of `bytes` written to the drive, which shows in its free space now.
+    fn written(&mut self, bytes: u64) {
+        let bytes = bytes.min(self.left);
+        self.left -= bytes;
+        self.reserved.0.fetch_sub(bytes, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.reserved.0.fetch_sub(self.left, Ordering::SeqCst);
+    }
+}
+
+/// The folders, folded, that uploads are being placed into: one at a time each.
+struct Placing {
+    busy: Mutex<BTreeSet<String>>,
+    freed: Condvar,
+}
+
+static PLACING: Placing = Placing {
+    busy: Mutex::new(BTreeSet::new()),
+    freed: Condvar::new(),
+};
+
+impl Placing {
+    /// Waits until no upload is being placed into `folder` — spelled in any case, as a drive may
+    /// ignore it — then holds it until the answer is dropped.
+    fn hold(&'static self, folder: &Path) -> Held {
+        let folder = match_key(&folder.to_string_lossy());
+        let mut busy = lock(&self.busy);
+        while busy.contains(&folder) {
+            busy = self
+                .freed
+                .wait(busy)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        busy.insert(folder.clone());
+        Held {
+            placing: self,
+            folder,
+        }
+    }
+}
+
+/// A folder held by [`Placing::hold`].
+struct Held {
+    placing: &'static Placing,
+    folder: String,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        lock(&self.placing.busy).remove(&self.folder);
+        self.placing.freed.notify_all();
+    }
+}
+
+/// An upload's staging file, noted in the database, and the folders its request made. Unless it
+/// was placed, it is cleared away — the file, then its note, then those folders while empty —
+/// at once on a refusal, or on the blocking pool once dropped by a client that left.
+struct Staging {
+    db: Arc<Database>,
+    path: PathBuf,
+    file: Option<File>,
+    made: Vec<PathBuf>,
+    /// Whether it is still to be placed or cleared away.
+    pending: bool,
+}
+
+impl Staging {
+    /// Its path as noted in the database.
+    fn noted(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+
+    /// Writes `piece` to the end of the file, and answers it emptied, to be filled again.
+    async fn write(&mut self, mut piece: Vec<u8>) -> Result<Vec<u8>, AppErrors> {
+        let Some(mut file) = self.file.take() else {
+            return Err(UploadError::TaskFailed.into());
+        };
+        let (file, piece) = on_disk(move || {
+            file.write_all(&piece).map_err(disk_error)?;
+            piece.clear();
+            Ok((file, piece))
+        })
+        .await?;
+        self.file = Some(file);
+        Ok(piece)
+    }
+
+    /// Makes the bytes written so far durable, keeping the file open.
+    async fn sync(&mut self) -> Result<(), AppErrors> {
+        let Some(file) = self.file.take() else {
+            return Err(UploadError::TaskFailed.into());
+        };
+        let file = on_disk(move || file.sync_data().map(|()| file).map_err(disk_error)).await?;
+        self.file = Some(file);
+        Ok(())
+    }
+
+    /// Makes the file's bytes durable, then closes it: an answer of 201 means on disk.
+    async fn finish(&mut self) -> Result<(), AppErrors> {
+        let Some(file) = self.file.take() else {
+            return Err(UploadError::TaskFailed.into());
+        };
+        on_disk(move || file.sync_all().map_err(disk_error)).await
+    }
+
+    /// What [`abandon`] clears away, taken out, so that this clears nothing more.
+    fn take(&mut self) -> (Arc<Database>, PathBuf, Option<File>, Vec<PathBuf>) {
+        self.pending = false;
+        (
+            Arc::clone(&self.db),
+            self.path.clone(),
+            self.file.take(),
+            mem::take(&mut self.made),
+        )
+    }
+
+    /// Clears the upload away now, within `CALL_LIMIT`.
+    async fn give_up(&mut self) {
+        let (db, path, file, made) = self.take();
+        let _ = within(CALL_LIMIT, move || abandon(&db, &path, file, &made)).await;
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if !self.pending {
+            return;
+        }
+        let (db, path, file, made) = self.take();
+        let abandon = move || abandon(&db, &path, file, &made);
+        // A client that leaves drops its request on an async thread, which must never block.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(abandon)),
+            Err(_) => abandon(),
+        }
+    }
+}
+
+/// Deletes an upload's staging file at `path`, closing `file` first, then its note, then the
+/// folders in `made` while empty. A file that can't be deleted keeps its note, so the next start
+/// tries again.
+fn abandon(db: &Database, path: &Path, file: Option<File>, made: &[PathBuf]) {
+    drop(file);
+    if let Err(error) = fs::remove_file(path) {
+        if error.kind() != io::ErrorKind::NotFound {
+            warn!("an upload's staging file {path:?} can't be deleted: {error}");
+            return;
+        }
+    }
+    let noted = path.to_string_lossy();
+    let _ = db.setup_new_transaction(|conn| Ok(db_upload_staging::remove(conn, &noted)?));
+    remove_empty(made);
+}
+
+/// Deletes the staging files of uploads that a stop or a crash cut off before `started`, each
+/// within `CALL_LIMIT`, as its drive may be gone, and forgets each one gone; one that can't be
+/// deleted is tried again at the next start.
+pub async fn sweep_staging(db: Arc<Database>, started: i64) {
+    let Ok(noted) = Arc::clone(&db)
+        .read(move |conn| Ok(db_upload_staging::noted_before(conn, started)?))
+        .await
+    else {
+        return;
+    };
+    let mut deleted = 0;
+    for path in noted {
+        let staged = Path::new(&path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(STAGING_PREFIX));
+        let gone = !staged || {
+            let path = PathBuf::from(&path);
+            let removed = within(CALL_LIMIT, move || match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    warn!("an upload's staging file {path:?} can't be deleted: {error}");
+                    false
+                }
+                _ => true,
+            });
+            matches!(removed.await, Call::Returned(true))
+        };
+        if gone {
+            deleted += 1;
+            let _ = Arc::clone(&db)
+                .transact(move |conn| Ok(db_upload_staging::remove(conn, &path)?))
+                .await;
+        }
+    }
+    if deleted > 0 {
+        info!("cleared away {deleted} staging files of uploads cut off before the start");
+    }
 }
 
 #[cfg(test)]
@@ -937,14 +1503,18 @@ mod tests {
             root.join("Berserk/Vol. 1./Extras/Covers"),
             "an existing `Vol. 1.` is chosen, though a new folder couldn't be named so"
         );
+        assert_eq!(folder.missing(), ["Extras", "Covers"]);
+        assert_eq!(folder.relative(), "Berserk/Vol. 1./Extras/Covers");
 
         let accented = find_folder(&root, &typed("Ärger"), true).unwrap();
         assert_eq!(accented.names(), ["A\u{308}rger"]);
-        assert!(accented.exists());
+        assert!(accented.exists() && accented.missing().is_empty());
+        assert_eq!(accented.relative(), "A\u{308}rger");
 
         let own = find_folder(&root, &[], true).unwrap();
-        assert!(own.is_root() && own.exists());
+        assert!(own.is_root() && own.exists() && own.missing().is_empty());
         assert_eq!(own.deepest(), root);
+        assert_eq!(own.relative(), "");
         assert!(
             !dir.path().join("Berserk/Vol. 1./Extras").exists(),
             "finding makes nothing"
@@ -1380,6 +1950,8 @@ mod tests {
             ],
             "a typed `berserk` read as the disk spells it; another directory's series left alone"
         );
+        assert_eq!(answer.folder, "Berserk");
+        assert!(answer.new_folders.is_empty());
 
         let pages = preview(
             Arc::clone(&temp.db),
@@ -1406,6 +1978,8 @@ mod tests {
             ],
             "pages answer as their folder's book"
         );
+        assert_eq!(pages.folder, "Dune/v02");
+        assert_eq!(pages.new_folders, ["v02"]);
 
         let fresh = preview(
             Arc::clone(&temp.db),
@@ -1425,6 +1999,8 @@ mod tests {
             )],
             "a title from a new folder"
         );
+        assert_eq!(fresh.folder, "Vinland Saga");
+        assert_eq!(fresh.new_folders, ["Vinland Saga"]);
         assert!(fresh.room <= fs4::available_space(dir.path()).unwrap());
         assert_eq!(everything_in(&dir), before, "a preview writes nothing");
     }
@@ -1603,5 +2179,357 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(key_of(missing), "not_found", "missing, whatever its name");
+    }
+
+    #[test]
+    fn an_upload_announces_its_length_in_plain_bytes() {
+        let length = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, axum::http::HeaderValue::from_static(value));
+            }
+            declared_length(&headers)
+        };
+
+        assert_eq!(length(&[("content-length", "1048576")]).ok(), Some(1048576));
+        assert_eq!(
+            length(&[("content-length", "12"), ("content-encoding", "Identity")]).ok(),
+            Some(12)
+        );
+        for (pairs, key) in [
+            (vec![], "length_required"),
+            (vec![("content-length", "0")], "empty_file"),
+            (vec![("content-length", "-1")], "invalid_request"),
+            (vec![("content-length", "twelve")], "invalid_request"),
+            (
+                vec![("content-length", "12"), ("content-encoding", "gzip")],
+                "invalid_request",
+            ),
+        ] {
+            assert_eq!(key_of(length(&pairs).unwrap_err()), key, "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn an_upload_takes_its_room_beside_those_under_way_and_gives_it_back() {
+        let reserved: &'static Reserved = Box::leak(Box::default());
+        let mut first = reserved.take(600, 1000).unwrap();
+
+        assert!(
+            matches!(
+                reserved.take(500, 1000),
+                Err(UploadError::InsufficientStorage)
+            ),
+            "400 bytes are left beside it"
+        );
+        let second = reserved.take(400, 1000).unwrap();
+        first.written(250);
+        assert_eq!(
+            reserved.0.load(Ordering::SeqCst),
+            750,
+            "written bytes show in the drive's free space instead"
+        );
+        drop(second);
+        drop(first);
+        assert_eq!(reserved.0.load(Ordering::SeqCst), 0);
+        assert!(reserved.take(1001, 1000).is_err());
+        assert!(reserved.take(1000, 1000).is_ok());
+    }
+
+    #[test]
+    fn an_upload_makes_the_missing_folders_and_removes_only_its_own_and_only_while_empty() {
+        let dir = TempDir::new();
+        dir.write("Berserk/Berserk v01.cbz", b"cbz");
+        let root = fs::canonicalize(dir.path()).unwrap();
+
+        let folder = find_folder(&root, &typed("berserk/Extras/Covers"), true).unwrap();
+        fs::create_dir(root.join("Berserk/Extras")).unwrap();
+        let made = make_folders(&folder).unwrap();
+        assert_eq!(
+            made,
+            [root.join("Berserk/Extras/Covers")],
+            "one another upload made meanwhile is used, not counted as made"
+        );
+        fs::write(root.join("Berserk/Extras/Covers/cover.jpg"), b"image").unwrap();
+        remove_empty(&made);
+        assert!(root.join("Berserk/Extras/Covers").is_dir(), "not empty");
+        fs::remove_file(root.join("Berserk/Extras/Covers/cover.jpg")).unwrap();
+        remove_empty(&made);
+        assert!(!root.join("Berserk/Extras/Covers").exists());
+        assert!(root.join("Berserk/Extras").is_dir());
+
+        let blocked = find_folder(&root, &typed("Vagabond/Vol 1"), true).unwrap();
+        fs::write(root.join("Vagabond"), b"a file, made meanwhile").unwrap();
+        assert!(matches!(
+            make_folders(&blocked),
+            Err(UploadError::NotAFolder)
+        ));
+    }
+
+    /// A finished staging file holding `bytes` in the folder at `folder`.
+    fn staged(folder: &Path, bytes: &[u8]) -> PathBuf {
+        let path = folder.join(format!("{STAGING_PREFIX}{}", Uuid::new_v4()));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_is_placed_under_its_own_name_never_over_another_and_by_the_rules_of_now() {
+        let dir = TempDir::new();
+        dir.write("Berserk/Berserk v01.cbz", b"old");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let folder = find_folder(&root, &typed("Berserk"), true).unwrap();
+
+        let new = staged(&root.join("Berserk"), b"new");
+        assert_eq!(
+            place(&folder, "Berserk v02.cbz", &new).unwrap(),
+            root.join("Berserk/Berserk v02.cbz")
+        );
+        assert_eq!(
+            fs::read(root.join("Berserk/Berserk v02.cbz")).unwrap(),
+            b"new"
+        );
+        assert!(!new.exists());
+
+        let again = staged(&root.join("Berserk"), b"again");
+        assert!(matches!(
+            place(&folder, "berserk V01.CBZ", &again),
+            Err(UploadError::FileTaken)
+        ));
+        assert_eq!(
+            fs::read(root.join("Berserk/Berserk v01.cbz")).unwrap(),
+            b"old"
+        );
+        assert!(
+            matches!(
+                place(&folder, "001.jpg", &again),
+                Err(UploadError::FolderHoldsBooks)
+            ),
+            "the folder's rules are read again"
+        );
+        assert!(
+            again.exists(),
+            "a refused staging file is its upload's to clear away"
+        );
+    }
+
+    #[test]
+    fn a_folder_takes_one_upload_at_a_time_however_it_is_spelled() {
+        let placing: &'static Placing = Box::leak(Box::new(Placing {
+            busy: Mutex::new(BTreeSet::new()),
+            freed: Condvar::new(),
+        }));
+        let held = placing.hold(Path::new("/books/Berserk"));
+        let holding = |folder: &'static str| {
+            let (placed, waiting) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _held = placing.hold(Path::new(folder));
+                placed.send(()).unwrap();
+            });
+            waiting
+        };
+
+        let beside = holding("/books/Vagabond");
+        let same = holding("/books/BERSERK");
+        assert!(
+            beside.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "another folder doesn't wait"
+        );
+        assert!(
+            same.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the same folder waits"
+        );
+        drop(held);
+        assert!(
+            same.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "until the first is placed"
+        );
+    }
+
+    fn upload_of(directory_id: i64, path: &str, length: usize) -> Upload {
+        Upload {
+            admin_id: 1,
+            directory_id,
+            path: path.to_string(),
+            length: length as u64,
+        }
+    }
+
+    fn notes(temp: &TempDatabase) -> Vec<String> {
+        temp.db
+            .read_now(|conn| Ok(db_upload_staging::noted_before(conn, i64::MAX)?))
+            .unwrap()
+    }
+
+    fn staging_files(folder: &Path) -> Vec<String> {
+        fs::read_dir(folder)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .filter(|name| name.starts_with(STAGING_PREFIX))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Waits up to 10 s for `condition`: work handed to the blocking pool is awaited by no one.
+    async fn eventually(condition: impl Fn() -> bool) -> bool {
+        for _ in 0..1000 {
+            if condition() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_whose_bytes_stop_arriving_ends_two_minutes_after_the_last_and_leaves_nothing(
+    ) {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = add_directory(&temp, dir.path());
+        let (sender, body) = futures::channel::mpsc::unbounded::<Result<Bytes, io::Error>>();
+        sender
+            .unbounded_send(Ok(Bytes::from_static(b"the first bytes")))
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        let db = Arc::clone(&temp.db);
+        let upload = tokio::spawn(async move {
+            let upload = upload_of(directory, "berserk/New/Berserk v02.cbz", 1000);
+            store(
+                db,
+                FolderWatch::off(),
+                ScanJobs::without_worker(),
+                upload,
+                body,
+            )
+            .await
+        });
+
+        // A slow connection: every gap is under the limit, the whole upload over it.
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_secs(100)).await;
+            sender
+                .unbounded_send(Ok(Bytes::from_static(b"more")))
+                .unwrap();
+        }
+        let error = upload.await.unwrap().unwrap_err();
+
+        assert_eq!(key_of(error), "upload_incomplete");
+        assert_eq!(
+            started.elapsed().as_secs(),
+            320,
+            "two minutes after the last bytes"
+        );
+        assert!(
+            !dir.path().join("Berserk/New").exists(),
+            "the folder it made is gone"
+        );
+        assert!(notes(&temp).is_empty());
+        drop(sender);
+    }
+
+    #[tokio::test]
+    async fn an_upload_dropped_by_a_client_that_left_is_cleared_away_on_the_blocking_pool() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = add_directory(&temp, dir.path());
+        let (sender, body) = futures::channel::mpsc::unbounded::<Result<Bytes, io::Error>>();
+        sender
+            .unbounded_send(Ok(Bytes::from_static(b"the first bytes")))
+            .unwrap();
+        let db = Arc::clone(&temp.db);
+        let watch = FolderWatch::off();
+        let upload = {
+            let watch = watch.clone();
+            tokio::spawn(async move {
+                let upload = upload_of(directory, "Berserk/New/Berserk v02.cbz", 1000);
+                store(db, watch, ScanJobs::without_worker(), upload, body).await
+            })
+        };
+        let new = fs::canonicalize(dir.path()).unwrap().join("Berserk/New");
+        assert!(
+            eventually(|| staging_files(&new).len() == 1).await,
+            "under way"
+        );
+        assert_eq!(notes(&temp).len(), 1);
+        assert!(
+            watch.uploading_into(&new),
+            "its folder waits for it to be scanned"
+        );
+
+        upload.abort();
+
+        assert!(
+            eventually(|| !new.exists()).await,
+            "the staging file and the folder it made are gone"
+        );
+        assert!(notes(&temp).is_empty());
+        assert!(!watch.uploading_into(&new));
+        drop(sender);
+    }
+
+    #[tokio::test]
+    async fn an_upload_synced_on_its_way_arrives_whole() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = add_directory(&temp, dir.path());
+        let pattern: Vec<u8> = (0..251).collect();
+        let mut bytes = pattern.repeat(SYNC_BYTES as usize / pattern.len() + 20_000);
+        bytes.truncate(SYNC_BYTES as usize + 3 * PIECE_BYTES + 5);
+        let pieces: Vec<Result<Bytes, io::Error>> = bytes
+            .chunks(200_000)
+            .map(|piece| Ok(Bytes::copy_from_slice(piece)))
+            .collect();
+
+        let stored = store(
+            Arc::clone(&temp.db),
+            FolderWatch::off(),
+            ScanJobs::without_worker(),
+            upload_of(directory, "Berserk/Berserk v02.cbz", bytes.len()),
+            futures::stream::iter(pieces),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stored, "Berserk/Berserk v02.cbz");
+        assert!(
+            fs::read(dir.path().join("Berserk/Berserk v02.cbz")).unwrap() == bytes,
+            "every byte, in order"
+        );
+        assert!(notes(&temp).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_staging_files_of_uploads_cut_off_are_cleared_away_at_the_next_start() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        let left = dir.write(&format!("Berserk/{STAGING_PREFIX}left"), b"half");
+        let running = dir.write(&format!("Berserk/{STAGING_PREFIX}running"), b"half");
+        let book = dir.write("Berserk/Berserk v01.cbz", b"cbz");
+        let gone = dir.path().join(format!("Berserk/{STAGING_PREFIX}gone"));
+        temp.db
+            .setup_new_transaction(|conn| {
+                for (path, started) in [(&left, 100), (&gone, 100), (&book, 100), (&running, 200)] {
+                    db_upload_staging::add(conn, &path.to_string_lossy(), started)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        sweep_staging(Arc::clone(&temp.db), 200).await;
+
+        assert!(!left.exists());
+        assert!(
+            running.exists(),
+            "an upload under way since the start keeps its file"
+        );
+        assert!(book.exists(), "nothing but a staging file is ever deleted");
+        assert_eq!(notes(&temp), [running.to_string_lossy()]);
     }
 }

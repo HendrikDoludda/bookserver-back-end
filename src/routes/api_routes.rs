@@ -44,7 +44,7 @@ use crate::{
             disable_totp, finalize_totp_set_up, renew_totp_recovery_codes, sign_in_totp,
             sign_in_totp_with_recovery_code, totp_start_set_up, totp_status,
         },
-        uploads::{list_folders, preview_uploads},
+        uploads::{list_folders, preview_uploads, upload_file},
         users::{list_users, update_user},
     },
 };
@@ -139,6 +139,7 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/directories/{id}/scan", post(scan_directory))
         .route("/directories/{id}/folders", get(list_folders))
         .route("/directories/{id}/upload_previews", post(preview_uploads))
+        .route("/directories/{id}/files/{*path}", put(upload_file))
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/metadata/providers", get(list_metadata_providers))
@@ -1742,6 +1743,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let answer = json(&answer);
         assert!(answer["room"].is_u64(), "{answer}");
+        assert_eq!(answer["folder"], "Berserk");
+        assert_eq!(answer["new_folders"], serde_json::json!([]));
         assert_eq!(
             answer["files"],
             serde_json::json!([
@@ -1769,8 +1772,11 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        let answer = json(&answer);
+        assert_eq!(answer["folder"], "Vinland Saga");
+        assert_eq!(answer["new_folders"], serde_json::json!(["Vinland Saga"]));
         assert_eq!(
-            json(&answer)["files"],
+            answer["files"],
             serde_json::json!([{
                 "name": "v01.cbz",
                 "kind": "book",
@@ -1784,6 +1790,22 @@ mod tests {
             !files.path().join("Vinland Saga").exists(),
             "a preview makes no folder"
         );
+
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "POST",
+                &uri,
+                &admin,
+                preview("berserk/Extras", serde_json::json!([])),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = json(&answer);
+        assert_eq!(answer["folder"], "Berserk/Extras", "as the disk spells it");
+        assert_eq!(answer["new_folders"], serde_json::json!(["Extras"]));
+        assert_eq!(answer["files"], serde_json::json!([]));
 
         let too_many = serde_json::json!(vec!["v01.cbz"; 501]);
         for (uri, body, expected_status, key) in [
@@ -1828,6 +1850,554 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
+    }
+
+    /// A `PUT` of an upload's `body` by the session `token`, announcing `length` when given.
+    fn upload_request(uri: &str, token: &str, length: Option<&str>, body: Body) -> Request<Body> {
+        let mut request = Request::put(uri).header("authorization", format!("Bearer {token}"));
+        if let Some(length) = length {
+            request = request.header("content-length", length);
+        }
+        request.body(body).unwrap()
+    }
+
+    /// `bytes` as a body arriving in pieces of 64 KiB, as a network delivers it.
+    fn arriving(bytes: &[u8]) -> Body {
+        let pieces: Vec<Result<axum::body::Bytes, std::io::Error>> = bytes
+            .chunks(64 * 1024)
+            .map(|piece| Ok(axum::body::Bytes::copy_from_slice(piece)))
+            .collect();
+        Body::from_stream(futures::stream::iter(pieces))
+    }
+
+    /// A body that brings nothing until its sender sends: an upload held under way.
+    fn held_body() -> (
+        futures::channel::mpsc::UnboundedSender<Result<axum::body::Bytes, std::io::Error>>,
+        Body,
+    ) {
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        (sender, Body::from_stream(receiver))
+    }
+
+    fn staging_files_in(folder: &std::path::Path) -> usize {
+        std::fs::read_dir(folder)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(crate::routes::uploads::STAGING_PREFIX)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn upload_notes(temp: &TempDatabase) -> Vec<String> {
+        temp.db
+            .read_now(|conn| {
+                Ok(
+                    crate::database_related_scripts::db_upload_staging::noted_before(
+                        conn,
+                        i64::MAX,
+                    )?,
+                )
+            })
+            .unwrap()
+    }
+
+    /// Every path inside `folder`, in order.
+    fn everything_under(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+        walkdir::WalkDir::new(folder)
+            .sort_by_file_name()
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.into_path())
+            .collect()
+    }
+
+    /// Waits up to 10 s for `condition`, which the work under way makes true.
+    async fn until(condition: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("not within 10 s");
+    }
+
+    #[tokio::test]
+    async fn an_admin_uploads_a_file_into_the_folder_typed_and_its_folder_is_queued_for_a_scan() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let mut state = temp.state(Mailer::Disabled);
+        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        let app = set_up_routes().with_state(state.clone());
+        // Three pieces of 1 MiB and a few bytes more.
+        let bytes: Vec<u8> = (0..3 * 1024 * 1024 + 17)
+            .map(|at| (at % 251) as u8)
+            .collect();
+
+        let (status, _, answer) = call(
+            &app,
+            upload_request(
+                &format!("/api/v1/directories/{directory}/files/berserk/Extras/Berserk%20v02.cbz"),
+                &admin,
+                Some(&bytes.len().to_string()),
+                arriving(&bytes),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{}", json(&answer));
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "path": "Berserk/Extras/Berserk v02.cbz" }),
+            "as the disk spells the folder typed `berserk`"
+        );
+        assert_eq!(
+            std::fs::read(root.join("Berserk/Extras/Berserk v02.cbz")).unwrap(),
+            bytes
+        );
+        assert_eq!(staging_files_in(&root.join("Berserk/Extras")), 0);
+        assert!(upload_notes(&temp).is_empty());
+        let pending = state.scans.status().pending.expect("a scan waits");
+        assert_eq!(
+            pending.scope,
+            crate::data_models::scan_model::ScanScope::folder(root.join("Berserk/Extras"))
+        );
+        assert_eq!(
+            pending.triggers,
+            std::collections::BTreeSet::from([
+                crate::data_models::scan_model::ScanTrigger::Watcher
+            ])
+        );
+
+        let (status, _, answer) = call(
+            &app,
+            upload_request(
+                &format!("/api/v1/directories/{directory}/files/Saga%20v01.cbz"),
+                &admin,
+                Some("3"),
+                Body::from("cbz"),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(json(&answer), serde_json::json!({ "path": "Saga v01.cbz" }));
+        assert_eq!(std::fs::read(root.join("Saga v01.cbz")).unwrap(), b"cbz");
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_refused_before_a_byte_of_it_is_read_and_leaves_nothing() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let files = TempDir::new();
+        files.write("Berserk/berserk v01.cbz", b"old");
+        files.write("Dune/v01/001.jpg", b"page");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let before = everything_under(&root);
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let unread = || {
+            let read = std::sync::Arc::clone(&read);
+            Body::from_stream(futures::stream::once(async move {
+                read.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"cbz"))
+            }))
+        };
+        let huge = (u64::MAX / 2).to_string();
+
+        for (directory, path, token, length, encoding, expected_status, key) in [
+            (
+                directory,
+                "Berserk/Berserk%20V01.CBZ",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::CONFLICT,
+                "file_taken",
+            ),
+            (
+                directory,
+                "Berserk/Berserk%20v02.cbz",
+                &admin,
+                None,
+                None,
+                StatusCode::LENGTH_REQUIRED,
+                "length_required",
+            ),
+            (
+                directory,
+                "Berserk/Berserk%20v02.cbz",
+                &admin,
+                Some("0"),
+                None,
+                StatusCode::BAD_REQUEST,
+                "empty_file",
+            ),
+            (
+                directory,
+                "Berserk/Berserk%20v02.cbz",
+                &admin,
+                Some("3"),
+                Some("gzip"),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                directory,
+                "New/Berserk%20v02.cbz",
+                &admin,
+                Some(huge.as_str()),
+                None,
+                StatusCode::INSUFFICIENT_STORAGE,
+                "insufficient_storage",
+            ),
+            (
+                directory,
+                "001.jpg",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::BAD_REQUEST,
+                "pages_in_root",
+            ),
+            (
+                directory,
+                "Berserk/001.jpg",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::CONFLICT,
+                "folder_holds_books",
+            ),
+            (
+                directory,
+                "Dune/v01/Dune%20v01.cbz",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::CONFLICT,
+                "folder_holds_pages",
+            ),
+            (
+                directory,
+                "Berserk/berserk%20v01.cbz/Berserk%20v02.cbz",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::CONFLICT,
+                "not_a_folder",
+            ),
+            (
+                directory,
+                "Berserk/%2E%2E/Saga%20v01.cbz",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_name",
+            ),
+            (
+                directory,
+                "Berserk/.Berserk%20v02.cbz",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::BAD_REQUEST,
+                "invalid_file_name",
+            ),
+            (
+                directory,
+                "New/Berserk%20v02.cbr",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::BAD_REQUEST,
+                "unsupported_file_type",
+            ),
+            (
+                directory + 1000,
+                "Saga%20v01.cbz",
+                &admin,
+                Some("3"),
+                None,
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                directory,
+                "Saga%20v01.cbz",
+                &member,
+                Some("3"),
+                None,
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+        ] {
+            let mut request = upload_request(
+                &format!("/api/v1/directories/{directory}/files/{path}"),
+                token,
+                length,
+                unread(),
+            );
+            if let Some(encoding) = encoding {
+                request
+                    .headers_mut()
+                    .insert("content-encoding", encoding.parse().unwrap());
+            }
+            let (status, _, answer) = call(&app, request).await;
+            assert_eq!(status, expected_status, "{path}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": key }), "{path}");
+        }
+        assert!(
+            !read.load(std::sync::atomic::Ordering::SeqCst),
+            "no refusal read a byte"
+        );
+        assert_eq!(everything_under(&root), before, "nor left anything behind");
+        assert_eq!(
+            std::fs::read(root.join("Berserk/berserk v01.cbz")).unwrap(),
+            b"old"
+        );
+        assert!(upload_notes(&temp).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_breaks_off_runs_short_or_runs_long_leaves_nothing_behind() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let before = everything_under(&root);
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/directories/{directory}/files/New/Deeper/Saga%20v01.cbz");
+        let broken = Body::from_stream(futures::stream::iter([
+            Ok(axum::body::Bytes::from_static(b"half")),
+            Err(std::io::Error::other("the client left")),
+        ]));
+
+        for (length, body) in [
+            ("100", broken),
+            ("100", Body::from("half")),
+            ("4", Body::from("a whole lot more")),
+        ] {
+            let (status, _, answer) =
+                call(&app, upload_request(&uri, &admin, Some(length), body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "upload_incomplete" })
+            );
+            assert_eq!(
+                everything_under(&root),
+                before,
+                "no file, no staging file and no folder made"
+            );
+            assert!(upload_notes(&temp).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn uploads_racing_for_one_name_or_one_folder_store_one_and_refuse_the_other() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        for (folder, names, refusals) in [
+            (
+                "Saga",
+                ["Saga%20v01.cbz", "Saga%20v01.cbz"],
+                ["file_taken", "file_taken"],
+            ),
+            (
+                "Dune/v02",
+                ["001.jpg", "Dune%20v02.cbz"],
+                ["folder_holds_books", "folder_holds_pages"],
+            ),
+        ] {
+            let mut senders = Vec::new();
+            let mut calls = Vec::new();
+            for name in names {
+                let (sender, body) = held_body();
+                senders.push(sender);
+                let request = upload_request(
+                    &format!("/api/v1/directories/{directory}/files/{folder}/{name}"),
+                    &admin,
+                    Some("3"),
+                    body,
+                );
+                let app = app.clone();
+                calls.push(tokio::spawn(async move { call(&app, request).await }));
+            }
+            // Both checked and staged before either is placed.
+            until(|| staging_files_in(&root.join(folder)) == 2).await;
+            for sender in senders {
+                sender
+                    .unbounded_send(Ok(axum::body::Bytes::from_static(b"cbz")))
+                    .unwrap();
+            }
+
+            let mut outcomes = Vec::new();
+            for call in calls {
+                let (status, _, answer) = call.await.unwrap();
+                outcomes.push((status, json(&answer)));
+            }
+            outcomes.sort_by_key(|(status, _)| *status);
+            assert_eq!(outcomes[0].0, StatusCode::CREATED, "{folder}: {outcomes:?}");
+            assert_eq!(
+                outcomes[1].0,
+                StatusCode::CONFLICT,
+                "{folder}: {outcomes:?}"
+            );
+            assert!(
+                refusals
+                    .iter()
+                    .any(|key| outcomes[1].1 == serde_json::json!({ "error": key })),
+                "{folder}: {outcomes:?}"
+            );
+            assert_eq!(staging_files_in(&root.join(folder)), 0);
+            assert_eq!(
+                std::fs::read_dir(root.join(folder)).unwrap().count(),
+                1,
+                "{folder}: one file, in a folder still there"
+            );
+        }
+        assert!(upload_notes(&temp).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_whose_directory_is_removed_meanwhile_answers_404_and_keeps_nothing() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let before = everything_under(&root);
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let (sender, body) = held_body();
+        let request = upload_request(
+            &format!("/api/v1/directories/{directory}/files/Saga/Saga%20v01.cbz"),
+            &admin,
+            Some("3"),
+            body,
+        );
+        let upload = {
+            let app = app.clone();
+            tokio::spawn(async move { call(&app, request).await })
+        };
+        until(|| staging_files_in(&root.join("Saga")) == 1).await;
+
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute("DELETE FROM directories WHERE id = ?1", [directory])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        sender
+            .unbounded_send(Ok(axum::body::Bytes::from_static(b"cbz")))
+            .unwrap();
+        // The body ends with its sender, as a request's ends after its last byte.
+        drop(sender);
+        let (status, _, answer) = upload.await.unwrap();
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
+        assert_eq!(everything_under(&root), before);
+        assert!(upload_notes(&temp).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_uploaded_file_gets_the_permissions_of_a_copied_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        let copied = files.write("copied.txt", b"copied");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        let (status, _, _) = call(
+            &app,
+            upload_request(
+                &format!("/api/v1/directories/{directory}/files/Saga%20v01.cbz"),
+                &admin,
+                Some("3"),
+                Body::from("cbz"),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED);
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode(&root.join("Saga v01.cbz")),
+            mode(&copied),
+            "0666 less the umask, as other accounts and file shares read it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_upload_into_a_folder_the_server_may_not_write_to_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = added_directory(&temp, files.path());
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let berserk = root.join("Berserk");
+        std::fs::set_permissions(&berserk, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(berserk.join("probe"), b"").is_ok() {
+            // Running as root, which writes anywhere.
+            std::fs::set_permissions(&berserk, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        for path in [
+            "Berserk/Berserk%20v02.cbz",
+            "Berserk/Extras/Berserk%20v02.cbz",
+        ] {
+            let (status, _, answer) = call(
+                &app,
+                upload_request(
+                    &format!("/api/v1/directories/{directory}/files/{path}"),
+                    &admin,
+                    Some("3"),
+                    Body::from("cbz"),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{path}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "folder_not_writable" })
+            );
+        }
+        assert!(upload_notes(&temp).is_empty());
+        std::fs::set_permissions(&berserk, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[tokio::test]
@@ -4680,6 +5250,10 @@ mod tests {
         ("POST", "/api/v1/directories/1/scan"),
         ("GET", "/api/v1/directories/1/folders"),
         ("POST", "/api/v1/directories/1/upload_previews"),
+        (
+            "PUT",
+            "/api/v1/directories/1/files/Berserk/Berserk%20v01.cbz",
+        ),
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/metadata/providers"),

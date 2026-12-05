@@ -63,6 +63,7 @@
   "size_gb": "{size} GB",
   "size_kb": "{size} KB",
   "size_mb": "{size} MB",
+  "size_tb": "{size} TB",
   "sort_added": "Zuletzt hinzugefügt",
   "sort_and_filter": "Sortieren und filtern",
   "sort_by": "Sortieren nach",

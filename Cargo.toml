@@ -46,7 +46,7 @@ uuid = {version="1.26.0", features=["v4",]}
 chrono = {version="0.4.45", features=["serde"]}
 directories = "6.0.0"
 totp-rs = { version = "6.0.0", features = ["otpauth"] }
-notify = { version = "9.0.0", features = ["tokio"] }
+notify = "9.0.0"
 unicode-normalization = "0.1.26"
 # rustls with the system's certificate store: no OpenSSL to install on any platform. `gzip`
 # because Wikimedia's API etiquette asks clients to accept compressed answers.

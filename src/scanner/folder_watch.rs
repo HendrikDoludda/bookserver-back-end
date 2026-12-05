@@ -15,7 +15,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{
+    event::{CreateKind, ModifyKind},
+    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, MissedTickBehavior},
@@ -49,14 +52,41 @@ const RECHECK: Duration = Duration::from_secs(60);
 
 type Events = notify::Result<Event>;
 
+/// What the watch's channel carries: a system watcher's event, or a file the server wrote itself.
+enum Change {
+    System(Events),
+    Written(PathBuf),
+}
+
 /// The watchers on the added directories, one each, shared by the handlers that add and remove
 /// them.
 #[derive(Clone)]
 pub struct FolderWatch {
-    /// Where every watcher sends its events; `None` when nothing watches.
-    events: Option<mpsc::UnboundedSender<Events>>,
+    /// Where every watcher sends its events, and the server its own writes; `None` when nothing
+    /// watches.
+    events: Option<mpsc::UnboundedSender<Change>>,
     watched: Arc<Mutex<BTreeMap<i64, Watched>>>,
+    /// The folders uploads are being written into, each with how many.
+    uploads: Arc<Mutex<BTreeMap<PathBuf, usize>>>,
     tickets: Arc<AtomicU64>,
+}
+
+/// An upload under way into a folder, which counts as changing until this is dropped.
+pub struct Uploading {
+    uploads: Arc<Mutex<BTreeMap<PathBuf, usize>>>,
+    folder: PathBuf,
+}
+
+impl Drop for Uploading {
+    fn drop(&mut self) {
+        let mut uploads = lock(&self.uploads);
+        if let Some(count) = uploads.get_mut(&self.folder) {
+            *count -= 1;
+            if *count == 0 {
+                uploads.remove(&self.folder);
+            }
+        }
+    }
 }
 
 /// An added directory as the watch knows it.
@@ -134,7 +164,12 @@ impl FolderWatch {
         for (id, root) in directories {
             watch.register(id, root, false);
         }
-        tokio::spawn(drive(events, Arc::clone(&watch.watched), scans.clone()));
+        tokio::spawn(drive(
+            events,
+            Arc::clone(&watch.watched),
+            Arc::clone(&watch.uploads),
+            scans.clone(),
+        ));
         tokio::spawn(keep_watching(watch.clone(), scans));
         watch
     }
@@ -144,12 +179,13 @@ impl FolderWatch {
         FolderWatch {
             events: None,
             watched: Arc::default(),
+            uploads: Arc::default(),
             tickets: Arc::default(),
         }
     }
 
     /// A watch whose events go to the channel returned with it, which nothing reads yet.
-    fn with_events() -> (FolderWatch, mpsc::UnboundedReceiver<Events>) {
+    fn with_events() -> (FolderWatch, mpsc::UnboundedReceiver<Change>) {
         let (sender, events) = mpsc::unbounded_channel();
         let watch = FolderWatch {
             events: Some(sender),
@@ -202,6 +238,35 @@ impl FolderWatch {
         lock(&self.watched)
             .get(&id)
             .is_some_and(|watched| matches!(watched.state, State::Watching(_)) && !watched.lost)
+    }
+
+    /// Hands the file the server wrote at `path` to the scans of changes, as a system's event
+    /// would be, whether or not the system watches its directory. Answers whether a directory the
+    /// watch knows holds it: if none does, its scan is the caller's to queue.
+    pub fn written(&self, path: PathBuf) -> bool {
+        let Some(events) = &self.events else {
+            return false;
+        };
+        let known = lock(&self.watched)
+            .values()
+            .any(|watched| path.starts_with(&watched.root));
+        known && events.send(Change::Written(path)).is_ok()
+    }
+
+    /// Counts `folder` as changing while the answer lives, so the scan of a batch of uploads
+    /// waits for its last file — up to `LONGEST`, as a copy's does.
+    pub fn uploading(&self, folder: PathBuf) -> Uploading {
+        *lock(&self.uploads).entry(folder.clone()).or_default() += 1;
+        Uploading {
+            uploads: Arc::clone(&self.uploads),
+            folder,
+        }
+    }
+
+    /// Whether an upload into `folder` is under way.
+    #[cfg(test)]
+    pub fn uploading_into(&self, folder: &Path) -> bool {
+        lock(&self.uploads).contains_key(folder)
     }
 
     /// Marks every directory without a check under way as checked; answers each one's id and
@@ -289,7 +354,11 @@ impl FolderWatch {
             Seen::Present { identity, .. } => identity,
             Seen::Missing => None,
         };
-        let started = notify::recommended_watcher(events.clone()).and_then(|mut watcher| {
+        let events = events.clone();
+        let handler = move |event: Events| {
+            let _ = events.send(Change::System(event));
+        };
+        let started = notify::recommended_watcher(handler).and_then(|mut watcher| {
             watcher
                 .watch(&root, RecursiveMode::Recursive)
                 .map(|()| watcher)
@@ -419,18 +488,20 @@ fn ends_watch(event: &Event, root: &Path) -> bool {
     ) && event.paths.iter().any(|path| path == root)
 }
 
-/// Turns the watchers' events into scans: each folder that changed is queued once it rested.
+/// Turns the watchers' events and the server's own writes into scans: each folder that changed is
+/// queued once it rested, a folder with an upload under way counting as changing.
 async fn drive(
-    mut events: mpsc::UnboundedReceiver<Events>,
+    mut changes: mpsc::UnboundedReceiver<Change>,
     watched: Arc<Mutex<BTreeMap<i64, Watched>>>,
+    uploads: Arc<Mutex<BTreeMap<PathBuf, usize>>>,
     scans: ScanJobs,
 ) {
     let mut debounce = Debounce::default();
     loop {
         let wake = debounce.next_due();
         tokio::select! {
-            received = events.recv() => match received {
-                Some(Ok(event)) => {
+            received = changes.recv() => match received {
+                Some(Change::System(Ok(event))) => {
                     let roots: Vec<PathBuf> = {
                         let mut watched = lock(&watched);
                         for entry in watched.values_mut() {
@@ -445,20 +516,87 @@ async fn drive(
                         debounce.record(folder, now);
                     }
                 }
-                Some(Err(error)) => warn!("watching the directories: {error}"),
+                Some(Change::Written(path)) => {
+                    if let Some(folder) = folder_of(&path, &roots_of(&watched), false) {
+                        debounce.record(folder, Instant::now());
+                    }
+                }
+                Some(Change::System(Err(error))) => warn!("watching the directories: {error}"),
                 // Every watcher is gone.
                 None => return,
             },
             () = sleep_until(wake) => {
                 let now = Instant::now();
                 let changing = still_changing(debounce.to_check(now), CALL_LIMIT, changed_recently).await;
-                let due = debounce.due(now, |folder| changing.contains(folder));
+                let uploading: Vec<PathBuf> = lock(&uploads).keys().cloned().collect();
+                let due = debounce.due(now, |folder| {
+                    changing.contains(folder)
+                        || uploading
+                            .iter()
+                            .any(|upload| upload.starts_with(folder) || folder.starts_with(upload))
+                });
+                let due = readable(due, roots_of(&watched), CALL_LIMIT, nearest_folder).await;
                 if let Some(scope) = due.into_iter().map(ScanScope::folder).reduce(ScanScope::merge) {
                     scans.queue(scope, ScanTrigger::Watcher);
                 }
             }
         }
     }
+}
+
+/// The roots of the directories `watched` holds.
+fn roots_of(watched: &Mutex<BTreeMap<i64, Watched>>) -> Vec<PathBuf> {
+    lock(watched)
+        .values()
+        .map(|entry| entry.root.clone())
+        .collect()
+}
+
+/// Each of `folders` as `resolve` makes it a folder a scan reads, asked on the blocking pool within
+/// `limit`. When the drive doesn't answer, the folder holding each: an entry [`folders_of`] took
+/// for a new folder may be a file, which a scan of a folder must never be given.
+async fn readable(
+    folders: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
+    limit: Duration,
+    resolve: fn(&Path, &[PathBuf]) -> PathBuf,
+) -> Vec<PathBuf> {
+    if folders.is_empty() {
+        return folders;
+    }
+    let holders = folders
+        .iter()
+        .map(|folder| match folder.parent() {
+            Some(parent) if !roots.contains(folder) => parent.to_path_buf(),
+            _ => folder.clone(),
+        })
+        .collect();
+    match within(limit, move || {
+        folders
+            .iter()
+            .map(|folder| resolve(folder, &roots))
+            .collect()
+    })
+    .await
+    {
+        Call::Returned(folders) => folders,
+        Call::Panicked | Call::TookTooLong => holders,
+    }
+}
+
+/// `path` when it is a real folder — a symlink is none, as the scan follows none — or one of the
+/// `roots`, else the nearest such folder above it; `path` itself when no root holds it.
+fn nearest_folder(path: &Path, roots: &[PathBuf]) -> PathBuf {
+    let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+        return path.to_path_buf();
+    };
+    path.ancestors()
+        .take_while(|folder| folder.starts_with(root))
+        .find(|folder| {
+            folder == root || fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.is_dir())
+        })
+        .unwrap_or(root.as_path())
+        .to_path_buf()
 }
 
 /// Which of `folders` `check` finds changing, asked on the blocking pool within `limit`. Folders
@@ -491,8 +629,9 @@ async fn sleep_until(wake: Option<Instant>) {
 }
 
 /// The folders a scan reads for `event`, each in one of the directories at `roots`: the folder
-/// that holds each changed entry, so a new folder is read whole. When events were lost, the
-/// directories they were lost in — or every one, when the system can't say which.
+/// that holds each changed entry — or the entry itself when it is new or renamed there, as it may
+/// be a folder, read whole on its own; [`readable`] tells before the scan. When events were lost,
+/// the directories they were lost in — or every one, when the system can't say which.
 fn folders_of(event: &Event, roots: &[PathBuf]) -> Vec<PathBuf> {
     if event.need_rescan() {
         let named: Vec<PathBuf> = roots
@@ -518,17 +657,21 @@ fn folders_of(event: &Event, roots: &[PathBuf]) -> Vec<PathBuf> {
     ) {
         return Vec::new();
     }
+    // Windows reports a new folder as `Create(Any)`, and every system a moved one as a rename.
+    let entry = matches!(event.kind, EventKind::Create(kind) if kind != CreateKind::File)
+        || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
     event
         .paths
         .iter()
-        .filter_map(|path| folder_of(path, roots))
+        .filter_map(|path| folder_of(path, roots, entry))
         .collect()
 }
 
-/// The folder that holds `path`, or the root when `path` is one. `None` when it lies in no
-/// directory, is hidden or inside a hidden folder, is a download still running (`.part`), or
-/// isn't UTF-8 — a scan's scope goes out as JSON text.
-fn folder_of(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+/// The folder that holds `path`, or the root when `path` is one — or `path` itself for an `entry`
+/// that may be a new folder. `None` when it lies in no directory, is hidden or inside a hidden
+/// folder, is a download still running (`.part`), or isn't UTF-8 — a scan's scope goes out as JSON
+/// text.
+fn folder_of(path: &Path, roots: &[PathBuf], entry: bool) -> Option<PathBuf> {
     let root = roots.iter().find(|root| path.starts_with(root))?;
     let inside = path.strip_prefix(root).ok()?;
     let skipped = path.to_str().is_none()
@@ -541,24 +684,31 @@ fn folder_of(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
         return None;
     }
     match path.parent() {
+        _ if entry => Some(path.to_path_buf()),
         Some(parent) if path != root => Some(parent.to_path_buf()),
         _ => Some(root.clone()),
     }
 }
 
-/// Whether something in `folder` changed within the last `QUIET`: a file still being copied.
-fn changed_recently(folder: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return false;
-    };
+/// Whether something at `path` changed within the last `QUIET`: a file still being copied — the
+/// file itself, or one in the folder.
+fn changed_recently(path: &Path) -> bool {
     let now = SystemTime::now();
-    entries.flatten().any(|entry| {
-        !is_hidden(&entry.file_name())
-            && entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| now.duration_since(modified).is_ok_and(|age| age < QUIET))
-    })
+    let fresh = |metadata: &fs::Metadata| {
+        metadata
+            .modified()
+            .is_ok_and(|modified| now.duration_since(modified).is_ok_and(|age| age < QUIET))
+    };
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => fresh(&metadata),
+        Ok(_) => fs::read_dir(path).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                !is_hidden(&entry.file_name())
+                    && entry.metadata().is_ok_and(|metadata| fresh(&metadata))
+            })
+        }),
+        Err(_) => false,
+    }
 }
 
 /// The folders that changed and wait to be scanned.
@@ -782,18 +932,38 @@ mod tests {
     }
 
     #[test]
-    fn a_change_asks_for_the_folder_that_holds_it_and_a_change_of_the_root_for_the_root() {
+    fn a_change_asks_for_the_folder_holding_it_and_a_new_or_renamed_entry_for_itself() {
         let roots = [PathBuf::from("/books"), PathBuf::from("/comics")];
         let folders = |event: Event| folders_of(&event, &roots);
 
         assert_eq!(
-            folders(created(Path::new("/books/Manga/Berserk v01.cbz"))),
+            folders(event(
+                EventKind::Create(CreateKind::File),
+                Path::new("/books/Manga/Berserk v01.cbz")
+            )),
             [PathBuf::from("/books/Manga")]
         );
         assert_eq!(
-            folders(created(Path::new("/books/Manga"))),
+            folders(event(
+                EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Any)),
+                Path::new("/books/Manga/Berserk v01.cbz")
+            )),
+            [PathBuf::from("/books/Manga")]
+        );
+        for kind in [CreateKind::Folder, CreateKind::Any, CreateKind::Other] {
+            assert_eq!(
+                folders(event(EventKind::Create(kind), Path::new("/books/Manga"))),
+                [PathBuf::from("/books/Manga")],
+                "a new folder is read on its own, not with everything beside it: {kind:?}"
+            );
+        }
+        assert_eq!(
+            folders(event(
+                EventKind::Remove(RemoveKind::Folder),
+                Path::new("/books/Manga")
+            )),
             [PathBuf::from("/books")],
-            "a new folder is read with the one holding it"
+            "a removed folder is read with the one that held it"
         );
         assert_eq!(
             folders(event(
@@ -816,7 +986,77 @@ mod tests {
         .add_path(PathBuf::from("/comics/new.cbz"));
         assert_eq!(
             folders(renamed),
-            [PathBuf::from("/books/Manga"), PathBuf::from("/comics")]
+            [
+                PathBuf::from("/books/Manga/old.cbz"),
+                PathBuf::from("/comics/new.cbz")
+            ],
+            "either side may be a folder; `readable` tells before the scan"
+        );
+    }
+
+    #[test]
+    fn an_entry_is_read_as_the_nearest_real_folder_at_or_above_it_inside_its_directory() {
+        let dir = TempDir::new();
+        let book = dir.write("Manga/Berserk/Berserk v01.cbz", b"archive");
+        let root = canonical(&dir);
+        let roots = [root.clone()];
+        let book = root.join(book.strip_prefix(dir.path()).unwrap());
+
+        assert_eq!(
+            nearest_folder(&root.join("Manga/Berserk"), &roots),
+            root.join("Manga/Berserk")
+        );
+        assert_eq!(nearest_folder(&book, &roots), root.join("Manga/Berserk"));
+        assert_eq!(
+            nearest_folder(&root.join("Manga/Gone/Deeper"), &roots),
+            root.join("Manga"),
+            "a folder removed again is read with the nearest one still there"
+        );
+        assert_eq!(nearest_folder(&root, &roots), root);
+        assert_eq!(
+            nearest_folder(Path::new("/elsewhere/Saga"), &roots),
+            PathBuf::from("/elsewhere/Saga"),
+            "in no directory: the scan leaves it out"
+        );
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            nearest_folder(&root.join("Manga"), &roots),
+            root,
+            "never above the root, even with the root gone"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_no_folder_of_its_own_to_read() {
+        let dir = TempDir::new();
+        dir.write("Manga/Berserk/Berserk v01.cbz", b"archive");
+        let root = canonical(&dir);
+        std::os::unix::fs::symlink(root.join("Manga/Berserk"), root.join("Manga/Linked")).unwrap();
+
+        assert_eq!(
+            nearest_folder(&root.join("Manga/Linked"), std::slice::from_ref(&root)),
+            root.join("Manga")
+        );
+    }
+
+    fn slow(path: &Path, _: &[PathBuf]) -> PathBuf {
+        std::thread::sleep(Duration::from_millis(500));
+        path.to_path_buf()
+    }
+
+    #[tokio::test]
+    async fn a_drive_that_doesnt_answer_has_each_entry_read_with_its_holder() {
+        let roots = vec![PathBuf::from("/books")];
+        let entries = vec![
+            PathBuf::from("/books/Manga/Berserk v01.cbz"),
+            PathBuf::from("/books"),
+        ];
+
+        assert_eq!(
+            readable(entries, roots, Duration::from_millis(20), slow).await,
+            [PathBuf::from("/books/Manga"), PathBuf::from("/books")],
+            "a file is never a scan's folder; the root stays the root"
         );
     }
 
@@ -895,21 +1135,33 @@ mod tests {
         rested(&folder.join(".DS_Store"));
 
         assert!(changed_recently(&folder));
+        assert!(changed_recently(&book), "a file by its own time");
         rested(&book);
         dir.write("Manga/.DS_Store", b"finder again");
         assert!(!changed_recently(&folder), "a hidden file doesn't count");
+        assert!(!changed_recently(&book));
         assert!(!changed_recently(&dir.path().join("Gone")));
     }
 
-    /// Runs the task that turns events into scans, on the directory at `root` with the id 1,
-    /// queueing into a `ScanJobs` without a worker; answers the channel it reads and the jobs.
-    fn driven(root: &Path) -> (mpsc::UnboundedSender<Events>, ScanJobs, FolderWatch) {
+    /// Runs the task that turns changes into scans, on the directory at `root` with the id 1 —
+    /// known to the watch, not watched by the system — queueing into a `ScanJobs` without a
+    /// worker; answers the channel it reads, the jobs and the watch.
+    fn driven(root: &Path) -> (mpsc::UnboundedSender<Change>, ScanJobs, FolderWatch) {
         let scans = ScanJobs::without_worker();
-        let watch = FolderWatch::off();
+        let (watch, changes) = FolderWatch::with_events();
         watch.register(1, root.to_path_buf(), false);
-        let (sender, events) = mpsc::unbounded_channel();
-        tokio::spawn(drive(events, Arc::clone(&watch.watched), scans.clone()));
+        tokio::spawn(drive(
+            changes,
+            Arc::clone(&watch.watched),
+            Arc::clone(&watch.uploads),
+            scans.clone(),
+        ));
+        let sender = watch.events.clone().expect("a watch with a channel");
         (sender, scans, watch)
+    }
+
+    fn system(event: Event) -> Change {
+        Change::System(Ok(event))
     }
 
     fn by_the_watcher(folder: PathBuf) -> Option<PendingScan> {
@@ -928,10 +1180,10 @@ mod tests {
         let (sender, scans, _) = driven(&root);
 
         sender
-            .send(Ok(created(&root.join("Manga/Berserk v01.cbz"))))
+            .send(system(created(&root.join("Manga/Berserk v01.cbz"))))
             .unwrap();
         sender
-            .send(Ok(event(
+            .send(system(event(
                 EventKind::Access(AccessKind::Any),
                 &root.join("Comics/Saga v01.cbz"),
             )))
@@ -951,7 +1203,7 @@ mod tests {
         let (sender, scans, _) = driven(&root);
 
         sender
-            .send(Ok(created(&root.join("Downloads/Berserk v01.cbz"))))
+            .send(system(created(&root.join("Downloads/Berserk v01.cbz"))))
             .unwrap();
         tokio::time::sleep(seconds(299)).await;
         assert_eq!(scans.status().pending, None, "its file keeps a fresh time");
@@ -960,6 +1212,191 @@ mod tests {
         assert_eq!(
             scans.status().pending,
             by_the_watcher(root.join("Downloads"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_or_moved_folder_is_scanned_on_its_own_and_a_file_moved_in_with_its_folder() {
+        let dir = TempDir::new();
+        for book in ["Saga/Saga v01.cbz", "Manga/Berserk v02.cbz"] {
+            rested(&dir.write(book, b"archive"));
+        }
+        let root = canonical(&dir);
+        let (sender, scans, _) = driven(&root);
+
+        sender
+            .send(system(event(
+                EventKind::Create(CreateKind::Folder),
+                &root.join("Saga"),
+            )))
+            .unwrap();
+        sender
+            .send(system(event(
+                EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+                &root.join("Manga/Berserk v02.cbz"),
+            )))
+            .unwrap();
+        tokio::time::sleep(seconds(11)).await;
+
+        assert_eq!(
+            scans.status().pending.map(|pending| pending.scope),
+            Some(ScanScope::Folders(BTreeSet::from([
+                root.join("Manga"),
+                root.join("Saga")
+            ]))),
+            "not the whole directory"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_folder_gone_before_its_scan_is_scanned_with_the_folder_that_held_it() {
+        let dir = TempDir::new();
+        rested(&dir.write("Manga/Berserk v01.cbz", b"archive"));
+        let root = canonical(&dir);
+        let (sender, scans, _) = driven(&root);
+
+        sender
+            .send(system(event(
+                EventKind::Create(CreateKind::Folder),
+                &root.join("Manga/Vol 1"),
+            )))
+            .unwrap();
+        tokio::time::sleep(seconds(11)).await;
+
+        assert_eq!(scans.status().pending, by_the_watcher(root.join("Manga")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_the_server_wrote_is_scanned_once_its_folder_rested_though_the_system_watches_nothing(
+    ) {
+        let dir = TempDir::new();
+        let book = dir.write("Berserk/Berserk v02.cbz", b"archive");
+        rested(&book);
+        let root = canonical(&dir);
+        let (_, scans, watch) = driven(&root);
+
+        assert!(!watch.watching(1));
+        assert!(watch.written(root.join("Berserk/Berserk v02.cbz")));
+        tokio::time::sleep(seconds(9)).await;
+        assert_eq!(scans.status().pending, None);
+        tokio::time::sleep(seconds(2)).await;
+
+        assert_eq!(scans.status().pending, by_the_watcher(root.join("Berserk")));
+        assert!(
+            !watch.written(PathBuf::from("/elsewhere/Saga v01.cbz")),
+            "in no directory it knows: the caller queues the scan"
+        );
+        assert!(!FolderWatch::off().written(root.join("Berserk/Berserk v02.cbz")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn uploads_every_five_seconds_make_one_scan_ten_seconds_after_the_last() {
+        let dir = TempDir::new();
+        let root = canonical(&dir);
+        let names = ["001.jpg", "002.jpg", "003.jpg", "004.jpg"];
+        for name in names {
+            rested(&dir.write(&format!("Dune/v02/{name}"), b"page"));
+        }
+        let (_, scans, watch) = driven(&root);
+
+        for name in names {
+            assert!(watch.written(root.join("Dune/v02").join(name)));
+            tokio::time::sleep(seconds(5)).await;
+            assert_eq!(scans.status().pending, None, "after {name}");
+        }
+        tokio::time::sleep(seconds(4)).await;
+        assert_eq!(scans.status().pending, None);
+        tokio::time::sleep(seconds(2)).await;
+
+        assert_eq!(
+            scans.status().pending,
+            by_the_watcher(root.join("Dune/v02"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_with_an_upload_under_way_waits_for_it_to_end() {
+        let dir = TempDir::new();
+        rested(&dir.write("Dune/v02/001.jpg", b"page"));
+        let root = canonical(&dir);
+        let (_, scans, watch) = driven(&root);
+
+        let uploading = watch.uploading(root.join("Dune/v02"));
+        let beside = watch.uploading(root.join("Dune/v02"));
+        assert!(watch.written(root.join("Dune/v02/001.jpg")));
+        drop(beside);
+        tokio::time::sleep(seconds(15)).await;
+        assert_eq!(scans.status().pending, None, "the next file is arriving");
+        drop(uploading);
+        tokio::time::sleep(seconds(6)).await;
+
+        assert_eq!(
+            scans.status().pending,
+            by_the_watcher(root.join("Dune/v02"))
+        );
+        assert!(lock(&watch.uploads).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_moved_into_a_folder_being_uploaded_into_waits_for_the_upload_too() {
+        let dir = TempDir::new();
+        rested(&dir.write("Dune/v02/001.jpg", b"page"));
+        let root = canonical(&dir);
+        let (sender, scans, watch) = driven(&root);
+
+        let uploading = watch.uploading(root.join("Dune/v02"));
+        // Another program's page, renamed into the folder: it waits on its own, read as its folder.
+        sender
+            .send(system(event(
+                EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+                &root.join("Dune/v02/001.jpg"),
+            )))
+            .unwrap();
+        tokio::time::sleep(seconds(15)).await;
+        assert_eq!(
+            scans.status().pending,
+            None,
+            "its folder is being uploaded into"
+        );
+        drop(uploading);
+        tokio::time::sleep(seconds(6)).await;
+
+        assert_eq!(
+            scans.status().pending,
+            by_the_watcher(root.join("Dune/v02"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_holds_back_the_folder_it_lies_in_for_five_minutes_at_most() {
+        let dir = TempDir::new();
+        rested(&dir.write("Dune/cover.jpg", b"image"));
+        rested(&dir.write("Vagabond/Vagabond v01.cbz", b"archive"));
+        let root = canonical(&dir);
+        let (sender, scans, watch) = driven(&root);
+
+        let _uploading = watch.uploading(root.join("Dune/v02"));
+        sender
+            .send(system(event(
+                EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Any)),
+                &root.join("Dune/cover.jpg"),
+            )))
+            .unwrap();
+        assert!(watch.written(root.join("Vagabond/Vagabond v01.cbz")));
+        tokio::time::sleep(seconds(11)).await;
+        assert_eq!(
+            scans.status().pending,
+            by_the_watcher(root.join("Vagabond")),
+            "only `Dune` holds the folder being written into"
+        );
+        tokio::time::sleep(seconds(290)).await;
+
+        assert_eq!(
+            scans.status().pending.map(|pending| pending.scope),
+            Some(ScanScope::Folders(BTreeSet::from([
+                root.join("Dune"),
+                root.join("Vagabond")
+            ])))
         );
     }
 
@@ -974,7 +1411,10 @@ mod tests {
         assert!(watch.watching(1));
         fs::write(root.join("Manga/Berserk v01.cbz"), b"archive").unwrap();
         let reported = tokio::time::timeout(seconds(20), async {
-            while let Some(event) = events.recv().await {
+            while let Some(change) = events.recv().await {
+                let Change::System(event) = change else {
+                    continue;
+                };
                 let event = event.expect("the watcher reports no error");
                 if folders_of(&event, std::slice::from_ref(&root)) == [root.join("Manga")] {
                     return true;
@@ -1100,7 +1540,7 @@ mod tests {
         lock(&watch.watched).get_mut(&1).unwrap().state = State::Watching(None);
 
         sender
-            .send(Ok(event(
+            .send(system(event(
                 EventKind::Remove(RemoveKind::Any),
                 &root.join("Manga/Berserk v01.cbz"),
             )))
@@ -1110,7 +1550,7 @@ mod tests {
 
         // How inotify reports an unmount.
         sender
-            .send(Ok(event(EventKind::Remove(RemoveKind::Other), &root)))
+            .send(system(event(EventKind::Remove(RemoveKind::Other), &root)))
             .unwrap();
         tokio::time::sleep(seconds(1)).await;
         assert!(lost() && !watch.watching(1));
@@ -1250,7 +1690,7 @@ mod tests {
 
     /// The watch on the directory at `root` with the id 1, looked at every minute; queues into a
     /// `ScanJobs` without a worker.
-    fn kept_watching(root: &Path) -> (FolderWatch, ScanJobs, mpsc::UnboundedReceiver<Events>) {
+    fn kept_watching(root: &Path) -> (FolderWatch, ScanJobs, mpsc::UnboundedReceiver<Change>) {
         let scans = ScanJobs::without_worker();
         let (watch, events) = FolderWatch::with_events();
         watch.register(1, root.to_path_buf(), false);

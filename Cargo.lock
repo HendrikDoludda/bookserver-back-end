@@ -2191,7 +2191,6 @@ dependencies = [
  "notify-types",
  "objc2-core-foundation",
  "objc2-core-services",
- "tokio",
  "walkdir",
  "windows-sys 0.61.2",
  "xxhash-rust",
