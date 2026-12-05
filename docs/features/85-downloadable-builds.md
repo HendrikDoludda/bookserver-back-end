@@ -1,6 +1,8 @@
 # Downloadable builds
 
-State: in progress
+State: blocked
+
+**Blocked:** its last check needs a Windows Pro machine (Windows Sandbox).
 
 A zip per platform — macOS (Intel and Apple Silicon in one), Windows x64, Linux x64 — holding
 the server, PDFium, a README, `LICENSE` and the licence notices, built by GitHub Actions for each version

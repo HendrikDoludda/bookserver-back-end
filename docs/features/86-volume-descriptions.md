@@ -1,6 +1,9 @@
 # Volume descriptions
 
-State: in progress
+State: blocked
+
+**Blocked:** the Metron and Comic Vine task waits for their live answers, at
+[65](65-comic-metadata.md)'s checks.
 
 Each book can carry a description of its own — what one volume or issue is about. The scan reads
 it from the file, and a series matched online fills its books' from the provider's issues or

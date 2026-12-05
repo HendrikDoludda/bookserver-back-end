@@ -2,25 +2,28 @@
 
 State: not started
 
-A user uploads a file from the frontend; the backend places it in the right series folder
-under the right name, then hands it to the scan, which catalogs it like any other file. The
-names it writes must parse back to the series, volume and chapter the uploader chose.
+An admin uploads files from the app into an added directory: they pick the directory and a
+folder path inside it, the server makes the missing folders and stores each file under its own
+name, and the watcher's scan catalogs it like any other file. Before anything is written the
+server previews what the scan will make of each name, so a badly named file is renamed first.
+Several files at once are [60](60-bulk-upload.md), browsing for the folder is
+[61](61-folder-picker.md).
 
 ## Build
-- [ ] ? h · Enable axum's `multipart` feature and add the upload endpoint, gated per the who-may-upload decision; raise axum's 2 MB `DefaultBodyLimit` on this route only, not globally [BE]
-- [ ] ? h · Stream each upload to a temp file on the target drive (`field.chunk()` in a loop — `field.bytes()` would hold a whole CBZ in memory), then `rename` it into place; a same-drive rename is atomic, so no partial file ever appears at the final path [BE]
-- [ ] ? h · The backend decides folder and name from the shared naming convention, and the name must parse back through the scanner's `parse_name` to the same series, volume, chapter and page: keyword and number joined by nothing or by one space, `_`, `.` or `-`; a chapter may be a decimal one, such as `c01.5` [BE]
-- [ ] ? h · Hand the written file to the scan job (`ScanJobs`), which catalogs it like any other file — never insert its row here, which would race the folder watcher (`FolderWatch`) [BE]
-- [ ] ? h · Refuse any write outside the chosen scannable root: sanitise user-supplied segments (series name, title), canonicalise the final path, and check it lies inside the root [BE]
-- [ ] ? h · On a name collision, add a timestamp suffix instead of overwriting, and email the uploader (their `users.email`) the new name — per the rename-suffix decision [BE]
-- [ ] ? h · Check the free space of the target drive before writing (no crate for this yet — e.g. `fs2::available_space`); if the file won't fit, write nothing and email the uploader [BE]
-- [ ] ? h · Without an SMTP config, handle the rename and out-of-space notices per the no-SMTP decision [BE]
-- [ ] ? h · Rename and out-of-space email text from the translation catalog's `email` namespace, in the uploader's language (`db_translations::recipient_locale`) [BE]
-- [ ] ? h · "Where to store this + metadata" dialog, its field set picked from the library type: books and comics get series, volume and chapter (chapter only when uploading a single chapter) [FE]
-- [ ] ? h · Drag a file into a series view to upload it [FE]
-
-## Open decisions
-- [ ] Who may upload — any logged-in user, or admins only? — blocks: the upload endpoint. Suggested: any logged-in user (`AuthSession`); `AdminSession` if write access should start narrow.
-- [ ] How does a renamed file survive the title parser? `parse_name` keeps everything except the three regex matches, so a `…_1736451200` suffix ends up in the title and resolves to a new series — blocks: collisions. Suggested: teach the parser to strip a recognised timestamp token — the naming convention is a shared spec, so both halves may know it.
-- [ ] Without SMTP, what happens to the rename and out-of-space notices? — blocks: the no-SMTP task. Suggested: ingest anyway and report it in the HTTP response and the log — the email is a courtesy, not the record.
-- [ ] What does uploading image pages mean? — blocks: handing the upload to the scan. Suggested: an image comic is uploaded as a folder of pages and stored as that folder; single loose images are refused.
+- [ ] 2 h · The scanner's pieces shared with uploads: `book_format` `pub(crate)`; `parsed_name_at(path, format)` building the private `Found`, so the walk and the preview parse through one function; `series_for`'s lookup split out as `series_by_title(conn, title, directory_id)`; `natural_order`, `within`, `Call` and `CALL_LIMIT` `pub(crate)` [BE]
+- [ ] 2 h · `routes/uploads.rs`, the name rules: a folder the server makes and every file name is 1–255 bytes, not `.` or `..`, with no leading `.`, not `@eaDir`, without `\ / : * ? " < > |` or a control or bidi character, ending in no space or dot, and no Windows device name (`CON`, `CONIN$`, `COM0`–`COM9`, `LPT¹`… in any case, with any extension); an existing folder only has to be a real, visible folder; at most 16 levels and 1024 bytes in all; only what the scan reads — PDF, EPUB, CBZ, JPEG, PNG and WebP pages, and `ComicInfo.xml` into a folder of pages [BE]
+- [ ] 2 h · `UploadError`, one variant per key, with English and German texts: 400 `invalid_folder_name`, `invalid_file_name`, `unsupported_file_type`, `pages_in_root`, `empty_file`, `upload_incomplete`; 404 `not_found`; 409 `not_a_folder`, `folder_ambiguous`, `file_taken`, `folder_holds_books`, `folder_holds_pages`, `folder_not_writable`; 411 `length_required`; 413 `file_too_large`; 503 `directory_unavailable`; 507 `insufficient_storage` [BE]
+- [ ] 2 h · A folder resolved without writing: the directory's root a real folder — not a symlink, and not empty while the catalog holds its books (else 503 `directory_unavailable`); each typed name matched in its parent, the exact name first, else the one entry with its `match_key` (several: 409 `folder_ambiguous`); a missing name is new and takes the full rules; every file-system call under `within` [BE]
+- [ ] 3.5 h · `POST /directories/{id}/upload_previews` with `{"folder", "names"}`, up to 500 names (`AdminSession`): each name's problem — the rules, its kind, taken (folded, against the folder and the names before it), pages and books mixed — or what the scan will make of it: the series it joins under its current name, or a new one, with volume and chapter; page images answer as their folder's book; the answer carries the room left on the drive. Its test: a scan of the same file stores the series the preview named [BE]
+- [ ] 0.5 h · `fs4` for the free space; CLAUDE.md's Stack names it, and the Windows release build is checked [BE]
+- [ ] 1 h · Migration 0025 `upload_staging (path, started_at)`: a staging file's path is noted until it is placed or deleted; at start a background task deletes what a crash left, and its row [DB] [BE]
+- [ ] 4 h · `PUT /directories/{id}/files/{*path}` (`AdminSession`), the file as the raw body. Before a byte is read: the path resolved, missing folders made, `Content-Length` required (411; 0 → `empty_file`), no `Content-Encoding`, and the room — the file fits beside the uploads already running, and on the data folder's drive leaves 1 GiB. The body streamed into a hidden staging file in the target folder, 1 MiB at a time under `within`; 2 minutes without a byte or a wrong length → `upload_incomplete`, a full disk or quota → 507, too large for the file system → 413, no permission → `folder_not_writable`; synced to disk; deleted by a guard on any failure; on Unix 0666 minus the umask [BE]
+- [ ] 2 h · Placing it, under a lock on its folder: the folder rules, the folded name and the directory's row read again (gone meanwhile → 404); the name claimed with an exclusive create and the file renamed over the claim (on Windows tried three times); a taken name → 409 `file_taken`, never an overwrite; a failure removes the folders the request made while still empty; 201 with the path inside the directory, joined by `/`; one `info!` per stored file [BE]
+- [ ] 2 h · The watcher's channel carries the server's own writes beside the system's events: an upload joins the debounce — one scan of its folder once it has rested 10 s, under the 5-minute cap — a directory the system doesn't watch is queued directly, and a folder with an upload running counts as changing; the upload never writes a book row [BE]
+- [ ] 1 h · A new folder that still exists is scanned on its own, not with the folder holding it (`folder_of`) — a removed one still is — so a new series folder in a directory's root no longer walks the whole directory [BE]
+- [ ] 0.5 h · `ARCHITECTURE.md`: the upload rules under Files, the raw body as `JsonBody`'s exception, uploads joining the server's own scans, Email without upload notices [BE]
+- [ ] 1 h · Picking files (`file_selector`), with the macOS entitlement `com.apple.security.files.user-selected.read-only` in both entitlements files [FE]
+- [ ] 2 h · `ApiClient.upload`: a streamed `PUT` with `Content-Length`, timed out per gap between chunks, with its progress, through `authorized` — whose repeat after a 401 opens the file again [FE]
+- [ ] 4 h · Manage → Upload: the directory and the folder; a picked file's preview or problem, Rename (previewed again) and Remove; Upload with progress, ending uploaded or refused with its text; after a broken connection the file is previewed again — taken means it arrived [FE]
+- [ ] 0.5 h · Check by hand: a CBZ uploaded into a new folder shows in its series some 15 s later; a badly named file previews as a new series and is renamed first; a taken name is refused; a page folder becomes one book; the German texts
+- [ ] 0.5 h · Check by hand: uploads onto an SMB share and an exFAT drive on the Mac, a 2 GB PDF through `tailscale serve` from another Mac, a phone locked mid-upload, a nearly full drive

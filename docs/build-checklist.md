@@ -10,6 +10,7 @@
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
 | Two-page spreads | F1 | completed | [88-two-page-spreads](features/88-two-page-spreads.md) |
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
+| Next volume button | F1 | not started | [100-next-volume](features/100-next-volume.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
@@ -19,20 +20,20 @@
 | Sorting, filtering, paging & A–Z bar | 3 | completed | [42-sorting-filtering-and-paging](features/42-sorting-filtering-and-paging.md) |
 | Book metadata | 3 | completed | [63-book-metadata](features/63-book-metadata.md) |
 | Manga metadata | 3 | completed | [64-manga-metadata](features/64-manga-metadata.md) |
-| Comic metadata | 3 | in progress | [65-comic-metadata](features/65-comic-metadata.md) |
+| Comic metadata | 3 | blocked | [65-comic-metadata](features/65-comic-metadata.md) |
 | Manual metadata editing | 3 | completed | [66-manual-metadata-editing](features/66-manual-metadata-editing.md) |
-| Downloadable builds | 3 | in progress | [85-downloadable-builds](features/85-downloadable-builds.md) |
-| Volume descriptions | 3 | in progress | [86-volume-descriptions](features/86-volume-descriptions.md) |
+| Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
+| Volume descriptions | 3 | blocked | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |
 | Merge series | 3 | completed | [97-merge-series](features/97-merge-series.md) |
 | Authors from files | 3 | completed | [98-authors-from-files](features/98-authors-from-files.md) |
 | File upload & ingestion | 4 | not started | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
 | Backend admin web view | 4 | not started | [06-admin-web-view](features/06-admin-web-view.md) |
-| Theming & branding | 4 | not started | [08-theming-and-branding](features/08-theming-and-branding.md) |
+| Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
 | Sensitive content flag | 4 | not started | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
 | Translation editor | 4 | not started | [56-translation-editor](features/56-translation-editor.md) |
 | Bulk upload | 4 | not started | [60-bulk-upload](features/60-bulk-upload.md) |
-| Series picker for uploads | 4 | not started | [61-series-picker](features/61-series-picker.md) |
+| Folder picker for uploads | 4 | not started | [61-folder-picker](features/61-folder-picker.md) |
 | Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Safe schema upgrades | 5 | not started | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |

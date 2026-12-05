@@ -1,6 +1,9 @@
 # Comic metadata
 
-State: in progress
+State: blocked
+
+**Blocked:** its missing information needs live calls with a Metron token and a Comic Vine key,
+at the testing session.
 
 Comic libraries get their metadata from Wikidata ([63](63-book-metadata.md)), Metron or Comic
 Vine, through the [metadata enrichment](09-metadata-enrichment.md) flow. Metron and Comic Vine

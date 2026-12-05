@@ -15,4 +15,6 @@ open internet lives in [54](54-public-exposure-hardening.md).
 - [ ] ? h · Run `cargo audit` (`cargo install cargo-audit`) as a development step, later in CI [BE]
 - [ ] ? h · Upgrade a password hash on login when its stored Argon2 parameters differ from the current defaults — `validate_submitted_password` already parses the PHC string; re-hash while the plaintext is still in scope (low priority) [BE]
 - [ ] ? h · Configure CORS (`tower_http::cors::CorsLayer`, no new crate) once a browser client on another origin calls the API [BE]
+- [ ] ? h · Open served files, and place uploads ([05](05-uploads-and-ingestion.md)), through folder handles on Unix (`openat`/`renameat`), so a folder swapped for a symlink between the check and the open can't redirect a read or a write; Windows keeps today's check (`served_files.rs` `inside`) [BE]
+- [ ] ? h · Answer only requests whose `Host` is allowed — `localhost`, the server's own addresses, its Tailscale name — so a site that rebinds its name to the server's address (DNS rebinding) can't call it from an admin's browser [BE]
 - [ ] ? h · Check by hand: `ls -l` shows `-rw-------` on the SQLite file, and another local user can't read it

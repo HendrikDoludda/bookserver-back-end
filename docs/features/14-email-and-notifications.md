@@ -2,10 +2,9 @@
 
 State: in progress
 
-One sender that every email goes through: today the verification, password-reset and
-email-change codes, later the [upload notices](05-uploads-and-ingestion.md). Plain-text bodies; the `SMTP_*`
-environment variables configure it, or an admin in the app, whose settings win; without either,
-email is off.
+One sender that every email goes through: the verification, password-reset and email-change
+codes. Plain-text bodies; the `SMTP_*` environment variables configure it, or an admin in the
+app, whose settings win; without either, email is off.
 
 ## Build
 - [x] 1 h · Fix the recipient: `.to(vec![username, email])` turns the username into a second recipient address, so every verification and reset mail gets a bogus extra recipient that the SMTP server may reject — pass the name/address pair `.to((username, email))` [BE]
