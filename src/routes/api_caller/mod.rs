@@ -11,4 +11,5 @@ pub mod metadata;
 pub mod scans;
 pub mod settings;
 pub mod totp;
+pub mod uploads;
 pub mod users;

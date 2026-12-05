@@ -1,0 +1,70 @@
+//! The bodies of the upload routes: the folders inside an added directory, and what the scan will
+//! make of files before they are sent.
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /directories/{id}/folders`' query string: the folder whose folders are listed, `/` between
+/// its names; left out for the directory's own folder.
+#[derive(Debug, Default, Deserialize)]
+pub struct FolderQuery {
+    #[serde(default)]
+    pub path: String,
+}
+
+/// `POST /directories/{id}/upload_previews`' body: the folder the files go into, as
+/// [`FolderQuery`]'s `path`, and their names.
+#[derive(Debug, Deserialize)]
+pub struct UploadPreviewRequest {
+    #[serde(default)]
+    pub folder: String,
+    pub names: Vec<String>,
+}
+
+/// What the scan will make of each file of a preview, in the order they were sent, and the room
+/// uploads into the folder have.
+#[derive(Debug, Serialize)]
+pub struct UploadPreview {
+    /// The bytes uploads into the folder may still take on its drive.
+    pub room: u64,
+    pub files: Vec<FilePreview>,
+}
+
+/// One file of a preview: why its upload would be refused, or the book the scan will make of it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FilePreview {
+    Refused {
+        name: String,
+        /// The error key its upload would answer.
+        problem: &'static str,
+    },
+    Accepted {
+        name: String,
+        kind: FileKind,
+        /// The book's title as the scan reads it from the names; a new series is named after it.
+        title: String,
+        /// The series the book joins, under its current name; `None` when it starts a new one.
+        series: Option<PreviewSeries>,
+        volume: Option<i64>,
+        chapter: Option<f64>,
+    },
+}
+
+/// What a file is to the scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    /// A PDF, EPUB or CBZ: a book of its own.
+    Book,
+    /// A page image: a page of its folder's book.
+    Page,
+    /// A folder of pages' `ComicInfo.xml`, read with its pages.
+    ComicInfo,
+}
+
+/// The series a previewed book joins.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PreviewSeries {
+    pub id: i64,
+    pub name: String,
+}

@@ -33,7 +33,7 @@
 | Sensitive content flag | 4 | in progress | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
 | Translation editor | 4 | not started | [56-translation-editor](features/56-translation-editor.md) |
 | Bulk upload | 4 | not started | [60-bulk-upload](features/60-bulk-upload.md) |
-| Folder picker for uploads | 4 | not started | [61-folder-picker](features/61-folder-picker.md) |
+| Folder picker for uploads | 4 | in progress | [61-folder-picker](features/61-folder-picker.md) |
 | Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Safe schema upgrades | 5 | not started | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |

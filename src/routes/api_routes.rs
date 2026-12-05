@@ -44,6 +44,7 @@ use crate::{
             disable_totp, finalize_totp_set_up, renew_totp_recovery_codes, sign_in_totp,
             sign_in_totp_with_recovery_code, totp_start_set_up, totp_status,
         },
+        uploads::{list_folders, preview_uploads},
         users::{list_users, update_user},
     },
 };
@@ -136,6 +137,8 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/directories", get(list_directories).post(add_directory))
         .route("/directories/{id}", delete(remove_directory))
         .route("/directories/{id}/scan", post(scan_directory))
+        .route("/directories/{id}/folders", get(list_folders))
+        .route("/directories/{id}/upload_previews", post(preview_uploads))
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/metadata/providers", get(list_metadata_providers))
@@ -1615,6 +1618,216 @@ mod tests {
             })
             .unwrap();
         assert_eq!(paths, ["/books"], "a member adds and removes nothing");
+    }
+
+    /// A directory row for `folder`, canonical as adding it stores it; answers its id.
+    fn added_directory(temp: &TempDatabase, folder: &std::path::Path) -> i64 {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO directories (path) VALUES (?1)",
+                    [canonical(folder)],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admin_browses_a_directory_s_folders_in_natural_order() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let files = TempDir::new();
+        for name in [
+            "Berserk/Vol 10/001.jpg",
+            "Berserk/Vol 2/001.jpg",
+            "Berserk/.hidden/001.jpg",
+            "Dune/Dune.epub",
+            "Saga v01.cbz",
+        ] {
+            files.write(name, b"file");
+        }
+        let directory = added_directory(&temp, files.path());
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let folders = |query: &str| format!("/api/v1/directories/{directory}/folders{query}");
+
+        for (query, expected) in [
+            ("", serde_json::json!(["Berserk", "Dune"])),
+            ("?path=berserk", serde_json::json!(["Vol 2", "Vol 10"])),
+            ("?path=Berserk%2FVol%202", serde_json::json!([])),
+        ] {
+            let (status, _, body) =
+                call(&app, authorized("GET", &folders(query), &admin, None)).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            assert_eq!(json(&body), expected, "{query}");
+        }
+        for (uri, expected_status, key) in [
+            (
+                folders("?path=Vagabond"),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                folders("?path=.."),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_name",
+            ),
+            (
+                folders("?path=Saga%20v01.cbz"),
+                StatusCode::CONFLICT,
+                "not_a_folder",
+            ),
+            (
+                format!("/api/v1/directories/{}/folders", directory + 1),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+        ] {
+            let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
+            assert_eq!(status, expected_status, "{uri}");
+            assert_eq!(json(&body), serde_json::json!({ "error": key }), "{uri}");
+        }
+        let (status, _, body) = call(&app, authorized("GET", &folders(""), &member, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json(&body), serde_json::json!({ "error": "forbidden" }));
+    }
+
+    #[tokio::test]
+    async fn an_admin_previews_uploads_and_each_file_answers_on_its_own() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let files = TempDir::new();
+        let stored = files.write("Berserk/Berserk v01.cbz", b"cbz");
+        let directory = added_directory(&temp, files.path());
+        let berserk = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO series (name, match_key) VALUES ('Berserk (Dark Horse)', 'berserk')",
+                    [],
+                )
+                .unwrap();
+                let series = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, series, \
+                     directory_id) VALUES ('Berserk', 'Unknown Author', 'cbz', 'Unknown', '', ?1, ?2, ?3)",
+                    rusqlite::params![canonical(&stored), series, directory],
+                )
+                .unwrap();
+                Ok(series)
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/directories/{directory}/upload_previews");
+        let preview = |folder: &str, names: serde_json::Value| {
+            Some(serde_json::json!({ "folder": folder, "names": names }))
+        };
+
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "POST",
+                &uri,
+                &admin,
+                preview(
+                    "Berserk",
+                    serde_json::json!(["Berserk v02 c10.5.cbz", "berserk V01.CBZ", "001.jpg"]),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = json(&answer);
+        assert!(answer["room"].is_u64(), "{answer}");
+        assert_eq!(
+            answer["files"],
+            serde_json::json!([
+                {
+                    "name": "Berserk v02 c10.5.cbz",
+                    "kind": "book",
+                    "title": "Berserk",
+                    "series": { "id": berserk, "name": "Berserk (Dark Horse)" },
+                    "volume": 2,
+                    "chapter": 10.5,
+                },
+                { "name": "berserk V01.CBZ", "problem": "file_taken" },
+                { "name": "001.jpg", "problem": "folder_holds_books" },
+            ])
+        );
+
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "POST",
+                &uri,
+                &admin,
+                preview("Vinland Saga", serde_json::json!(["v01.cbz"])),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&answer)["files"],
+            serde_json::json!([{
+                "name": "v01.cbz",
+                "kind": "book",
+                "title": "Vinland Saga",
+                "series": null,
+                "volume": 1,
+                "chapter": null,
+            }])
+        );
+        assert!(
+            !files.path().join("Vinland Saga").exists(),
+            "a preview makes no folder"
+        );
+
+        let too_many = serde_json::json!(vec!["v01.cbz"; 501]);
+        for (uri, body, expected_status, key) in [
+            (
+                uri.clone(),
+                preview("..", serde_json::json!([])),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_name",
+            ),
+            (
+                uri.clone(),
+                preview("", too_many),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                uri.clone(),
+                Some(serde_json::json!({ "folder": "Berserk" })),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                format!("/api/v1/directories/{}/upload_previews", directory + 1),
+                preview("", serde_json::json!([])),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+        ] {
+            let (status, _, answer) = call(&app, authorized("POST", &uri, &admin, body)).await;
+            assert_eq!(status, expected_status, "{key}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": key }));
+        }
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "POST",
+                &uri,
+                &member,
+                preview("", serde_json::json!(["v01.cbz"])),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
     }
 
     #[tokio::test]
@@ -4465,6 +4678,8 @@ mod tests {
         ("POST", "/api/v1/directories"),
         ("DELETE", "/api/v1/directories/1"),
         ("POST", "/api/v1/directories/1/scan"),
+        ("GET", "/api/v1/directories/1/folders"),
+        ("POST", "/api/v1/directories/1/upload_previews"),
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/metadata/providers"),

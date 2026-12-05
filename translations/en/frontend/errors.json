@@ -86,6 +86,8 @@
   "password_too_short": "This password is too short.",
   "password_unchanged": "The new password is the same as the current one.",
   "passwords_do_not_match": "The passwords don't match.",
+  "path_too_long": "This file's path is too long. Use shorter folder or file names, or fewer folders.",
+  "@path_too_long": "The added folder's path, the folders inside it and the file's name together may take 1023 bytes: most letters take one, accented ones two, Japanese ones three. macOS takes no longer path, so the limit holds on every system.",
   "provider_key_missing": "This online source answers only with a key, and none is set. An admin sets it under Online sources.",
   "@provider_key_missing": "Metron and Comic Vine answer only with the admin's own key, made with an account there.",
   "provider_key_refused": "The online source refused its key. Check the key in your account there, then enter it again.",

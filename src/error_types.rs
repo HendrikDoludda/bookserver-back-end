@@ -459,6 +459,8 @@ pub enum UploadError {
     InvalidFileName,
     #[error("The file is of a kind the scan doesn't read")]
     UnsupportedFileType,
+    #[error("The file's whole path would be longer than every system takes")]
+    PathTooLong,
     #[error(
         "A page image or ComicInfo.xml would go into the directory's root, where it makes no book"
     )]
@@ -491,14 +493,22 @@ pub enum UploadError {
     DirectoryUnavailable,
     #[error("The drive has no room left for the file")]
     InsufficientStorage,
+    #[error("The work on the directory's folders didn't finish")]
+    TaskFailed,
 }
 
 impl UploadError {
+    /// The key the API answers this with: what an upload's preview names as a file's problem.
+    pub(crate) fn key(&self) -> &'static str {
+        self.status_and_key().1
+    }
+
     fn status_and_key(&self) -> (StatusCode, &'static str) {
         match self {
             UploadError::InvalidFolderName => (StatusCode::BAD_REQUEST, "invalid_folder_name"),
             UploadError::InvalidFileName => (StatusCode::BAD_REQUEST, "invalid_file_name"),
             UploadError::UnsupportedFileType => (StatusCode::BAD_REQUEST, "unsupported_file_type"),
+            UploadError::PathTooLong => (StatusCode::BAD_REQUEST, "path_too_long"),
             UploadError::PagesInRoot => (StatusCode::BAD_REQUEST, "pages_in_root"),
             UploadError::EmptyFile => (StatusCode::BAD_REQUEST, "empty_file"),
             UploadError::Incomplete => (StatusCode::BAD_REQUEST, "upload_incomplete"),
@@ -518,6 +528,7 @@ impl UploadError {
             UploadError::InsufficientStorage => {
                 (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
             }
+            UploadError::TaskFailed => INTERNAL,
         }
     }
 }
@@ -1031,6 +1042,11 @@ mod tests {
                 "insufficient_storage",
             ),
             (
+                UploadError::PathTooLong.into(),
+                StatusCode::BAD_REQUEST,
+                "path_too_long",
+            ),
+            (
                 ScanError::InProgress.into(),
                 StatusCode::CONFLICT,
                 "scan_in_progress",
@@ -1191,6 +1207,7 @@ mod tests {
             DatabaseError::OperationCommitFailure.into(),
             DatabaseError::InvalidParameters.into(),
             DirectoryError::TaskFailed.into(),
+            UploadError::TaskFailed.into(),
             ScanError::GivenUp.into(),
             TranslationError::MissingText {
                 key: "email.verify_email.body".to_string(),
