@@ -201,3 +201,51 @@ pub struct ScanStatus {
     pub pending: Option<PendingScan>,
     pub last: Option<FinishedScan>,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::database_related_scripts::translation_seed;
+
+    /// Every problem a scan reports.
+    fn every_problem() -> Vec<ScanProblem> {
+        use ScanProblem::*;
+        let every = vec![
+            DirectoryMissing,
+            DirectoryUnreadable,
+            FolderUnreadable,
+            FileUnreadable,
+            StoreFailed,
+            Panicked,
+            Stalled,
+        ];
+        // Stops compiling once a problem is added, so the list above can't miss it.
+        for problem in &every {
+            match problem {
+                DirectoryMissing | DirectoryUnreadable | FolderUnreadable | FileUnreadable
+                | StoreFailed | Panicked | Stalled => {}
+            }
+        }
+        every
+    }
+
+    #[test]
+    fn the_english_scan_problem_texts_cover_exactly_the_problems_a_scan_reports() {
+        let reported: BTreeSet<String> = every_problem()
+            .into_iter()
+            .map(|problem| serde_json::to_value(problem).unwrap())
+            .map(|key| key.as_str().unwrap().to_string())
+            .collect();
+
+        let catalog = translation_seed::shipped().unwrap();
+        let texts: BTreeSet<String> = catalog
+            .keys
+            .keys()
+            .filter(|key| key.namespace == "scan_problems")
+            .map(|key| key.name.clone())
+            .collect();
+        assert_eq!(texts, reported);
+    }
+}

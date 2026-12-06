@@ -288,6 +288,54 @@ pub fn checked_contact(given: &str) -> Option<String> {
         .then(|| contact.to_string())
 }
 
+/// The folders a file shipped beside the server is looked for in, in order: the one the binary
+/// lies in, then the working directory.
+pub fn shipped_folders() -> Vec<PathBuf> {
+    shipped_folders_of(
+        env::current_exe().ok().as_deref(),
+        env::current_dir().ok().as_deref(),
+    )
+}
+
+/// Each folder once, so a binary started in its own folder is looked beside only once.
+fn shipped_folders_of(exe: Option<&Path>, working: Option<&Path>) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    for folder in [exe.and_then(Path::parent), working].into_iter().flatten() {
+        if !folders.iter().any(|known: &PathBuf| known == folder) {
+            folders.push(folder.to_path_buf());
+        }
+    }
+    folders
+}
+
+/// The folder the admin web page is served from: `ADMIN_WEB_DIR`, else the first `admin` folder
+/// in `shipped_folders` that holds an `index.html`; `None` when there is none. A setting that
+/// names anything but a folder holding an `index.html` is an error.
+pub fn admin_page_folder() -> Result<Option<PathBuf>, ApplicationSetUpErrors> {
+    admin_page_folder_from(|name| env::var(name).ok(), &shipped_folders())
+}
+
+/// Reads through `lookup` for the same reason `email_config_from` does: tests pass their own.
+fn admin_page_folder_from(
+    lookup: impl Fn(&'static str) -> Option<String>,
+    shipped: &[PathBuf],
+) -> Result<Option<PathBuf>, ApplicationSetUpErrors> {
+    let holds_page = |folder: &Path| folder.join("index.html").is_file();
+    let Some(value) = lookup("ADMIN_WEB_DIR").filter(|value| !value.trim().is_empty()) else {
+        return Ok(shipped
+            .iter()
+            .map(|folder| folder.join("admin"))
+            .find(|folder| holds_page(folder)));
+    };
+    let folder = PathBuf::from(value);
+    if !holds_page(&folder) {
+        return Err(ApplicationSetUpErrors::InvalidSetting("ADMIN_WEB_DIR"));
+    }
+    std::path::absolute(&folder)
+        .map(Some)
+        .map_err(|_| ApplicationSetUpErrors::InvalidSetting("ADMIN_WEB_DIR"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,5 +792,148 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn shipped_files_are_looked_for_beside_the_binary_first_then_in_the_working_directory() {
+        let folders = shipped_folders_of(
+            Some(Path::new("/opt/bookserver/bookserver_backend")),
+            Some(Path::new("/home/me")),
+        );
+        assert_eq!(
+            folders,
+            [PathBuf::from("/opt/bookserver"), PathBuf::from("/home/me")]
+        );
+    }
+
+    #[test]
+    fn a_binary_started_in_its_own_folder_looks_there_once() {
+        let folders = shipped_folders_of(
+            Some(Path::new("/opt/bookserver/bookserver_backend")),
+            Some(Path::new("/opt/bookserver")),
+        );
+        assert_eq!(folders, [PathBuf::from("/opt/bookserver")]);
+    }
+
+    #[test]
+    fn an_unknown_binary_or_working_directory_is_left_out() {
+        let working = Path::new("/home/me");
+        let binary = Path::new("/opt/bookserver/bookserver_backend");
+        assert_eq!(
+            shipped_folders_of(None, Some(working)),
+            [working.to_path_buf()]
+        );
+        assert_eq!(
+            shipped_folders_of(Some(binary), None),
+            [PathBuf::from("/opt/bookserver")]
+        );
+        assert!(shipped_folders_of(None, None).is_empty());
+    }
+
+    fn admin_page(
+        settings: &[(&'static str, &str)],
+        shipped: &[PathBuf],
+    ) -> Result<Option<PathBuf>, ApplicationSetUpErrors> {
+        let settings: HashMap<&str, String> = settings
+            .iter()
+            .map(|(name, value)| (*name, value.to_string()))
+            .collect();
+        admin_page_folder_from(|name| settings.get(name).cloned(), shipped)
+    }
+
+    /// A folder at `path` holding an `index.html`, as a built page does.
+    fn page_at(path: &Path) -> PathBuf {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("index.html"), "<!DOCTYPE html>").unwrap();
+        path.to_path_buf()
+    }
+
+    #[test]
+    fn admin_web_dir_names_the_page_folder_and_the_shipped_ones_are_not_looked_at() {
+        let dir = TempDir::new();
+        let page = page_at(&dir.path().join("web"));
+        let beside = dir.path().join("bin");
+        page_at(&beside.join("admin"));
+
+        let folder = admin_page(&[("ADMIN_WEB_DIR", page.to_str().unwrap())], &[beside]).unwrap();
+
+        assert_eq!(folder, Some(page));
+    }
+
+    #[test]
+    fn an_admin_web_dir_without_a_page_stops_the_start() {
+        let dir = TempDir::new();
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let file = dir.path().join("index.html");
+        fs::write(&file, "<!DOCTYPE html>").unwrap();
+        let index_is_a_folder = dir.path().join("odd");
+        fs::create_dir_all(index_is_a_folder.join("index.html")).unwrap();
+        let beside = dir.path().join("bin");
+        page_at(&beside.join("admin"));
+
+        for value in [dir.path().join("missing"), empty, file, index_is_a_folder] {
+            let result = admin_page(
+                &[("ADMIN_WEB_DIR", value.to_str().unwrap())],
+                std::slice::from_ref(&beside),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(ApplicationSetUpErrors::InvalidSetting("ADMIN_WEB_DIR"))
+                ),
+                "{}",
+                value.display()
+            );
+        }
+    }
+
+    #[test]
+    fn without_admin_web_dir_the_admin_folder_beside_the_binary_wins_over_the_working_directorys() {
+        for settings in [vec![], vec![("ADMIN_WEB_DIR", "  ")]] {
+            let dir = TempDir::new();
+            let beside = dir.path().join("bin");
+            let working = dir.path().join("work");
+            page_at(&working.join("admin"));
+            let shipped = [beside.clone(), working.clone()];
+
+            assert_eq!(
+                admin_page(&settings, &shipped).unwrap(),
+                Some(working.join("admin"))
+            );
+
+            page_at(&beside.join("admin"));
+            assert_eq!(
+                admin_page(&settings, &shipped).unwrap(),
+                Some(beside.join("admin"))
+            );
+        }
+    }
+
+    #[test]
+    fn an_admin_folder_without_an_index_is_passed_over() {
+        let dir = TempDir::new();
+        let beside = dir.path().join("bin");
+        fs::create_dir_all(beside.join("admin")).unwrap();
+        let working = dir.path().join("work");
+        page_at(&working.join("admin"));
+
+        assert_eq!(
+            admin_page(&[], &[beside, working.clone()]).unwrap(),
+            Some(working.join("admin"))
+        );
+    }
+
+    #[test]
+    fn without_a_page_anywhere_none_is_served() {
+        let dir = TempDir::new();
+        let beside = dir.path().join("bin");
+        fs::create_dir_all(&beside).unwrap();
+
+        assert_eq!(
+            admin_page(&[], &[beside, dir.path().join("work")]).unwrap(),
+            None
+        );
+        assert_eq!(admin_page(&[], &[]).unwrap(), None);
     }
 }

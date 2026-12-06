@@ -29,6 +29,7 @@ macro_rules! shipped {
 /// that is missing here.
 const SHIPPED: &[(&str, &str)] = &[
     shipped!("en/language.json"),
+    shipped!("en/frontend/admin_page.json"),
     shipped!("en/frontend/app.json"),
     shipped!("en/frontend/browse.json"),
     shipped!("en/frontend/connection.json"),
@@ -40,6 +41,7 @@ const SHIPPED: &[(&str, &str)] = &[
     shipped!("en/frontend/menu.json"),
     shipped!("en/frontend/password_reset.json"),
     shipped!("en/frontend/reader.json"),
+    shipped!("en/frontend/scan_problems.json"),
     shipped!("en/frontend/server.json"),
     shipped!("en/frontend/settings.json"),
     shipped!("en/frontend/sign_up.json"),
@@ -47,6 +49,7 @@ const SHIPPED: &[(&str, &str)] = &[
     shipped!("en/frontend/verify_email.json"),
     shipped!("en/backend/email.json"),
     shipped!("de/language.json"),
+    shipped!("de/frontend/admin_page.json"),
     shipped!("de/frontend/app.json"),
     shipped!("de/frontend/browse.json"),
     shipped!("de/frontend/connection.json"),
@@ -58,6 +61,7 @@ const SHIPPED: &[(&str, &str)] = &[
     shipped!("de/frontend/menu.json"),
     shipped!("de/frontend/password_reset.json"),
     shipped!("de/frontend/reader.json"),
+    shipped!("de/frontend/scan_problems.json"),
     shipped!("de/frontend/server.json"),
     shipped!("de/frontend/settings.json"),
     shipped!("de/frontend/sign_up.json"),

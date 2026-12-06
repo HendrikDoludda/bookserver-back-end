@@ -1,4 +1,5 @@
 pub mod account_management;
+pub mod admin_web;
 pub mod api_caller;
 pub mod api_routes;
 pub mod auth;

@@ -1,0 +1,7 @@
+{
+  "admins_only": "Diese Seite ist nur für Admins",
+  "admins_only_explanation": "Du bist als {username} angemeldet, und dieses Konto ist kein Admin. Melde dich ab, um dich mit einem Admin-Konto anzumelden.",
+  "insecure_address": "Öffne diese Seite unter ihrer https://-Adresse oder unter localhost auf dem Computer des Servers.",
+  "retry": "Erneut versuchen",
+  "title": "{name} · Verwalten"
+}

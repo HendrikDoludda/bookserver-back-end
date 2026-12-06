@@ -1,0 +1,12 @@
+{
+  "admins_only": "This page is for admins",
+  "@admins_only": "The admin web page, signed in with an account that isn't an admin: the heading above the explanation and Sign out.",
+  "admins_only_explanation": "You're signed in as {username}, and that account isn't an admin. Sign out to sign in with an admin's account.",
+  "@admins_only_explanation": "{username} is the account that is signed in.",
+  "insecure_address": "Open this page at its https:// address, or at localhost on the server's own computer.",
+  "@insecure_address": "The admin web page was opened at an http:// address of another computer, where it can't sign anyone in safely.",
+  "retry": "Try again",
+  "@retry": "Under a problem reaching the server, on the admin web page.",
+  "title": "{name} · Manage",
+  "@title": "The browser tab's title on the admin web page; {name} is the app's name."
+}

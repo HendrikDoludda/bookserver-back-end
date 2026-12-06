@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock, RwLockWriteGuard};
 use uuid::Uuid;
 
+use crate::config;
 use crate::error_types::CoverImageError;
 
 pub(crate) const DEFAULT_IMAGE: &str = "example-cover.png";
@@ -137,9 +138,7 @@ impl Covers {
 /// can't be loaded is warned about too.
 // `Pdfium::default()` tries only the last two places, and panics when both fail.
 pub fn bind_pdfium() -> Option<Pdfium> {
-    let exe = std::env::current_exe().ok();
-    let working = std::env::current_dir().ok();
-    bind_in(&pdfium_folders(exe.as_deref(), working.as_deref())).or_else(bind_system)
+    bind_in(&config::shipped_folders()).or_else(bind_system)
 }
 
 /// PDFium from the first of `folders` whose library loads; one that is there but doesn't load
@@ -172,18 +171,6 @@ fn bind_system() -> Option<Pdfium> {
             None
         }
     }
-}
-
-/// The folders PDFium is looked for in before the system's library path, in order: the one the
-/// binary lies in, then the working directory — each once.
-fn pdfium_folders(exe: Option<&Path>, working: Option<&Path>) -> Vec<PathBuf> {
-    let mut folders = Vec::new();
-    for folder in [exe.and_then(Path::parent), working].into_iter().flatten() {
-        if !folders.iter().any(|known: &PathBuf| known == folder) {
-            folders.push(folder.to_path_buf());
-        }
-    }
-    folders
 }
 
 fn write_cover(
@@ -240,39 +227,6 @@ mod tests {
             .collect();
         names.sort();
         names
-    }
-
-    #[test]
-    fn pdfium_is_looked_for_beside_the_binary_first_then_in_the_working_directory() {
-        let folders = pdfium_folders(
-            Some(Path::new("/opt/bookserver/bookserver_backend")),
-            Some(Path::new("/home/me")),
-        );
-        assert_eq!(
-            folders,
-            [PathBuf::from("/opt/bookserver"), PathBuf::from("/home/me")]
-        );
-    }
-
-    #[test]
-    fn a_binary_started_in_its_own_folder_looks_there_once() {
-        let folders = pdfium_folders(
-            Some(Path::new("/opt/bookserver/bookserver_backend")),
-            Some(Path::new("/opt/bookserver")),
-        );
-        assert_eq!(folders, [PathBuf::from("/opt/bookserver")]);
-    }
-
-    #[test]
-    fn an_unknown_binary_or_working_directory_is_left_out() {
-        let working = Path::new("/home/me");
-        let binary = Path::new("/opt/bookserver/bookserver_backend");
-        assert_eq!(pdfium_folders(None, Some(working)), [working.to_path_buf()]);
-        assert_eq!(
-            pdfium_folders(Some(binary), None),
-            [PathBuf::from("/opt/bookserver")]
-        );
-        assert!(pdfium_folders(None, None).is_empty());
     }
 
     #[test]

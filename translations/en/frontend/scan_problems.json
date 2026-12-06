@@ -1,0 +1,12 @@
+{
+  "directory_missing": "The folder is gone, as on a drive that isn't connected.",
+  "@directory_missing": "Each text here explains one problem in the list of the last scan's problems, under the folder or the file it happened at.",
+  "directory_unreadable": "The server isn't allowed to read the folder. On a Mac, check System Settings → Privacy & Security.",
+  "file_unreadable": "The file can't be opened or read to its end.",
+  "folder_unreadable": "This folder can't be read. The rest was scanned.",
+  "panicked": "Reading this book failed unexpectedly.",
+  "@panicked": "A part of the server that reads one kind of file crashed on this book; the scan went on with the others.",
+  "stalled": "The scan got no further here for 2 minutes and was given up on. A network share may have stopped answering.",
+  "@stalled": "The 2 minutes are fixed in the server.",
+  "store_failed": "The database didn't store this book."
+}

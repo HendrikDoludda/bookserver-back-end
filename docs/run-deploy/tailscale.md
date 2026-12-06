@@ -5,7 +5,7 @@
 |---|---|
 | `cli-alias` | `alias tailscale=/Applications/Tailscale.app/Contents/MacOS/Tailscale` |
 | `run` | `BIND_ADDRESS=127.0.0.1 cargo run` |
-| `serve` | `tailscale server --bg 8080` |
+| `serve` | `tailscale serve --bg 8080` |
 | `serve-off` | `tailscale serve --https=443 off` |
 
 ## Run
@@ -13,4 +13,5 @@
 2. In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS Certificates.
 3. Start the server for this machine only — [`run`](#commands).
 4. Let Tailscale answer HTTPS on the machine's tailnet name and forward to the server — [`serve`](#commands). It prints the `https://<machine>.<tailnet>.ts.net` URL every tailnet device reaches the server at, keeps serving in the background, and renews the certificate itself; with another `PORT`, serve that port.
-5. To stop serving — [`serve-off`](#commands).
+5. The admin web page is at that URL's `/admin/`.
+6. To stop serving — [`serve-off`](#commands).

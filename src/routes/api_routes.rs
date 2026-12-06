@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::Path};
 
 use axum::{
     routing::{delete, get, patch, post, put},
@@ -10,6 +10,7 @@ use tracing::info;
 use crate::{
     app_state::AppState,
     error_types::RoutingErrors,
+    routes::admin_web::with_admin_page,
     routes::api_caller::{
         account::{
             change_email, change_password, change_username, confirm_email_change, get_account,
@@ -52,9 +53,14 @@ use crate::{
     },
 };
 
-/// Binds to `address` and serves the API until the process stops.
-pub async fn start_server(state: AppState, address: SocketAddr) -> Result<(), RoutingErrors> {
-    let app = set_up_routes().with_state(state);
+/// Binds to `address` and serves the API, and the admin page in `admin_page` if there is one,
+/// until the process stops.
+pub async fn start_server(
+    state: AppState,
+    address: SocketAddr,
+    admin_page: Option<&Path>,
+) -> Result<(), RoutingErrors> {
+    let app = with_admin_page(set_up_routes(), admin_page).with_state(state);
 
     info!("Starting server on {address}!");
 

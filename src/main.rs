@@ -11,6 +11,7 @@ use bookserver_backend::metadata::provider_keys::ProviderKeyCipher;
 use bookserver_backend::metadata::MetadataProviders;
 use bookserver_backend::models::Directory;
 use bookserver_backend::models::SmtpTls;
+use bookserver_backend::routes::admin_web::PAGE_PATH;
 use bookserver_backend::routes::api_routes::start_server;
 use bookserver_backend::routes::email_helper::Mailer;
 use bookserver_backend::routes::registration::SetupCode;
@@ -34,6 +35,17 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         data.display()
     );
+    let admin_page =
+        config::admin_page_folder().context("The ADMIN_WEB_DIR setting names no admin page")?;
+    match &admin_page {
+        Some(folder) => tracing::info!(
+            "The admin page at {PAGE_PATH} is served from {}",
+            folder.display()
+        ),
+        None => tracing::warn!(
+            "No admin page found, so nothing is served at {PAGE_PATH}: put the release's admin folder beside the binary, or name it with ADMIN_WEB_DIR"
+        ),
+    }
     let db = Arc::new(Database::in_folder(&data).context("Failed to initialize the database")?);
     let started = checked_unix_time(SystemTime::now()).unwrap_or_default();
     tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
@@ -107,7 +119,7 @@ async fn main() -> anyhow::Result<()> {
         metadata_jobs: MetadataJobs::new(),
     };
 
-    start_server(state, listen_address)
+    start_server(state, listen_address, admin_page.as_deref())
         .await
         .context("Server stopped with an error")?;
 
