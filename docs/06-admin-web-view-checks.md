@@ -24,6 +24,20 @@ In Chrome, open the developer tools (⌥⌘I) on the Console and Network tabs be
 
 - [ ] On this Mac, an admin's menu still offers Manage, and Manage still has Upload
 
+## Users and Scans
+
+In the app on this Mac, signed in as an admin, with a second account that is a member.
+
+- [ ] Manage → Users lists every account: yours as "<name> (you)", each email with a mark whose tooltip says "Email verified" or "Email not verified", the role, "Joined …", and "Last signed in …" or "Never signed in"; with Settings → Deutsch the dates read like "6. Dez. 2026"
+- [ ] The member's menu → Make admin: the row says Admin at once
+- [ ] Your own menu → Make member asks "Make yourself a member?"; Cancel changes nothing; Make me a member closes Manage, and your menu offers no Manage any more
+- [ ] Sign out and in as the other account: make yours an admin again, then that account itself a member. Sign in as yours again, now the only admin: Make member on yourself → "The last admin can't become a member.", and you stay Admin
+- [ ] Sign up a new account and stop at the code; as the admin, its menu → Mark email as verified: the mark turns verified, the entry leaves its menu, and the new account signs in without the code
+- [ ] Manage → Scans → Scan all folders: the button turns off, "Running" shows "Looking for books…", then "Reading the books: X of Y" with the counts going up; once done, "Last scan" says Completed with "Finished …" and its counts, "No scan is running or waiting." shows, and the button is on again
+- [ ] Manage → Folders → Scan now on one folder: "Scanning in the background."; Scans shows that folder's path under the scan
+- [ ] Rename an added folder in Finder, then Scan now on it: Scans' last scan says Problems 1 and, under that folder's path, "The folder is gone, as on a drive that isn't connected."; its books are still in its library. Rename it back and Scan now: no problems
+- [ ] The page in Chrome, built again as at the top: Manage has Scans and Users, showing what the app's show
+
 ## While developing
 
 - [ ] With the server running (`cargo run`, no page needed), [`run-web`](../../bookserver-front-end/docs/run-deploy/web.md#commands) in the app's folder opens the page in a Chrome of its own, at an address like `localhost:5xxxx`, and you can sign in there
