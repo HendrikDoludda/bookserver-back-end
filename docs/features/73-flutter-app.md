@@ -28,6 +28,7 @@ install is [52](52-packaging-and-deployment.md).
 - [ ] 1 h · Sign macOS debug builds with your free personal Apple team on your personal Mac — a per-Mac setting outside git, since the work Mac holds no personal certificate — so a rebuild reads the stored session without a keychain prompt [FE]
 - [ ] ? h · Sign the macOS release build with an Apple Developer Program identity (Developer ID or the Mac App Store), so an update keeps keychain access to the stored session [FE]
 - [ ] ? h · Turn built-in Kotlin on in the Android build (`android.builtInKotlin` in `android/gradle.properties`, Flutter's migration guide for apps): while it is off, `desktop_drop` applies the Kotlin Gradle Plugin, which future Flutter versions refuse to build [FE]
+- [ ] ? h · The app's builds carry Material Icons' licence — CC BY 4.0, the SDK's `material_fonts/MaterialIcons_LICENSE.txt` — which Flutter leaves out of their `NOTICES`: registered with `LicenseRegistry`, say, so it shows wherever the app lists its licences [FE]
 
 ## Open decisions
 - [ ] When do the apps go into the App Store and Play Store? — blocks: signing the macOS release build. Suggested: once someone other than you uses the server; the Apple Developer Program fee also covers the macOS signing in [76](76-release-pipeline.md).

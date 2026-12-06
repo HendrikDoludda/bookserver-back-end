@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Builds one download into <target>/dist/: scripts/package.sh macos-universal|windows-x64|linux-x64
+# Builds one download into <target>/dist/, with the admin page from <page>, built and its fonts mirrored:
+# scripts/package.sh macos-universal|windows-x64|linux-x64 <page>
 set -euo pipefail
+
+usage="usage: scripts/package.sh macos-universal|windows-x64|linux-x64 <page>"
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+# Resolved before the script moves to the repository, so a relative path counts from where it started.
+page=$(cd "$2" && pwd)
 
 cd "$(dirname "$0")/.."
 
@@ -10,7 +16,7 @@ json() { jq -r "$1" | tr -d '\r'; }
 unix_path() { if command -v cygpath >/dev/null; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1; }
 
-platform="${1:-}"
+platform="$1"
 case "$platform" in
 macos-universal)
     targets=(aarch64-apple-darwin x86_64-apple-darwin)
@@ -36,13 +42,18 @@ linux-x64)
     exe=
     ;;
 *)
-    echo "usage: scripts/package.sh macos-universal|windows-x64|linux-x64" >&2
+    echo "$usage" >&2
     exit 2
     ;;
 esac
 
 for tool in jq cargo-about curl; do
     command -v "$tool" >/dev/null || { echo "scripts/package.sh needs $tool" >&2; exit 1; }
+done
+# The server serves no page without its index.html, and the app's font mirror writes the Noto
+# fonts' licence only once every font is there.
+for file in index.html assets/fonts/noto/OFL.txt; do
+    [ -f "$page/$file" ] || { echo "$page has no $file: build the page and mirror its fonts first" >&2; exit 1; }
 done
 
 metadata=$(cargo metadata --format-version 1 --no-deps --locked)
@@ -85,6 +96,12 @@ if [ "$platform" = macos-universal ]; then
 fi
 
 cp LICENSE packaging/README.txt "$out/"
+cp -R "$page" "$out/admin"
+# A JavaScript build on CanvasKit never loads these: pdfrx's PDF engine, the other renderers' files,
+# the debug symbols, and the service worker its bootstrap doesn't register.
+rm -rf "$out/admin/assets/packages/pdfrx" "$out/admin/canvaskit/webparagraph" \
+    "$out/admin/canvaskit/"skwasm* "$out/admin/canvaskit/"wimp* "$out/admin/flutter_service_worker.js"
+find "$out/admin" -name '*.symbols' -delete
 cargo about generate --locked --fail about.hbs -o "$out/THIRD_PARTY_LICENSES.html"
 # Apache-2.0 asks for a crate's NOTICE file to ship with the binary.
 cargo about generate --locked --fail --format json |

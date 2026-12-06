@@ -38,6 +38,28 @@ In the app on this Mac, signed in as an admin, with a second account that is a m
 - [ ] Rename an added folder in Finder, then Scan now on it: Scans' last scan says Problems 1 and, under that folder's path, "The folder is gone, as on a drive that isn't connected."; its books are still in its library. Rename it back and Scan now: no problems
 - [ ] The page in Chrome, built again as at the top: Manage has Scans and Users, showing what the app's show
 
+## Safari, Firefox and more
+
+The page as at the top. Safari shows its developer tools (⌥⌘I) once Settings → Advanced → "Show features for web developers" is on.
+
+- [ ] In Safari and in Firefox, http://localhost:8080/admin/ signs in; the console shows no "Content Security Policy" error, and the network list holds only `localhost:8080`
+- [ ] In Safari and in Firefox, a library renamed to `進撃の巨人 😀` shows the Japanese and the emoji, not boxes. Rename it back
+- [ ] An account with two-factor on signs in on the page with its code
+- [ ] Manage → Libraries → a library, then the browser's Back: the library closes, and the list of libraries shows
+- [ ] Signed in on the page as an admin, make that account a member from the app (signed in there as another admin): the next Manage screen you open on the page says "This page is for admins". Make it an admin again
+
+## The download
+
+Commit and push both repositories first: the run builds what GitHub has, the page from the app's `main`. Then, on GitHub, the server's repository → Actions → Release → Run workflow, branch `master`. A run by hand only tests and packages: a release is made from a version tag alone. At the bottom of the run's page, Artifacts → `package-macos-universal` downloads a zip holding the download's zip: unzip both.
+
+- [ ] `page` passes, then `package (macos-universal)`, `package (windows-x64)` and `package (linux-x64)`
+- [ ] The download's folder holds `admin/` beside `bookserver`, with `admin/assets/fonts/noto/OFL.txt`, and without `admin/canvaskit/skwasm.wasm` or `admin/assets/packages/pdfrx`
+- [ ] Your own server stopped, the download's server started as its `README.txt` says, with `DATA_DIR=` and your own server's data folder (its start log names it) in front: its log says "The admin page at /admin is served from …/admin", and http://localhost:8080/admin/ signs you in
+- [ ] After `mv admin admin-away` in that folder, it starts with "No admin page found, so nothing is served at /admin …", and http://localhost:8080/admin/ shows `{"error":"not_found"}`. `mv admin-away admin` puts it back
+- [ ] Started with `ADMIN_WEB_DIR=/nowhere` in front, it stops at once with "The ADMIN_WEB_DIR setting names no admin page"
+- [ ] On your other Mac, the same download with `tailscale serve` ([tailscale.md](run-deploy/tailscale.md)): `https://<machine>.<tailnet>.ts.net/admin/` signs in, in Chrome, Safari and Firefox, and their network lists hold only that address
+- [ ] At the next version tag ([release.md](run-deploy/release.md)): the draft's notes start with "The admin page in each download was built from HendrikDoludda/bookserver-front-end@…", linking the app's commit
+
 ## While developing
 
 - [ ] With the server running (`cargo run`, no page needed), [`run-web`](../../bookserver-front-end/docs/run-deploy/web.md#commands) in the app's folder opens the page in a Chrome of its own, at an address like `localhost:5xxxx`, and you can sign in there

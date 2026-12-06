@@ -8,6 +8,7 @@ Source: https://github.com/HendrikDoludda/bookserver-back-end
 This folder holds:
   bookserver (bookserver.exe)   the server
   libpdfium / pdfium.dll        reads PDFs for their covers; keep it beside the server
+  admin/                        the admin page; keep it beside the server
   LICENSE                       this project's licence
   THIRD_PARTY_LICENSES.html     the licences of the code it is built from
   pdfium/  notices/             PDFium's licences, and notices that code asks to ship
@@ -51,6 +52,17 @@ Windows (PowerShell):
   Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/auth/register -ContentType 'application/json' -Body '{"email":"EMAIL","username":"USERNAME","password":"PASSWORD","password_repeat":"PASSWORD","device_name":"terminal","platform":"terminal","setup_code":"SETUP_CODE"}'
 
 
+THE ADMIN PAGE
+--------------
+The app's Manage screens in a browser, for an admin: folders, scans,
+libraries, series, online sources, languages and users. Uploading files
+stays in the app. Open it at:
+  http://localhost:8080/admin/   in a browser on this computer
+  <the Tailscale address below>/admin/   from your other devices
+A browser elsewhere on your network, over plain http, gets a note instead:
+the page needs one of those two addresses.
+
+
 YOUR DATA
 ---------
 Everything the server writes (its database, the covers and secrets.toml) lies
@@ -76,6 +88,8 @@ Environment variables, set when starting it:
                  SMTP_FROM_NAME are required; SMTP_USERNAME and SMTP_PASSWORD
                  are optional but go together; SMTP_TLS is starttls (default),
                  implicit or none.
+  ADMIN_WEB_DIR  another folder holding the admin page; the admin folder
+                 beside the server by default.
 
 A setting the server can't use stops it at start.
 
@@ -95,4 +109,6 @@ To stop it:  tailscale serve --https=443 off
 LICENCE
 -------
 bookserver is MIT-licensed: see LICENSE. The code it is built from keeps its
-own licences, in THIRD_PARTY_LICENSES.html, pdfium/ and notices/.
+own licences, in THIRD_PARTY_LICENSES.html, pdfium/ and notices/; the admin
+page's are in admin/assets/NOTICES, and its fonts' beside the fonts in
+admin/assets/fonts/.

@@ -35,7 +35,31 @@ jobs:
           rustup default "$RUST_VERSION"
       - run: cargo test --locked
 
+  # The admin web page, built once for every download from the app repository's default branch.
+  page:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: HendrikDoludda/bookserver-front-end
+          persist-credentials: false
+      - id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get --enforce-lockfile
+      # The app's own build-web and mirror-fonts commands (its docs/run-deploy/web.md), which these follow.
+      - run: flutter build web -t lib/admin_main.dart --csp --no-web-resources-cdn --base-href /admin/ --no-wasm-dry-run
+      - run: dart run tool/mirror_noto_fonts.dart
+      - uses: actions/upload-artifact@v7
+        with:
+          name: page
+          path: build/web
+          if-no-files-found: error
+
   package:
+    needs: page
     strategy:
       fail-fast: false
       matrix:
@@ -59,12 +83,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: page
+          path: page
       - run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustup target add $TARGETS
       - run: cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
-      - run: scripts/package.sh "$PLATFORM"
+      - run: scripts/package.sh "$PLATFORM" page
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.platform }}
@@ -75,7 +103,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, package]
+    needs: [test, page, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -95,6 +123,7 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --verify-tag
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --verify-tag --notes "$NOTES"
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: The admin page in each download was built from HendrikDoludda/bookserver-front-end@${{ needs.page.outputs.commit }}.

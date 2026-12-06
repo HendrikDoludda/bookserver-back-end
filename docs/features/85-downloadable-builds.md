@@ -5,7 +5,7 @@ State: blocked
 **Blocked:** its last check needs a Windows Pro machine (Windows Sandbox).
 
 A zip per platform — macOS (Intel and Apple Silicon in one), Windows x64, Linux x64 — holding
-the server, PDFium, a README, `LICENSE` and the licence notices, built by GitHub Actions for each version
+the server, PDFium, the admin page ([06](06-admin-web-view.md)), a README, `LICENSE` and the licence notices, built by GitHub Actions for each version
 tag and published on this repo's Releases. The server keeps everything it writes in one data
 folder, so it runs from wherever it was unpacked. Installers, Docker and HTTPS inside the
 server stay in [52](52-packaging-and-deployment.md).
@@ -20,7 +20,7 @@ server stay in [52](52-packaging-and-deployment.md).
 - [x] 0.5 h · MIT licence: `LICENSE` in this repo and the app's, `license = "MIT"` in `Cargo.toml`, and a License section in both READMEs [BE] [FE]
 - [x] 2 h · Licence check and notices: `cargo about` accepts only the licences listed in `about.toml` and renders `THIRD_PARTY_LICENSES.html` [BE]
 - [x] 1 h · `packaging/README.txt`, shipped in every download: starting the server on each OS, the setup code, the data folder and the settings, `tailscale serve`, and that the server is MIT-licensed (`LICENSE` beside it) [BE]
-- [x] 2 h · `scripts/package.sh <platform>`: the release binary as `bookserver` (macOS: both CPUs joined by `lipo`, ad-hoc signed), PDFium `chromium/7543` (`pdfium-mac-univ.tgz`, `pdfium-win-x64.tgz`, `pdfium-linux-x64.tgz`) checked against a pinned SHA-256 — its macOS library ships unsigned, so it is ad-hoc signed —, the README, `LICENSE`, the licence notices, PDFium's own (`LICENSE` and `licenses/` from its archive) in `pdfium/`, and every shipped crate's `NOTICE` file in `notices/`, zipped (`.tar.gz` on Linux) [BE]
+- [x] 2 h · `scripts/package.sh <platform> <page>`: the release binary as `bookserver` (macOS: both CPUs joined by `lipo`, ad-hoc signed), PDFium `chromium/7543` (`pdfium-mac-univ.tgz`, `pdfium-win-x64.tgz`, `pdfium-linux-x64.tgz`) checked against a pinned SHA-256 — its macOS library ships unsigned, so it is ad-hoc signed —, the README, `LICENSE`, the licence notices, PDFium's own (`LICENSE` and `licenses/` from its archive) in `pdfium/`, and every shipped crate's `NOTICE` file in `notices/`, zipped (`.tar.gz` on Linux) [BE]
 - [x] 3 h · `.github/workflows/release.yml`: the tests on Ubuntu, macOS and Windows, a package per platform, and for a `v*` tag that matches `Cargo.toml`'s version a draft GitHub Release with the zips [BE]
 - [x] 0.5 h · The tests compile on Windows: Unix-only test code under `#[cfg(unix)]`, and the watcher's non-UTF-8 case on Windows too (a lone UTF-16 surrogate) [BE]
 - [x] 0.5 h · The tests pass on Windows: the walk test compares relative names joined by `/`, the rename and copy tests build their paths part by part, and the test of rows stored relative to the server's folder (only ever stored on Unix) and the three folder-replacement tests ([84](84-network-shares-and-removable-drives.md)) run on Unix only [BE]
