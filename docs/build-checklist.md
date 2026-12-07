@@ -3,8 +3,9 @@
 | Feature | Tier | State | Doc |
 |---|---|---|---|
 | Book chapters | F1 | completed | [15-book-chapters](features/15-book-chapters.md) |
-| EPUB reading improvements | F1 | completed | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
+| EPUB reading improvements | F1 | in progress | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
 | Sidebar and home shortcuts | F1 | completed | [19-sidebar-and-home-shortcuts](features/19-sidebar-and-home-shortcuts.md) |
+| Offline download | F1 | in progress | [39-offline-download](features/39-offline-download.md) |
 | Series page layout | F1 | completed | [44-series-page-layout](features/44-series-page-layout.md) |
 | Series search in the library form | F1 | completed | [45-series-search](features/45-series-search.md) |
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
@@ -29,7 +30,7 @@
 | Authors from files | 3 | completed | [98-authors-from-files](features/98-authors-from-files.md) |
 | File upload & ingestion | 4 | in progress | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
 | Backend admin web view | 4 | in progress | [06-admin-web-view](features/06-admin-web-view.md) |
-| Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
+| Theming & branding | 4 | in progress | [08-theming-and-branding](features/08-theming-and-branding.md) |
 | Sensitive content flag | 4 | in progress | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
 | Translation editor | 4 | in progress | [56-translation-editor](features/56-translation-editor.md) |
 | Bulk upload | 4 | in progress | [60-bulk-upload](features/60-bulk-upload.md) |
@@ -65,6 +66,5 @@
 | Thumbnails | optional | not started | [91-thumbnails](features/91-thumbnails.md) |
 | Per-library permissions | optional | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
-| Offline download | — | not started | [39-offline-download](features/39-offline-download.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
 | Bugfixes | ongoing | not started | [99-bugfixes](features/99-bugfixes.md) |

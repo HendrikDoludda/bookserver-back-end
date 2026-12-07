@@ -1,28 +1,32 @@
 # Offline download
 
-State: not started
+State: in progress
 
-The app keeps a whole copy of a book to read offline — a different job from streaming, even
-though it serves the same bytes. Downloads open without a connection, from their own entry beside
-the libraries. [Download permissions](24-download-permissions.md) will later decide per user who
-may do this.
+The app keeps a whole copy of a book to read without a connection — downloaded through the same
+routes reading uses, a PDF or an EPUB whole and a CBZ or an image folder page by page. Downloads
+is a shortcut beside the libraries; when the libraries don't load, the home grid shows it alone.
+Signing out deletes the account's downloads; [download permissions](24-download-permissions.md)
+will later decide per user who may keep them.
 
 ## Build
-- [ ] 1 h · Download endpoint per the download-route decision: `ServeFile` plus a `Content-Disposition: attachment; filename="…"` header [BE]
-- [ ] 3 h · Download from a book's card menu, with its progress shown; the file kept in the app's own storage under the server's origin and the book's id, so the downloads of [several servers](46-several-servers.md) never mix [FE]
-- [ ] 3 h · Keep each download's details on the device — title, series, numbers, format, cover and progress — so it lists and opens without the server [FE]
-- [ ] 2 h · The EPUB and PDF readers open a downloaded book from its file instead of the server [FE]
-- [ ] 3 h · The page reader shows a downloaded CBZ's pages from its file [FE]
-- [ ] ? h · Image-folder books download and open per the image-folder decision [FE]
-- [ ] 2 h · Progress made offline is kept on the device and sent once the server answers again, per the progress decision [FE]
-- [ ] 2 h · `PATCH /books/{id}/progress` takes when the place was reached and keeps the newer of that and the stored `last_read_at`, per the progress decision [BE]
-- [ ] 2 h · A start without a connection opens Downloads instead of a library list that failed to load [FE]
-- [ ] 1 h · Downloads as an entry in the [shortcuts](19-sidebar-and-home-shortcuts.md) of the sidebar and the home grid, listing every download [FE]
-- [ ] 1 h · Delete a download from its card menu [FE]
-- [ ] 0.5 h · Texts for downloading, Downloads and a start without a connection, English and German [BE]
-- [ ] 0.5 h · Check by hand: a downloaded book opens in the reader with the network off, and progress read offline shows on another device once back online
-
-## Open decisions
-- [ ] A route of its own (`GET /books/{id}/download`), or a flag on `GET /books/{id}/file`? — blocks: the download endpoint. Suggested: a route of its own — easier to gate per user later and to tell apart from reading in the logs.
-- [ ] An image-folder book is a folder, which no file route sends whole — how does it download? — blocks: the image-folder task. Suggested: the app fetches its pages one by one through `GET /books/{id}/pages/{n}` — no new server code.
-- [ ] Progress read offline meets progress another device saved meanwhile — which wins? — blocks: the two progress tasks. Suggested: the place reached last — the device sends when it reached it, and the server keeps the newer.
+- [ ] 0.5 h · Texts for downloading, Downloads, the offline home grid and the questions before downloading a series, deleting, signing out and changing the server with downloads, English and German [BE]
+- [ ] 2 h · `PATCH /books/{id}/progress` takes `read_at`, when the place was reached: only with a place, later than now counting as now, applied only while no later place is stored, and answered with the progress as stored either way [BE]
+- [ ] 1.5 h · `BrowseApi`: a listed book's file size; the parsers public, so a stored answer reads as the server's; `saveProgress` sends `read_at` and answers the progress as stored [FE]
+- [ ] 1.5 h · `ApiClient.download` can be stopped, as an upload can: no file left, and a stop never reads as a lost connection [FE]
+- [ ] 2 h · `ProgressSaver` hands each place, as reached and when, to the hook of a stored copy; a save the connection or the session lost waits there, any other refusal drops it [FE]
+- [ ] 4 h · The downloads on the device: one folder per server and account in the app's support folder — on Windows the local AppData — and one per book with its own `book.json`; `account.json` naming whose downloads an offline start shows; deleting, and sweeping what a stop left [FE]
+- [ ] 4 h · The download queue: one book at a time, never one twice — a PDF or an EPUB through `GET /books/{id}/file`, a CBZ or an image folder page by page with its page list — with its cover, its series and the series' cover; nothing left of one that fails or is cancelled [FE]
+- [ ] 2.5 h · A stored copy's place on the device: its details from the server once what waits is sent, else the stored ones with the device's place; every waiting place sent with `read_at` [FE]
+- [ ] 2 h · The downloads reach the browse screens, the menus and the readers through their constructors [FE]
+- [ ] 0.5 h · A cover card's badge, top left [FE]
+- [ ] 1.5 h · The download badge: downloaded, waiting, running with its progress, failed [FE]
+- [ ] 2 h · A book card's menu: Download, Cancel download, Delete download; the badge in a series' books, Continue reading and search [FE]
+- [ ] 2.5 h · A series card's menu: Download every book not yet downloaded and Delete download, each after a question with the count — and the size, when every book's is known; the badge in a library's series and Plan to read [FE]
+- [ ] 4 h · Downloads, a third shortcut: the series with a downloaded book, then books in no series, and a series' downloaded books in reading order, sorted on the device and with their stored covers; Delete in their menus; the sidebar only while the libraries are known [FE]
+- [ ] 1.5 h · Signing out from the user menu with downloads asks with their count, sends the waiting places, then deletes them [FE]
+- [ ] 1 h · Change server with downloads from that server asks the same, then deletes them [FE]
+- [ ] 2.5 h · The page reader shows a stored copy's pages from its files [FE]
+- [ ] 1.5 h · The PDF reader opens a stored copy from its file [FE]
+- [ ] 1.5 h · The EPUB reader opens a stored copy in place and never deletes it [FE]
+- [ ] 2 h · A home grid whose libraries don't load says why, with Reload and the Downloads card; a load that works sends the waiting places [FE]
+- [ ] 1 h · Check by hand: every format downloaded, then read with the server stopped and on the phone in airplane mode; a place read offline reaching another device, older and newer; a series' question, Cancel and Delete; signing out and Change server asking

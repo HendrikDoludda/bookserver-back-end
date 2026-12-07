@@ -10,7 +10,7 @@ with a sign-in of its own.
 - [ ] 4 h · One session per server, each with an API client of its own, so one server's tokens never reach another; every screen takes the session of the server it shows [FE]
 - [ ] 3 h · Add a server: its address, checked as the main server's is, then its sign-in [FE]
 - [ ] 3 h · Switch servers, from where the server-list decision puts them; each opens its own library grid [FE]
-- [ ] 1 h · Remove an additional server: the app signs out there and deletes its record [FE]
+- [ ] 1 h · Remove an additional server: the app signs out there and deletes its record and its [downloads](39-offline-download.md) [FE]
 - [ ] 2 h · The app's texts and language come from one server's catalog, per the catalog decision [FE]
 - [ ] 0.5 h · Texts for adding, switching and removing servers, English and German [BE]
 - [ ] 1 h · Check by hand: two servers signed in and switched between, both still signed in after a restart; removing one leaves the other signed in

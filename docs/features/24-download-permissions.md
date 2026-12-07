@@ -11,7 +11,7 @@ person holding the device can capture.
 - [ ] ? h · Schema for the permission on the access model, per the decisions below [DB]
 - [ ] ? h · Model and `FromRow` / `Insert` / `Update` / `Search` impls for it [BE]
 - [ ] ? h · A `DownloadPermitted` extractor composed on `AuthSession`, reading the permission from the user's row on every request — never from the request itself, and not cached in the session, so a change applies on the next request [BE]
-- [ ] ? h · Put `DownloadPermitted` on the download endpoint from [Offline download](39-offline-download.md): a restricted user gets 403 with a generic body and no bytes, and can still stream and read the same title [BE]
+- [ ] ? h · Put `DownloadPermitted` where the download-route decision says: a restricted user gets 403 with a generic body and no bytes, and can still stream and read the same title [BE]
 - [ ] ? h · Include the permission in the current user's API response, so the app can hide the download button — a courtesy; the server still refuses [BE]
 - [ ] ? h · Hide the download button for users without the permission [FE]
 - [ ] ? h · Admin UI: set the permission per user (and per library, if the access model goes that way) [FE]
@@ -21,6 +21,7 @@ person holding the device can capture.
 - [ ] ? h · Check by hand: point a WebDAV client at the mount with a download-restricted user's access and confirm it exposes nothing they are restricted from
 
 ## Open decisions
+- [ ] [Offline download](39-offline-download.md) keeps its copies through `GET /books/{id}/file` and `/pages/{n}`, the routes reading uses — where does the permission go? — blocks: putting `DownloadPermitted` in place. Suggested: a download route of its own for the app's Download, gated, beside the ungated reading routes — it stays policy, not protection.
 - [ ] What is the permission attached to: the user, the library, or the pair? — blocks: the schema. Suggested: per library on a user↔library table, with a default on `users` that a library row overrides — a movie and a book may well differ.
 - [ ] One access model with per-library visibility ([10](10-sensitive-content-controls.md)) and per-library permissions ([92](92-per-library-permissions.md)), or a mechanism of its own? — blocks: the schema. Suggested: one `user_library_access` table with a column per capability (`can_view`, `can_download`, …), settled before any of the three is built.
 - [ ] What is the default for a new user? — blocks: the schema. Suggested: denied — granting it is a deliberate act of trust.

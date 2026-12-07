@@ -18,6 +18,7 @@ install is [52](52-packaging-and-deployment.md).
 - [x] 1 h · Placeholder home: the libraries' names from `GET /api/v1/libraries`, with a reload action [FE]
 - [x] 2 h · Android build — a universal release APK to sideload, signed with your own release key from `android/key.properties` (outside git); without it a release build stops [FE]
 - [ ] 3 h · iOS release build on your own iPhone and iPad, signed with your free personal Apple team from your personal Mac; the signature lasts 7 days, then the app installs again from that Mac and keeps its session [FE]
+- [ ] ? h · The iOS build keeps [downloads](39-offline-download.md) out of the iCloud backup (`NSURLIsExcludedFromBackupKey` on their folder), as iOS backs up the app's support folder [FE]
 - [ ] 0.5 h · Check by hand on the iPhone, installed from your personal Mac: the release build starts, signs in, opens a PDF, an EPUB and a CBZ, and is still signed in after it was closed; "Open in authenticator app" opens an authenticator app if one is on the phone; the work Mac's iOS simulator still runs the app
 - [ ] 0.5 h · Check by hand on the iPad: the release build installs (iPadOS 15 or newer), starts, signs in and opens a PDF, an EPUB and a CBZ
 - [x] 1 h · macOS release build, zipped to copy onto another Mac [FE]
