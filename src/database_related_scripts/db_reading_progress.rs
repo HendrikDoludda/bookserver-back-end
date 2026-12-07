@@ -42,9 +42,37 @@ pub fn save(
     finished: Option<bool>,
     now: i64,
 ) -> Result<(), DatabaseError> {
+    upsert(conn, user_id, book_id, place, finished, now, false)
+}
+
+/// Stores the `place` the user reached at `read_at`, and whether they `finished` the book, as
+/// [`save`] does — unless a place they reached later is stored, which then stays as it is, its
+/// mark included. Equal moments count as later for this one.
+pub fn save_reached_at(
+    conn: &Connection,
+    user_id: i64,
+    book_id: i64,
+    place: Place,
+    finished: Option<bool>,
+    read_at: i64,
+) -> Result<(), DatabaseError> {
+    upsert(conn, user_id, book_id, Some(place), finished, read_at, true)
+}
+
+fn upsert(
+    conn: &Connection,
+    user_id: i64,
+    book_id: i64,
+    place: Option<Place>,
+    finished: Option<bool>,
+    stamp: i64,
+    unless_later: bool,
+) -> Result<(), DatabaseError> {
     let position = place.map(|place| place.position);
     let total = place.map(|place| place.total);
-    let last_read_at = place.map(|_| now);
+    let last_read_at = place.map(|_| stamp);
+    // One statement, so a place saved from another device between a read and a write can't be
+    // overwritten by an older one.
     conn.execute(
         "INSERT INTO reading_progress (user_id, book_id, position, total, finished, last_read_at) \
          VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 0), ?6) \
@@ -52,8 +80,18 @@ pub fn save(
          position = COALESCE(excluded.position, position), \
          total = COALESCE(excluded.total, total), \
          finished = COALESCE(?5, finished), \
-         last_read_at = COALESCE(excluded.last_read_at, last_read_at)",
-        params![user_id, book_id, position, total, finished, last_read_at],
+         last_read_at = COALESCE(excluded.last_read_at, last_read_at) \
+         WHERE NOT ?7 OR reading_progress.last_read_at IS NULL \
+         OR reading_progress.last_read_at <= excluded.last_read_at",
+        params![
+            user_id,
+            book_id,
+            position,
+            total,
+            finished,
+            last_read_at,
+            unless_later
+        ],
     )
     .map_err(logged(
         "inserting into",
@@ -513,5 +551,105 @@ mod tests {
             finished_per_series_in_library(&conn, bob, manga).unwrap(),
             HashMap::from([(berserk, 1)])
         );
+    }
+
+    #[test]
+    fn a_place_reached_offline_is_stored_with_its_moment_on_a_new_row_and_on_one_only_marked() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let berserk = insert_series(&conn, "Berserk");
+        let first = insert_book(&conn, berserk, "/books/Berserk v01.cbz");
+        let second = insert_book(&conn, berserk, "/books/Berserk v02.cbz");
+
+        save_reached_at(
+            &conn,
+            alice,
+            first,
+            Place {
+                position: 7,
+                total: 9,
+            },
+            None,
+            500,
+        )
+        .unwrap();
+        assert_eq!(
+            find(&conn, alice, first).unwrap(),
+            Some(ReadingProgress {
+                position: Some(7),
+                total: Some(9),
+                finished: false,
+            })
+        );
+        assert_eq!(last_read_at(&conn, alice, first), Some(500));
+
+        save(&conn, alice, second, None, Some(true), 1_000).unwrap();
+        save_reached_at(
+            &conn,
+            alice,
+            second,
+            Place {
+                position: 2,
+                total: 9,
+            },
+            None,
+            400,
+        )
+        .unwrap();
+        assert_eq!(
+            find(&conn, alice, second).unwrap(),
+            Some(ReadingProgress {
+                position: Some(2),
+                total: Some(9),
+                finished: true,
+            }),
+            "a mark set by hand is no place read later"
+        );
+        assert_eq!(last_read_at(&conn, alice, second), Some(400));
+    }
+
+    #[test]
+    fn the_started_books_go_by_when_their_place_was_reached_not_when_it_arrived() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let berserk = insert_series(&conn, "Berserk");
+        let read_online = insert_book(&conn, berserk, "/books/Berserk v01.cbz");
+        let read_offline = insert_book(&conn, berserk, "/books/Berserk v02.cbz");
+        let order = |conn: &Connection| -> Vec<i64> {
+            started(conn, alice)
+                .unwrap()
+                .into_iter()
+                .map(|(book, _)| book)
+                .collect()
+        };
+
+        save(&conn, alice, read_online, place(3, 9), None, 1_000).unwrap();
+        save_reached_at(
+            &conn,
+            alice,
+            read_offline,
+            Place {
+                position: 3,
+                total: 9,
+            },
+            None,
+            900,
+        )
+        .unwrap();
+        assert_eq!(order(&conn), [read_online, read_offline]);
+
+        save_reached_at(
+            &conn,
+            alice,
+            read_offline,
+            Place {
+                position: 4,
+                total: 9,
+            },
+            None,
+            1_100,
+        )
+        .unwrap();
+        assert_eq!(order(&conn), [read_offline, read_online]);
     }
 }

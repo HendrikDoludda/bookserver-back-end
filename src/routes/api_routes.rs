@@ -1353,6 +1353,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_place_sent_with_when_it_was_reached_replaces_only_an_older_one_over_http() {
+        let temp = TempDatabase::open();
+        let bob = logged_in(&temp, "bob", "member");
+        let berserk = scanned_series(&temp, "Berserk");
+        scanned_book(&temp, berserk, "/books/Berserk v01.cbz");
+        let book: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row("SELECT id FROM books", [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/books/{book}/progress");
+        let patch = |body: serde_json::Value| {
+            let app = app.clone();
+            let request = authorized("PATCH", &uri, &bob, Some(body));
+            async move { call(&app, request).await }
+        };
+
+        let (status, _, _) = patch(serde_json::json!({ "position": 4, "total": 200 })).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 2001, before the place just stored.
+        let older = serde_json::json!({
+            "position": 9, "total": 200, "finished": true, "read_at": 1_000_000_000
+        });
+        let (status, _, answer) = patch(older).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "position": 4, "total": 200, "finished": false }),
+            "the place read later stays, and is the answer"
+        );
+
+        let ahead = serde_json::json!({ "position": 9, "total": 200, "read_at": i64::MAX });
+        let (status, _, answer) = patch(ahead).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "position": 9, "total": 200, "finished": false })
+        );
+
+        for body in [
+            serde_json::json!({ "finished": true, "read_at": 1_000_000_000 }),
+            serde_json::json!({ "position": 1, "total": 200, "read_at": 0 }),
+            serde_json::json!({ "position": 1, "total": 200, "read_at": "yesterday" }),
+            serde_json::json!({ "position": 1, "total": 200, "read_at": 1.5 }),
+        ] {
+            let (status, _, answer) = patch(body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "invalid_request" }),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn deleting_a_library_only_unlinks_its_series_and_keeps_their_books() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");

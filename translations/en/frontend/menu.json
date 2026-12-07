@@ -5,6 +5,13 @@
   "@manage": "Admins only: opens the screen for libraries and series.",
   "settings": "Settings",
   "sign_out": "Sign out",
+  "sign_out_explanation": "Downloads belong to the account signed in, so signing out deletes them from this device.",
+  "@sign_out_explanation": "Under the question before signing out while books are downloaded.",
+  "sign_out_question": {
+    "one": "Sign out and delete {count} download?",
+    "other": "Sign out and delete {count} downloads?",
+    "@other": "Asked before signing out while books are downloaded; {count} is how many."
+  },
   "user": "Account",
   "@user": "The button at the top right of the browse screens that opens Settings, Manage for admins, and Sign out."
 }

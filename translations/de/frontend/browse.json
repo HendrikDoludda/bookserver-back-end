@@ -9,6 +9,24 @@
   "chapter": "Kapitel {number}",
   "clear_filters": "Filter zurücksetzen",
   "details_from": "Details von {provider}",
+  "download": "Herunterladen",
+  "download_cancel": "Download abbrechen",
+  "download_delete": "Download löschen",
+  "download_delete_explanation": "Nur die Kopien auf diesem Gerät werden gelöscht; der Server behält die Bücher.",
+  "download_delete_question": {
+    "one": "{count} heruntergeladenes Buch löschen?",
+    "other": "{count} heruntergeladene Bücher löschen?"
+  },
+  "download_failed": "Download fehlgeschlagen",
+  "download_series_explanation": "Downloads bleiben auf diesem Gerät, bis du sie löschst oder dich abmeldest.",
+  "download_series_question": {
+    "one": "{count} Buch herunterladen?",
+    "other": "{count} Bücher herunterladen?"
+  },
+  "download_series_size": "Zusammen {size}. Downloads bleiben auf diesem Gerät, bis du sie löschst oder dich abmeldest.",
+  "download_waiting": "Wartet auf den Download",
+  "downloaded": "Heruntergeladen",
+  "downloading": "Wird heruntergeladen, {percent} %",
   "filters_not_loaded": "Die Tags und Autoren konnten nicht geladen werden.",
   "finished": "Gelesen",
   "format_cbz": "CBZ",

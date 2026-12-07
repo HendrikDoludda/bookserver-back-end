@@ -3,5 +3,10 @@
   "manage": "Verwalten",
   "settings": "Einstellungen",
   "sign_out": "Abmelden",
+  "sign_out_explanation": "Downloads gehören zum angemeldeten Konto, darum löscht das Abmelden sie von diesem Gerät.",
+  "sign_out_question": {
+    "one": "Abmelden und {count} Download löschen?",
+    "other": "Abmelden und {count} Downloads löschen?"
+  },
   "user": "Konto"
 }

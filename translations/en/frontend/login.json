@@ -1,5 +1,12 @@
 {
   "change_server": "Change server",
+  "change_server_explanation": "Books downloaded from this server can't be read once you change it, so they're deleted from this device.",
+  "@change_server_explanation": "Under the question before changing the server while books downloaded from it are on this device.",
+  "change_server_question": {
+    "one": "Change the server and delete {count} download?",
+    "other": "Change the server and delete {count} downloads?",
+    "@other": "Asked before changing the server while books downloaded from it are on this device; {count} is how many."
+  },
   "create_account": "Create an account",
   "forgot_password": "Forgot your password?",
   "password": "Password",

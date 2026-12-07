@@ -346,8 +346,8 @@ pub async fn get_progress(
     ))
 }
 
-/// `PATCH /api/v1/books/{id}/progress` with `{"position"?, "total"?, "finished"?}`: changes the
-/// calling user's progress in the book and answers it as stored.
+/// `PATCH /api/v1/books/{id}/progress` with `{"position"?, "total"?, "finished"?, "read_at"?}`:
+/// changes the calling user's progress in the book and answers it as stored.
 pub async fn save_progress(
     session: AuthSession,
     State(db): State<Arc<Database>>,

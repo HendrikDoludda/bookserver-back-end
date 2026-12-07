@@ -424,7 +424,9 @@ pub struct ReadingModeSetting {
 
 /// `PATCH /api/v1/books/{id}/progress`: the caller's place — `position` and `total`, sent
 /// together — and whether they finished the book; a field left out stays as it is. A place can't
-/// be cleared, so `null` for it is refused rather than read as left out.
+/// be cleared, so `null` for it is refused rather than read as left out. `read_at` is when the
+/// place was reached, in Unix seconds, for one the app kept while the server was out of reach; a
+/// place without it was reached just now.
 #[derive(Debug, Deserialize)]
 pub struct ProgressChange {
     #[serde(default, deserialize_with = "present")]
@@ -432,6 +434,7 @@ pub struct ProgressChange {
     #[serde(default, deserialize_with = "present")]
     pub total: Option<Option<i64>>,
     pub finished: Option<bool>,
+    pub read_at: Option<i64>,
 }
 
 /// One entry of a book's page list. `width` and `height` are the image's pixels as stored (EXIF

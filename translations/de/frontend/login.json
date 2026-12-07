@@ -1,5 +1,10 @@
 {
   "change_server": "Server wechseln",
+  "change_server_explanation": "Bücher, die von diesem Server heruntergeladen wurden, lassen sich nach dem Wechsel nicht mehr lesen, darum werden sie von diesem Gerät gelöscht.",
+  "change_server_question": {
+    "one": "Server wechseln und {count} Download löschen?",
+    "other": "Server wechseln und {count} Downloads löschen?"
+  },
   "create_account": "Konto erstellen",
   "forgot_password": "Passwort vergessen?",
   "password": "Passwort",
