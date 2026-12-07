@@ -1488,11 +1488,17 @@ mod tests {
     #[test]
     fn a_folder_is_found_as_the_disk_spells_it_and_the_rest_is_new() {
         let dir = TempDir::new();
-        dir.write("Berserk/Vol. 1./001.jpg", b"page");
         dir.write("Berserk v01.cbz", b"cbz");
-        // An accent stored apart, as a folder copied from an older macOS disk keeps it.
-        fs::create_dir(dir.path().join("A\u{308}rger")).unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
+        // On Windows only the `\\?\` path canonicalize answers keeps a name's trailing dot.
+        fs::create_dir_all(root.join("Berserk").join("Vol. 1.")).unwrap();
+        fs::write(
+            root.join("Berserk").join("Vol. 1.").join("001.jpg"),
+            b"page",
+        )
+        .unwrap();
+        // An accent stored apart, as a folder copied from an older macOS disk keeps it.
+        fs::create_dir(root.join("A\u{308}rger")).unwrap();
 
         let folder = find_folder(&root, &typed("berserk/vol. 1./Extras/Covers"), true).unwrap();
         assert_eq!(folder.names(), ["Berserk", "Vol. 1.", "Extras", "Covers"]);
