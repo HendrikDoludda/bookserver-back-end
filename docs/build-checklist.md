@@ -11,7 +11,7 @@
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
 | Two-page spreads | F1 | completed | [88-two-page-spreads](features/88-two-page-spreads.md) |
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
-| Next volume button | F1 | in progress | [100-next-volume](features/100-next-volume.md) |
+| Next volume button | F1 | completed | [100-next-volume](features/100-next-volume.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
@@ -28,13 +28,13 @@
 | Run-together file names | 3 | completed | [96-run-together-names](features/96-run-together-names.md) |
 | Merge series | 3 | completed | [97-merge-series](features/97-merge-series.md) |
 | Authors from files | 3 | completed | [98-authors-from-files](features/98-authors-from-files.md) |
-| File upload & ingestion | 4 | in progress | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
-| Backend admin web view | 4 | in progress | [06-admin-web-view](features/06-admin-web-view.md) |
-| Theming & branding | 4 | in progress | [08-theming-and-branding](features/08-theming-and-branding.md) |
-| Sensitive content flag | 4 | in progress | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
-| Translation editor | 4 | in progress | [56-translation-editor](features/56-translation-editor.md) |
-| Bulk upload | 4 | in progress | [60-bulk-upload](features/60-bulk-upload.md) |
-| Folder picker for uploads | 4 | in progress | [61-folder-picker](features/61-folder-picker.md) |
+| File upload & ingestion | 4 | completed | [05-uploads-and-ingestion](features/05-uploads-and-ingestion.md) |
+| Backend admin web view | 4 | completed | [06-admin-web-view](features/06-admin-web-view.md) |
+| Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
+| Sensitive content flag | 4 | completed | [10-sensitive-content-controls](features/10-sensitive-content-controls.md) |
+| Translation editor | 4 | completed | [56-translation-editor](features/56-translation-editor.md) |
+| Bulk upload | 4 | completed | [60-bulk-upload](features/60-bulk-upload.md) |
+| Folder picker for uploads | 4 | completed | [61-folder-picker](features/61-folder-picker.md) |
 | Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Safe schema upgrades | 5 | not started | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |

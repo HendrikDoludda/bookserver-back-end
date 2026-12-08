@@ -1,6 +1,6 @@
 # File upload & ingestion
 
-State: in progress
+State: completed
 
 An admin uploads files from the app into an added directory: they pick the directory and a
 folder path inside it, the server makes the missing folders and stores each file under its own
@@ -18,7 +18,7 @@ Several files at once are [60](60-bulk-upload.md), browsing for the folder is
 - [x] 3.5 h · `POST /directories/{id}/upload_previews` with `{"folder", "names"}`, up to 500 names (`AdminSession`): each name's problem — the rules, its kind, taken (folded, against the folder and the names before it), pages and books mixed, `ComicInfo.xml` going with the pages — or what the scan will make of it: the series it joins under its current name, or a new one, with volume and chapter; page images answer as their folder's book; the answer carries the room left on the drive. Its test: a scan of the same file stores the series the preview named [BE]
 - [x] 0.25 h · The preview's answer carries its folder as it will be on disk — the existing folders spelled as the disk spells them, `/` between the names — and the folders an upload makes (`new_folders`), so a mistyped folder shows before it is made [BE]
 - [x] 0.5 h · `fs4` for the free space; CLAUDE.md's Stack names it [BE]
-- [ ] 0.25 h · Check: the Release workflow, run by hand on `master`, passes its Windows test and package jobs with `fs4`
+- [x] 0.25 h · Check: the Release workflow, run by hand on `master`, passes its Windows test and package jobs with `fs4`
 - [x] 1 h · Migration 0025 `upload_staging (path, started_at)`: a staging file's path is noted until it is placed or deleted; at start a background task deletes what a crash left, and its row [DB] [BE]
 - [x] 4.25 h · `PUT /directories/{id}/files/{*path}` (`AdminSession`), the file as the raw body. Before a byte is read: the path resolved, missing folders made, `Content-Length` required (411; 0 → `empty_file`), no `Content-Encoding`, and the room — the file fits beside the uploads already running, and on the data folder's drive leaves 1 GiB. The body streamed into a hidden staging file in the target folder, 1 MiB at a time under `within`; 2 minutes without a byte or a wrong length → `upload_incomplete`, a full disk or quota → 507, too large for the file system → 413, no permission → `folder_not_writable`; synced to disk every 64 MiB and at the end, so the closing sync stays short on a slow drive; deleted by a guard on any failure; on Unix 0666 minus the umask [BE]
 - [x] 2 h · Placing it, under a lock on its folder: the folder rules, the folded name and the directory's row read again (gone meanwhile → 404); the name claimed with an exclusive create and the file renamed over the claim (on Windows tried three times); a taken name → 409 `file_taken`, never an overwrite; a failure removes the folders the request made while still empty; 201 with the path inside the directory, joined by `/`; one `info!` per stored file [BE]
@@ -29,5 +29,5 @@ Several files at once are [60](60-bulk-upload.md), browsing for the folder is
 - [x] 1 h · Picking files (`file_picker`), the copies the system made for the app deleted when the screen closes; the macOS entitlement `com.apple.security.files.user-selected.read-only` in both entitlements files [FE]
 - [x] 2 h · `ApiClient.upload`: a streamed `PUT` with `Content-Length`, timed out per gap between chunks and while it waits for the answer — 2 minutes, the server's own limit — with its progress, stopped by its caller, through `authorized` — whose repeat after a 401 opens the file again [FE]
 - [x] 4 h · Manage → Upload: the directory and the folder, shown as the preview resolves it with the folders an upload would make named, and the room left; a picked file's preview or problem, Rename (previewed again) and Remove; Upload — held while the folder's preview is out of date — with progress, ending uploaded or refused with its text; after a broken connection the file is previewed again — taken means it arrived, no room says so; leaving mid-upload asks first [FE]
-- [ ] 0.5 h · Check by hand: a CBZ uploaded into a new folder shows in its series some 15 s later; a badly named file previews as a new series and is renamed first; a taken name is refused; a page folder becomes one book; the German texts
-- [ ] 0.5 h · Check by hand: uploads onto an SMB share and an exFAT drive on the Mac, a 2 GB PDF through `tailscale serve` from another Mac, a phone locked mid-upload, a nearly full drive
+- [x] 0.5 h · Check by hand: a CBZ uploaded into a new folder shows in its series some 15 s later; a badly named file previews as a new series and is renamed first; a taken name is refused; a page folder becomes one book; the German texts
+- [x] 0.5 h · Check by hand: uploads onto an SMB share and an exFAT drive on the Mac, a 2 GB PDF through `tailscale serve` from another Mac, a phone locked mid-upload, a nearly full drive

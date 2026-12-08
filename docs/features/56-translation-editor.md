@@ -1,6 +1,6 @@
 # Translation editor
 
-State: in progress
+State: completed
 
 In Manage — in the app and the [admin web page](06-admin-web-view.md) — an admin adds languages
 and fills in translations: one tab per namespace, one input box per key, with the English text
@@ -15,4 +15,4 @@ forms a language needs.
 - [x] 1.5 h · `GET /locales/managed` (every language, disabled ones too, with "N of M translated") and `GET /locales/{code}/texts` (each key with its English text, hint and this language's text or none) [BE]
 - [x] 3.5 h · Languages screen in Manage: the list with "N of M translated", Add (code, name, icon), and each language's form — name, icon, enabled, default, order — whose Translate texts opens the editor; leaving the screen after a change fetches the catalog on screen again, as saving the language setting does [FE]
 - [x] 4.5 h · Editor screen: one tab per namespace, one field per key with its English text above it and the hint under it; saved on leaving the field, an emptied one deleted; a refusal shown under its field; under a count text a box for each extra form the language uses by Flutter's plural rules (`Intl.pluralLogic` over 0–200) [FE]
-- [ ] 0.5 h · Check by hand: add Polish, translate a few texts, enable it, choose it in Settings and see them; "2 series" takes Polish's `few` form; a fixed German text survives a restart, and emptying it brings the shipped one back
+- [x] 0.5 h · Check by hand: add Polish, translate a few texts, enable it, choose it in Settings and see them; "2 series" takes Polish's `few` form; a fixed German text survives a restart, and emptying it brings the shipped one back

@@ -1,6 +1,6 @@
 # Backend admin web view
 
-State: in progress
+State: completed
 
 The app's sign-in and Manage screens, built for the web and served by the server under `/admin`,
 run the server from a browser without the app: folders, libraries, series, users, scans and
@@ -25,5 +25,5 @@ only it can use.
 - [x] 6.5 h · Manage → Scans: the running, waiting and last scan with its problems by folder, polled every 2 s while one runs or waits; Scan all, off meanwhile; Scan now per folder in Folders [FE]
 - [x] 1 h · The font mirror also writes the fonts' licences: the OFL text beside the Noto fonts (`assets/fonts/noto/OFL.txt`), and the SDK's own licence files beside Roboto and Material Icons [FE]
 - [x] 2 h · `package.sh` copies a given page into the download's `admin/`, without what the page never loads — pdfrx's web files, the other renderers' files (`canvaskit/skwasm*`, `canvaskit/wimp*`, `canvaskit/webparagraph/`), the `*.symbols` files and `flutter_service_worker.js` — and refuses a page without its `index.html` or its fonts' licence; `packaging/README.txt` [BE]
-- [ ] 1.25 h · `release.yml`: a job builds the page once from the app repository's default branch — its own Flutter setup action, the font mirror — for every package job, and the draft release names the app commit it was built from; `run-deploy/release.md` [BE]
-- [ ] 1.5 h · Check by hand in Chrome, Safari and Firefox, at `localhost` and the ts.net address: only the server's own address in the network tab and no CSP error; signing in with 2FA; a reload keeps the session, a new tab signs in again; Back closes the top screen; Japanese and emoji show; a member and a demoted admin see the refused state; Users and Scans in the desktop app too; a packaged server finds `admin/`, starts without it, and refuses a wrong `ADMIN_WEB_DIR`
+- [x] 1.25 h · `release.yml`: a job builds the page once from the app repository's default branch — its own Flutter setup action, the font mirror — for every package job, and the draft release names the app commit it was built from; `run-deploy/release.md` [BE]
+- [x] 1.5 h · Check by hand in Chrome, Safari and Firefox, at `localhost` and the ts.net address: only the server's own address in the network tab and no CSP error; signing in with 2FA; a reload keeps the session, a new tab signs in again; Back closes the top screen; Japanese and emoji show; a member and a demoted admin see the refused state; Users and Scans in the desktop app too; a packaged server finds `admin/`, starts without it, and refuses a wrong `ADMIN_WEB_DIR`
