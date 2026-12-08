@@ -353,6 +353,24 @@ pub enum EmailErrors {
     SendingFailure,
     #[error("The SMTP password could not be sealed")]
     PasswordNotSealed,
+    #[error("The SMTP host is not a host name or address")]
+    InvalidSmtpHost,
+    #[error("The SMTP port is not 1 to 65535")]
+    InvalidSmtpPort,
+    #[error("The sender's address is not an email address")]
+    InvalidSenderAddress,
+    #[error("The sender's name is empty, too long or has control characters")]
+    InvalidSenderName,
+    #[error(
+        "The SMTP login is too long or has control characters, or a password came without one"
+    )]
+    InvalidSmtpLogin,
+    #[error("The SMTP password is empty, too long or has control characters")]
+    InvalidSmtpPassword,
+    #[error("An SMTP login came without a password and none is kept")]
+    SmtpPasswordMissing,
+    #[error("An SMTP login needs an encrypted connection")]
+    PlaintextSmtpLogin,
 }
 
 impl EmailErrors {
@@ -365,6 +383,16 @@ impl EmailErrors {
             | EmailErrors::ClientBuilderFailed
             | EmailErrors::SendingFailure
             | EmailErrors::PasswordNotSealed => INTERNAL,
+            EmailErrors::InvalidSmtpHost => (StatusCode::BAD_REQUEST, "invalid_smtp_host"),
+            EmailErrors::InvalidSmtpPort => (StatusCode::BAD_REQUEST, "invalid_smtp_port"),
+            EmailErrors::InvalidSenderAddress => {
+                (StatusCode::BAD_REQUEST, "invalid_sender_address")
+            }
+            EmailErrors::InvalidSenderName => (StatusCode::BAD_REQUEST, "invalid_sender_name"),
+            EmailErrors::InvalidSmtpLogin => (StatusCode::BAD_REQUEST, "invalid_smtp_login"),
+            EmailErrors::InvalidSmtpPassword => (StatusCode::BAD_REQUEST, "invalid_smtp_password"),
+            EmailErrors::SmtpPasswordMissing => (StatusCode::BAD_REQUEST, "smtp_password_missing"),
+            EmailErrors::PlaintextSmtpLogin => (StatusCode::BAD_REQUEST, "plaintext_smtp_login"),
         }
     }
 }
@@ -937,6 +965,46 @@ mod tests {
                 EmailErrors::EmailSetUpNotFound.into(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "email_not_configured",
+            ),
+            (
+                EmailErrors::InvalidSmtpHost.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_smtp_host",
+            ),
+            (
+                EmailErrors::InvalidSmtpPort.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_smtp_port",
+            ),
+            (
+                EmailErrors::InvalidSenderAddress.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_sender_address",
+            ),
+            (
+                EmailErrors::InvalidSenderName.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_sender_name",
+            ),
+            (
+                EmailErrors::InvalidSmtpLogin.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_smtp_login",
+            ),
+            (
+                EmailErrors::InvalidSmtpPassword.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_smtp_password",
+            ),
+            (
+                EmailErrors::SmtpPasswordMissing.into(),
+                StatusCode::BAD_REQUEST,
+                "smtp_password_missing",
+            ),
+            (
+                EmailErrors::PlaintextSmtpLogin.into(),
+                StatusCode::BAD_REQUEST,
+                "plaintext_smtp_login",
             ),
             (
                 SettingsError::InvalidLocale.into(),

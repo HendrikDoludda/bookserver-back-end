@@ -3,6 +3,7 @@
 pub mod account;
 pub mod authentication;
 pub mod directories;
+pub mod email;
 pub mod extractors;
 pub mod helpers;
 pub mod library;

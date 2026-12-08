@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error_types::ApplicationSetUpErrors;
 use crate::models::{EmailConfig, SmtpTls};
+use crate::routes::auth::check_email;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use directories::ProjectDirs;
 use rand::rngs::SysRng;
@@ -227,13 +228,16 @@ fn email_config_from(
     if tls == SmtpTls::Off && credentials.is_some() {
         return Err(ApplicationSetUpErrors::PlaintextSmtpLogin);
     }
+    let from = required("SMTP_FROM")?;
+    // mail-send writes the address unescaped into `MAIL FROM:<…>`, as it does a recipient's.
+    check_email(&from).map_err(|_| ApplicationSetUpErrors::InvalidSetting("SMTP_FROM"))?;
 
     Ok(Some(EmailConfig {
         host,
         port,
         tls,
         credentials,
-        from: required("SMTP_FROM")?,
+        from,
         from_name: required("SMTP_FROM_NAME")?,
     }))
 }
@@ -423,6 +427,27 @@ mod tests {
             result,
             Err(ApplicationSetUpErrors::InvalidSetting("SMTP_TLS"))
         ));
+    }
+
+    #[test]
+    fn the_sender_is_an_address_as_every_stored_one_is() {
+        for from in [
+            "server",
+            "server @example.com",
+            "<server@example.com>",
+            "a@b@c",
+        ] {
+            let result = parse(&with(&[("SMTP_FROM", from)]));
+            assert!(
+                matches!(
+                    result,
+                    Err(ApplicationSetUpErrors::InvalidSetting("SMTP_FROM"))
+                ),
+                "{from:?}"
+            );
+        }
+        let local = parse(&with(&[("SMTP_FROM", "server@localhost")]));
+        assert_eq!(local.unwrap().unwrap().from, "server@localhost");
     }
 
     #[test]

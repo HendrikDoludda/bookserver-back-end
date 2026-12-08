@@ -20,6 +20,7 @@ use crate::{
             resend_verification_code, sign_in, sign_up, verify_email,
         },
         directories::{add_directory, list_directories, remove_directory},
+        email::{get_email_settings, remove_email_settings, set_email_settings},
         helpers::{method_not_allowed, not_found, ping_server},
         library::{
             add_chapter, add_library, add_series_to_library, choose_library_cover,
@@ -162,6 +163,12 @@ pub fn set_up_routes() -> Router<AppState> {
             "/metadata/providers/{name}/key",
             put(set_provider_key).delete(remove_provider_key),
         )
+        .route(
+            "/email/settings",
+            get(get_email_settings)
+                .put(set_email_settings)
+                .delete(remove_email_settings),
+        )
         .route("/search", get(search_catalog))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
@@ -219,17 +226,19 @@ mod tests {
     use super::set_up_routes;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use axum::{http::HeaderMap, Router};
+    use axum::{extract::FromRef, http::HeaderMap, Router};
 
     use rusqlite::OptionalExtension;
 
     use crate::{
         app_state::AppState,
-        database_related_scripts::db_metadata,
+        database_related_scripts::{db_email_settings, db_metadata},
         metadata::{contact::ContactSource, MetadataProvider, MetadataProviders},
+        models::{EmailConfig, SmtpTls},
         routes::{
             auth::{hash_secret, hash_token},
             email_helper::Mailer,
+            email_settings::MailSettings,
         },
         scanner::folder_watch::FolderWatch,
         test_support::{
@@ -5417,6 +5426,9 @@ mod tests {
         ("DELETE", "/api/v1/metadata/contact"),
         ("PUT", "/api/v1/metadata/providers/metron/key"),
         ("DELETE", "/api/v1/metadata/providers/metron/key"),
+        ("GET", "/api/v1/email/settings"),
+        ("PUT", "/api/v1/email/settings"),
+        ("DELETE", "/api/v1/email/settings"),
         ("GET", "/api/v1/search"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
@@ -8426,6 +8438,335 @@ mod tests {
         assert_eq!(
             contact_shown(&app, &admin).await,
             serde_json::json!({ "contact": null, "from": null })
+        );
+    }
+
+    const EMAIL_SETTINGS: &str = "/api/v1/email/settings";
+    const APP_PASSWORD: &str = "app-secret-1234";
+
+    /// What `GET /api/v1/email/settings` answers.
+    async fn email_settings_shown(app: &Router, admin: &str) -> serde_json::Value {
+        let (status, _, body) = call(app, authorized("GET", EMAIL_SETTINGS, admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        json(&body)
+    }
+
+    /// The host and the login of the mailer a request takes from `state`; `None` for one that
+    /// doesn't send over SMTP.
+    fn mailing_through(state: &AppState) -> Option<(String, Option<(String, String)>)> {
+        match Mailer::from_ref(state) {
+            Mailer::Smtp(config) => Some((config.host.clone(), config.credentials.clone())),
+            _ => None,
+        }
+    }
+
+    /// Settings an admin sets in the app, with `changes` over a full set with a login.
+    fn email_change(changes: serde_json::Value) -> Option<serde_json::Value> {
+        let mut body = serde_json::json!({
+            "host": "smtp.app.example",
+            "port": 465,
+            "tls": "implicit",
+            "username": "books@example.org",
+            "password": APP_PASSWORD,
+            "from_address": "books@example.org",
+            "from_name": "Bücher",
+        });
+        for (field, value) in changes.as_object().unwrap() {
+            body[field] = value.clone();
+        }
+        Some(body)
+    }
+
+    fn app_login() -> Option<(String, String)> {
+        Some(("books@example.org".to_string(), APP_PASSWORD.to_string()))
+    }
+
+    #[tokio::test]
+    async fn an_admin_sets_and_removes_the_email_settings_which_mail_from_the_next_request_on_and_never_show_the_password(
+    ) {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let state = temp.state(Mailer::from_config(Some(EmailConfig {
+            host: "smtp.server.example".to_string(),
+            port: 25,
+            tls: SmtpTls::StartTls,
+            credentials: Some(("server-user".to_string(), "server-secret".to_string())),
+            from: "server@example.org".to_string(),
+            from_name: "Server".to_string(),
+        })));
+        let app = set_up_routes().with_state(state.clone());
+        let server = serde_json::json!({
+            "source": "server",
+            "host": "smtp.server.example",
+            "port": 25,
+            "tls": "starttls",
+            "username": "server-user",
+            "password_set": true,
+            "from_address": "server@example.org",
+            "from_name": "Server",
+            "app_unreadable": false,
+        });
+
+        for (method, sent) in [
+            ("GET", None),
+            ("PUT", email_change(serde_json::json!({}))),
+            ("DELETE", None),
+        ] {
+            let (status, _, _) =
+                call(&app, authorized(method, EMAIL_SETTINGS, &member, sent)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+        }
+        assert_eq!(email_settings_shown(&app, &admin).await, server);
+        let server_login = Some(("server-user".to_string(), "server-secret".to_string()));
+        assert_eq!(
+            mailing_through(&state),
+            Some(("smtp.server.example".to_string(), server_login.clone()))
+        );
+
+        let ((status, _, answer), logs) = capture_logs_of(call(
+            &app,
+            authorized(
+                "PUT",
+                EMAIL_SETTINGS,
+                &admin,
+                email_change(serde_json::json!({ "host": "  smtp.app.example  " })),
+            ),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(answer.is_empty());
+        assert!(
+            logs.contains("The email settings were set in the app"),
+            "{logs}"
+        );
+        assert!(!logs.contains(APP_PASSWORD), "{logs}");
+        assert_eq!(
+            mailing_through(&state),
+            Some(("smtp.app.example".to_string(), app_login())),
+            "the next request mails through them"
+        );
+        let stored = temp
+            .db
+            .read_now(|conn| Ok(db_email_settings::stored(conn)?))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.host, "smtp.app.example");
+        let (username, sealed) = stored.login.unwrap();
+        assert_eq!(username, "books@example.org");
+        assert!(!sealed.contains(APP_PASSWORD));
+        let shown = email_settings_shown(&app, &admin).await;
+        assert_eq!(
+            shown,
+            serde_json::json!({
+                "source": "app",
+                "host": "smtp.app.example",
+                "port": 465,
+                "tls": "implicit",
+                "username": "books@example.org",
+                "password_set": true,
+                "from_address": "books@example.org",
+                "from_name": "Bücher",
+                "app_unreadable": false,
+            })
+        );
+
+        let without_password = email_change(serde_json::json!({ "port": 587, "tls": "starttls" }))
+            .map(|mut body| {
+                body.as_object_mut().unwrap().remove("password");
+                body
+            });
+        let (status, _, _) = call(
+            &app,
+            authorized("PUT", EMAIL_SETTINGS, &admin, without_password),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            mailing_through(&state),
+            Some(("smtp.app.example".to_string(), app_login())),
+            "a password left out keeps the one set before"
+        );
+        assert_eq!(email_settings_shown(&app, &admin).await["port"], 587);
+
+        for _ in 0..2 {
+            let (status, _, _) =
+                call(&app, authorized("DELETE", EMAIL_SETTINGS, &admin, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "also with none left");
+        }
+        assert!(temp
+            .db
+            .read_now(|conn| Ok(db_email_settings::stored(conn)?))
+            .unwrap()
+            .is_none());
+        assert_eq!(email_settings_shown(&app, &admin).await, server);
+        assert_eq!(
+            mailing_through(&state),
+            Some(("smtp.server.example".to_string(), server_login))
+        );
+    }
+
+    #[tokio::test]
+    async fn without_settings_mail_is_off_and_settings_that_cannot_be_are_refused_with_their_key() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let state = temp.state(Mailer::Disabled);
+        let app = set_up_routes().with_state(state.clone());
+        let off = serde_json::json!({
+            "source": null,
+            "host": null,
+            "port": null,
+            "tls": null,
+            "username": null,
+            "password_set": false,
+            "from_address": null,
+            "from_name": null,
+            "app_unreadable": false,
+        });
+        assert_eq!(email_settings_shown(&app, &admin).await, off);
+
+        for (changes, key) in [
+            (
+                serde_json::json!({ "host": "smtp app.example" }),
+                "invalid_smtp_host",
+            ),
+            (serde_json::json!({ "port": 70000 }), "invalid_smtp_port"),
+            (serde_json::json!({ "port": 0 }), "invalid_smtp_port"),
+            (serde_json::json!({ "tls": "ssl" }), "invalid_request"),
+            (
+                serde_json::json!({ "from_address": "books at example.org" }),
+                "invalid_sender_address",
+            ),
+            (
+                serde_json::json!({ "from_name": "Books\r\nBcc: everyone@example.org" }),
+                "invalid_sender_name",
+            ),
+            (
+                serde_json::json!({ "username": null }),
+                "invalid_smtp_login",
+            ),
+            (
+                serde_json::json!({ "password": "" }),
+                "invalid_smtp_password",
+            ),
+            (
+                serde_json::json!({ "password": null }),
+                "smtp_password_missing",
+            ),
+            (
+                serde_json::json!({ "tls": "none", "port": 1025 }),
+                "plaintext_smtp_login",
+            ),
+        ] {
+            let (status, _, body) = call(
+                &app,
+                authorized("PUT", EMAIL_SETTINGS, &admin, email_change(changes.clone())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{changes}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": key }),
+                "{changes}"
+            );
+        }
+        assert!(temp
+            .db
+            .read_now(|conn| Ok(db_email_settings::stored(conn)?))
+            .unwrap()
+            .is_none());
+        assert_eq!(email_settings_shown(&app, &admin).await, off);
+        assert_eq!(mailing_through(&state), None);
+
+        let mailpit = email_change(serde_json::json!({
+            "host": "localhost",
+            "port": 1025,
+            "tls": "none",
+            "username": null,
+            "password": null,
+        }));
+        let (status, _, _) = call(&app, authorized("PUT", EMAIL_SETTINGS, &admin, mailpit)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            mailing_through(&state),
+            Some(("localhost".to_string(), None))
+        );
+        let shown = email_settings_shown(&app, &admin).await;
+        assert_eq!(
+            (
+                &shown["source"],
+                &shown["tls"],
+                &shown["username"],
+                &shown["password_set"]
+            ),
+            (
+                &serde_json::json!("app"),
+                &serde_json::json!("none"),
+                &serde_json::Value::Null,
+                &serde_json::json!(false)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_whose_password_no_longer_opens_show_as_unreadable_until_set_again() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let sealed_elsewhere = MailSettings::new(Mailer::Disabled, &[8; 32], None)
+            .sealed(&EmailConfig {
+                host: "smtp.app.example".to_string(),
+                port: 587,
+                tls: SmtpTls::StartTls,
+                credentials: app_login(),
+                from: "books@example.org".to_string(),
+                from_name: "Books".to_string(),
+            })
+            .unwrap();
+        let state = AppState {
+            mail: MailSettings::new(Mailer::Disabled, &[7; 32], Some(sealed_elsewhere)),
+            ..temp.state(Mailer::Disabled)
+        };
+        let app = set_up_routes().with_state(state.clone());
+
+        let shown = email_settings_shown(&app, &admin).await;
+        assert_eq!(
+            (&shown["source"], &shown["app_unreadable"]),
+            (&serde_json::Value::Null, &serde_json::json!(true))
+        );
+        assert_eq!(mailing_through(&state), None);
+
+        let without_password = email_change(serde_json::json!({ "password": null }));
+        let (status, _, body) = call(
+            &app,
+            authorized("PUT", EMAIL_SETTINGS, &admin, without_password),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "smtp_password_missing" }),
+            "a password that doesn't open isn't kept"
+        );
+
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                EMAIL_SETTINGS,
+                &admin,
+                email_change(serde_json::json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let shown = email_settings_shown(&app, &admin).await;
+        assert_eq!(
+            (&shown["source"], &shown["app_unreadable"]),
+            (&serde_json::json!("app"), &serde_json::json!(false))
+        );
+        assert_eq!(
+            mailing_through(&state),
+            Some(("smtp.app.example".to_string(), app_login()))
         );
     }
 

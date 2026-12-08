@@ -909,8 +909,9 @@ impl Audience {
 }
 
 // === Email configuration =====================================================
-/// How the SMTP connection is encrypted (`SMTP_TLS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How the SMTP connection is encrypted (`SMTP_TLS`); in JSON by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "&'static str")]
 pub enum SmtpTls {
     StartTls,
     Implicit,
@@ -933,6 +934,62 @@ impl SmtpTls {
             .into_iter()
             .find(|tls| tls.as_str() == name)
     }
+}
+
+impl TryFrom<String> for SmtpTls {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        SmtpTls::from_name(&name).ok_or_else(|| format!("no TLS mode is called {name:?}"))
+    }
+}
+
+impl From<SmtpTls> for &'static str {
+    fn from(tls: SmtpTls) -> Self {
+        tls.as_str()
+    }
+}
+
+/// Where the mail settings in effect come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailSource {
+    /// Set by an admin in the app.
+    App,
+    /// The start-up `SMTP_*` settings.
+    Server,
+}
+
+/// `GET /api/v1/email/settings`: the mail settings in effect and where they come from, every
+/// field `null` while mail is off; never the password, only whether one is set.
+#[derive(Debug, Serialize)]
+pub struct EmailSettingsView {
+    pub source: Option<MailSource>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub tls: Option<SmtpTls>,
+    pub username: Option<String>,
+    pub password_set: bool,
+    pub from_address: Option<String>,
+    pub from_name: Option<String>,
+    /// Whether settings set in the app are kept but their password doesn't open, so the start-up
+    /// ones are in effect until an admin sets them again.
+    pub app_unreadable: bool,
+}
+
+/// `PUT /api/v1/email/settings`: the mail settings an admin sets in the app. A `username` left out
+/// or blank means no login; a `password` left out keeps the one set in the app before. No `Debug`:
+/// it carries the SMTP password.
+#[derive(Deserialize)]
+pub struct EmailSettingsChange {
+    pub host: String,
+    /// Wider than a port, so 0 or 70000 is refused as a port rather than as an unreadable body.
+    pub port: i64,
+    pub tls: SmtpTls,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from_address: String,
+    pub from_name: String,
 }
 
 /// No `Debug`: it carries the SMTP password.
