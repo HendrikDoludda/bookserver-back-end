@@ -30,5 +30,5 @@ will later decide per user who may keep them.
 - [x] 1.5 h · The EPUB reader opens a stored copy in place and never deletes it [FE]
 - [x] 2 h · A home grid whose libraries don't load says why, with Reload and the Downloads card; a load that works sends the waiting places [FE]
 - [x] 1 h · `GET /series/{id}` sends the series' `initial` and `folded_name`, as the series lists do, so a series downloaded from then on keeps the server's letter and sort key — an accented first letter under its letter, not `#` [BE]
-- [ ] 1 h · `Series` reads `folded_name`; Downloads sorts a letter's series by it, `Élan` before `Elf` as in a library — the lowercased name for a copy stored without one [FE]
+- [x] 1 h · `Series` reads `folded_name`; Downloads sorts a letter's series by it, `Élan` before `Elf` as in a library — the lowercased name for a copy stored without one [FE]
 - [x] 1 h · Check by hand: every format downloaded, then read with the server stopped and on the phone in airplane mode; a place read offline reaching another device, older and newer; a series' question, Cancel and Delete; signing out and Change server asking
