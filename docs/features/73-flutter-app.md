@@ -25,6 +25,7 @@ install is [52](52-packaging-and-deployment.md).
 - [ ] 2 h · Windows release build — the `windows/` folder, built on a Windows PC with Visual Studio's C++ workload [FE]
 - [x] 2 h · Linux release build — the `linux/` folder, built in Docker on the Mac [FE]
 - [ ] 0.5 h · Check by hand on the Windows PC: the release build starts, signs in, opens a PDF, an EPUB and a CBZ, and is still signed in after a restart
+- [ ] 0.25 h · Check by hand on the Windows PC: a PDF deleted from [Downloads](39-offline-download.md) right after its reader closes leaves Downloads at once, and its folder under the local AppData goes then or at the next start
 - [ ] 0.5 h · Check by hand on a Linux desktop: the release build starts, signs in and opens a PDF, an EPUB and a CBZ
 - [ ] 1 h · Sign macOS debug builds with your free personal Apple team on your personal Mac — a per-Mac setting outside git, since the work Mac holds no personal certificate — so a rebuild reads the stored session without a keychain prompt [FE]
 - [ ] ? h · Sign the macOS release build with an Apple Developer Program identity (Developer ID or the Mac App Store), so an update keeps keychain access to the stored session [FE]

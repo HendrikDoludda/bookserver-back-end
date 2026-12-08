@@ -330,8 +330,8 @@ pub struct SearchResults {
 }
 
 /// One series as `GET /series/{id}` answers it: its summary, how many of its books the calling user
-/// finished, its match's provider and score, its books' authors and tags, and whether the calling
-/// user plans to read it.
+/// finished, its match's provider and score, its books' authors and tags, whether the calling user
+/// plans to read it, and the letter and folded name a library's series list files it by.
 #[derive(Debug, Serialize)]
 pub struct SeriesDetails {
     #[serde(flatten)]
@@ -353,6 +353,10 @@ pub struct SeriesDetails {
     pub library_sensitive: bool,
     /// Whether it is on the calling user's plan to read.
     pub planned: bool,
+    /// `A` to `Z`, or `#`, as `browse::initial` files its name.
+    pub initial: char,
+    /// Its name folded as browse sorts it.
+    pub folded_name: String,
 }
 
 /// How `GET /libraries/{id}/series` orders a library's series, as its `sort` names it.

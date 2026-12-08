@@ -256,7 +256,8 @@ pub async fn next_book(
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
 /// finished, its match's provider and score, its books' authors and tags, each once in the order
 /// the books in reading order first name them, whether it is sensitive by its own flag or by a
-/// library's, and whether the user plans to read it; 404 `not_found` for one that doesn't exist.
+/// library's, whether the user plans to read it, and its initial and folded name as a library's
+/// series list files and sorts it; 404 `not_found` for one that doesn't exist.
 pub async fn series_details(
     db: Arc<Database>,
     user_id: i64,
@@ -268,7 +269,10 @@ pub async fn series_details(
         let books = Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
         let progress = db_reading_progress::of_series(conn, user_id, series_id)?;
         let (metadata_provider, score) = db_metadata::match_of(conn, series_id)?;
+        let folded_name = folded(&series.name);
         Ok(SeriesDetails {
+            initial: initial_of_folded(&folded_name),
+            folded_name,
             finished_count: progress.values().filter(|one| one.finished).count() as i64,
             metadata_provider,
             score,

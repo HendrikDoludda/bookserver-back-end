@@ -91,7 +91,8 @@ pub async fn get_series_in_library(
 }
 
 /// `GET /api/v1/series/{id}`: the series, how many of its books the calling user finished, its
-/// matched entry's score, and its books' authors and tags; 404 `not_found` for an unknown id.
+/// matched entry's score, its books' authors and tags, and the initial and folded name a library's
+/// series list files and sorts it by; 404 `not_found` for an unknown id.
 pub async fn get_series(
     session: AuthSession,
     State(db): State<Arc<Database>>,

@@ -3118,6 +3118,8 @@ mod tests {
                 "is_sensitive": false,
                 "library_sensitive": false,
                 "planned": false,
+                "initial": "P",
+                "folded_name": "pluto",
             })
         );
 
@@ -3127,6 +3129,72 @@ mod tests {
             0,
             "what alice finished isn't bob's"
         );
+    }
+
+    #[tokio::test]
+    async fn a_series_answer_files_its_name_by_the_letter_and_folded_name_the_lists_use() {
+        let temp = TempDatabase::open();
+        let (library, [elan, boys]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('/manga', 'books')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                let series = |name: &str| {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                        .unwrap();
+                    let series = conn.last_insert_rowid();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, series],
+                    )
+                    .unwrap();
+                    series
+                };
+                Ok((library, [series("Élan"), series("20th Century Boys")]))
+            })
+            .unwrap();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let get = |uri: String| {
+            let (app, admin) = (app.clone(), admin.clone());
+            async move {
+                let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
+                assert_eq!(status, StatusCode::OK, "{uri}");
+                json(&body)
+            }
+        };
+        let in_library = get(format!("/api/v1/libraries/{library}/series")).await;
+        let in_every = get("/api/v1/series".to_string()).await;
+        let listed = |list: &serde_json::Value, id: i64, field: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|one| one["id"] == id)
+                .unwrap()[field]
+                .clone()
+        };
+
+        for (series, initial, folded_name) in
+            [(elan, "E", "elan"), (boys, "#", "20th century boys")]
+        {
+            let answer = get(format!("/api/v1/series/{series}")).await;
+            assert_eq!(answer["initial"], initial);
+            assert_eq!(answer["folded_name"], folded_name);
+            assert_eq!(
+                answer["initial"],
+                listed(&in_library, series, "initial"),
+                "as a library's series list files it"
+            );
+            assert_eq!(
+                answer["folded_name"],
+                listed(&in_every, series, "folded_name"),
+                "as the list of every series folds it"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3164,6 +3232,8 @@ mod tests {
                 "is_sensitive": false,
                 "library_sensitive": false,
                 "planned": false,
+                "initial": "E",
+                "folded_name": "empty",
             })
         );
 
