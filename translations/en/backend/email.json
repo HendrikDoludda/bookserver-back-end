@@ -13,5 +13,10 @@
     "subject": "Confirm your new email address",
     "body": "Hello {username},\n\nyour code to make this your account's email address is:\n\n    {code}\n\nIt is valid for {minutes} minutes. If you didn't ask for this change, ignore this email; nothing changes.\n",
     "@body": "Keep {code} on its own line, indented by four spaces, so it stands out. The mail goes to the new address."
+  },
+  "test_mail": {
+    "subject": "Test mail from your book server",
+    "body": "Hello {username},\n\nthis is the test mail you sent from the email settings. It arrived, so your book server can send codes for password resets and new email addresses.\n",
+    "@body": "Sent to the admin who asked for it, at their own account's address."
   }
 }

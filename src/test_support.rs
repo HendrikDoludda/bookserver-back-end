@@ -207,6 +207,162 @@ pub fn unreachable_mailer() -> Mailer {
     }))
 }
 
+/// How an [`SmtpStub`] answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SmtpStubAnswer {
+    /// Takes every login and every mail, as Mailpit does.
+    Takes,
+    /// Refuses every login with 535.
+    RefusesLogin,
+    /// Refuses every recipient with 550.
+    RefusesRecipient,
+    /// Takes the connection and never says a word.
+    Silent,
+}
+
+/// One mail an [`SmtpStub`] took.
+#[derive(Debug, Clone)]
+pub struct StubMail {
+    /// The address of `MAIL FROM:<…>`.
+    pub from: String,
+    /// The address of each `RCPT TO:<…>`.
+    pub to: Vec<String>,
+    /// Its headers and body as sent after `DATA`, lines joined by `\n`.
+    pub data: String,
+    /// Whether the client logged in before sending it.
+    pub logged_in: bool,
+}
+
+/// A plain SMTP server's stand-in on a local port: it offers `AUTH PLAIN` but no STARTTLS, and
+/// keeps each mail it takes.
+pub struct SmtpStub {
+    pub port: u16,
+    mails: Arc<Mutex<Vec<StubMail>>>,
+}
+
+impl SmtpStub {
+    pub async fn start(answer: SmtpStubAnswer) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a local port");
+        let port = listener.local_addr().expect("read the port").port();
+        let mails = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&mails);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(smtp_conversation(stream, answer, Arc::clone(&kept)));
+            }
+        });
+        SmtpStub { port, mails }
+    }
+
+    /// Settings that mail through this stub: unencrypted, without a login.
+    pub fn config(&self) -> EmailConfig {
+        EmailConfig {
+            host: "127.0.0.1".to_string(),
+            port: self.port,
+            tls: SmtpTls::Off,
+            credentials: None,
+            from: "server@example.com".to_string(),
+            from_name: "Book Server".to_string(),
+        }
+    }
+
+    /// The mails taken so far, in order.
+    pub fn mails(&self) -> Vec<StubMail> {
+        self.mails.lock().unwrap().clone()
+    }
+}
+
+/// One client's SMTP conversation with a stub, until it quits or hangs up.
+async fn smtp_conversation(
+    stream: tokio::net::TcpStream,
+    answer: SmtpStubAnswer,
+    mails: Arc<Mutex<Vec<StubMail>>>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    if answer == SmtpStubAnswer::Silent {
+        let _open = stream;
+        return std::future::pending().await;
+    }
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let mut logged_in = false;
+    let mut mail: Option<StubMail> = None;
+    let mut reply = "220 stub ESMTP";
+    loop {
+        if writer
+            .write_all(format!("{reply}\r\n").as_bytes())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let Ok(Some(line)) = lines.next_line().await else {
+            return;
+        };
+        let command = line.to_ascii_uppercase();
+        reply = if command.starts_with("EHLO") || command.starts_with("HELO") {
+            "250-stub\r\n250 AUTH PLAIN"
+        } else if command.starts_with("AUTH ") && answer == SmtpStubAnswer::RefusesLogin {
+            "535 5.7.8 Authentication credentials invalid"
+        } else if command.starts_with("AUTH ") {
+            logged_in = true;
+            "235 2.7.0 Authentication successful"
+        } else if command.starts_with("MAIL FROM:") {
+            mail = Some(StubMail {
+                from: bracketed(&line),
+                to: Vec::new(),
+                data: String::new(),
+                logged_in,
+            });
+            "250 2.1.0 OK"
+        } else if command.starts_with("RCPT TO:") && answer == SmtpStubAnswer::RefusesRecipient {
+            "550 5.1.1 No such user"
+        } else if command.starts_with("RCPT TO:") {
+            if let Some(mail) = mail.as_mut() {
+                mail.to.push(bracketed(&line));
+            }
+            "250 2.1.5 OK"
+        } else if command == "DATA" {
+            if writer.write_all(b"354 Go ahead\r\n").await.is_err() {
+                return;
+            }
+            let mut data = Vec::new();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) if line == "." => break,
+                    // A line that starts with a dot comes with a second one before it.
+                    Ok(Some(line)) => {
+                        data.push(line.strip_prefix('.').unwrap_or(&line).to_string())
+                    }
+                    _ => return,
+                }
+            }
+            if let Some(mut mail) = mail.take() {
+                mail.data = data.join("\n");
+                mails.lock().unwrap().push(mail);
+            }
+            "250 2.0.0 OK queued"
+        } else if command == "QUIT" {
+            let _ = writer.write_all(b"221 2.0.0 Bye\r\n").await;
+            return;
+        } else if command == "RSET" || command == "NOOP" {
+            "250 2.0.0 OK"
+        } else {
+            "502 5.5.2 Command not recognized"
+        };
+    }
+}
+
+/// The address between `<` and `>` in a `MAIL FROM` or `RCPT TO` line.
+fn bracketed(line: &str) -> String {
+    let start = line.find('<').map_or(0, |at| at + 1);
+    let end = line.rfind('>').unwrap_or(line.len());
+    line.get(start..end).unwrap_or_default().to_string()
+}
+
 /// A pooled `Database` in a temp file, deleted when the value is dropped. A plain
 /// `:memory:` path won't do: every pooled connection would get its own empty database.
 pub struct TempDatabase {

@@ -20,7 +20,7 @@ use crate::{
             resend_verification_code, sign_in, sign_up, verify_email,
         },
         directories::{add_directory, list_directories, remove_directory},
-        email::{get_email_settings, remove_email_settings, set_email_settings},
+        email::{get_email_settings, remove_email_settings, send_test_mail, set_email_settings},
         helpers::{method_not_allowed, not_found, ping_server},
         library::{
             add_chapter, add_library, add_series_to_library, choose_library_cover,
@@ -169,6 +169,7 @@ pub fn set_up_routes() -> Router<AppState> {
                 .put(set_email_settings)
                 .delete(remove_email_settings),
         )
+        .route("/email/test_mails", post(send_test_mail))
         .route("/search", get(search_catalog))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
@@ -243,7 +244,8 @@ mod tests {
         scanner::folder_watch::FolderWatch,
         test_support::{
             capture_logs_of, code_in, encoded_image, insert_texts, insert_user, test_provider_keys,
-            unused_port, ProviderStub, TempDatabase, TempDir, TEST_SETUP_CODE,
+            unreachable_mailer, unused_port, ProviderStub, SmtpStub, SmtpStubAnswer, TempDatabase,
+            TempDir, TEST_SETUP_CODE,
         },
     };
 
@@ -5429,6 +5431,7 @@ mod tests {
         ("GET", "/api/v1/email/settings"),
         ("PUT", "/api/v1/email/settings"),
         ("DELETE", "/api/v1/email/settings"),
+        ("POST", "/api/v1/email/test_mails"),
         ("GET", "/api/v1/search"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
@@ -8768,6 +8771,144 @@ mod tests {
             mailing_through(&state),
             Some(("smtp.app.example".to_string(), app_login()))
         );
+    }
+
+    const TEST_MAILS: &str = "/api/v1/email/test_mails";
+
+    #[tokio::test]
+    async fn an_admin_sends_a_test_mail_to_their_own_address_in_their_language_once_a_minute() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO user_settings (user_id, locale) \
+                     SELECT id, 'de' FROM users WHERE username = 'alice'",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let (mailer, sent) = Mailer::capture();
+        let app = set_up_routes().with_state(temp.state(mailer));
+
+        let (status, _, _) = call(&app, authorized("POST", TEST_MAILS, &member, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(sent.lock().unwrap().is_empty());
+
+        let ((status, _, answer), logs) =
+            capture_logs_of(call(&app, authorized("POST", TEST_MAILS, &admin, None))).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "a member's try isn't counted"
+        );
+        assert!(answer.is_empty());
+        assert!(logs.contains("A test mail went out"), "{logs}");
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].email, "alice@example.com");
+            assert_eq!(sent[0].username, "alice");
+            assert_eq!(sent[0].subject, "Test-E-Mail von deinem Buchserver");
+            assert!(sent[0].body.starts_with("Hallo alice,"), "{}", sent[0].body);
+        }
+
+        let (status, headers, answer) =
+            call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "test_mail_too_soon" })
+        );
+        let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+        assert!((1..=60).contains(&wait), "{wait}");
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_mail_a_test_mail_is_refused_uncounted_and_then_goes_through_the_settings_set_in_the_app(
+    ) {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        let (status, _, answer) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "email_not_configured" })
+        );
+
+        let stub = SmtpStub::start(SmtpStubAnswer::Takes).await;
+        let through_stub = email_change(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": stub.port,
+            "tls": "none",
+            "username": null,
+            "password": null,
+        }));
+        let (status, _, _) = call(
+            &app,
+            authorized("PUT", EMAIL_SETTINGS, &admin, through_stub),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (status, _, _) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let mails = stub.mails();
+        assert_eq!(mails.len(), 1);
+        assert_eq!(mails[0].from, "books@example.org");
+        assert_eq!(mails[0].to, ["alice@example.com"]);
+        assert!(
+            mails[0]
+                .data
+                .contains("Subject: Test mail from your book server"),
+            "{}",
+            mails[0].data
+        );
+    }
+
+    #[tokio::test]
+    async fn a_test_mail_that_fails_answers_502_with_the_step_and_counts_all_the_same() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = set_up_routes().with_state(temp.state(unreachable_mailer()));
+
+        let (status, _, answer) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "smtp_connect_failed" })
+        );
+        let (status, _, _) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        let stub = SmtpStub::start(SmtpStubAnswer::Takes).await;
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let without_starttls = email_change(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": stub.port,
+            "tls": "starttls",
+            "username": null,
+            "password": null,
+        }));
+        let (status, _, _) = call(
+            &app,
+            authorized("PUT", EMAIL_SETTINGS, &admin, without_starttls),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _, answer) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "smtp_tls_failed" })
+        );
+        assert!(stub.mails().is_empty());
     }
 
     #[tokio::test]

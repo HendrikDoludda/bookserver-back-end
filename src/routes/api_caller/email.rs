@@ -1,6 +1,9 @@
-//! The email handlers: the mail settings an admin sets in the app.
+//! The email handlers: the mail settings an admin sets in the app, and the test mail.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 use axum::{extract::State, http::StatusCode, Json};
 
@@ -48,5 +51,19 @@ pub async fn remove_email_settings(
     State(mail): State<MailSettings>,
 ) -> Result<StatusCode, AppErrors> {
     email_settings::remove_settings(db, &mail).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/email/test_mails`: a test mail to the calling admin's own address, in their
+/// language, through the settings in effect. It goes out before the answer, which says whether it
+/// did: 204; 503 `email_not_configured` while mail is off; 429 `test_mail_too_soon`, with
+/// `Retry-After`, within a minute of the last; 502 `smtp_connect_failed`, `smtp_tls_failed`,
+/// `smtp_login_failed` or `smtp_send_failed` for the step that failed, within 30 seconds.
+pub async fn send_test_mail(
+    admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(mail): State<MailSettings>,
+) -> Result<StatusCode, AppErrors> {
+    email_settings::send_test(db, &mail, admin.0.user_id, Instant::now()).await?;
     Ok(StatusCode::NO_CONTENT)
 }

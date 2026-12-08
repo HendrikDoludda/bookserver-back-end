@@ -3,16 +3,25 @@
 //! it comes in.
 
 use std::{
-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
-    time::SystemTime,
+    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
-    database_related_scripts::db_email_settings::{self, StoredEmailSettings},
+    database_related_scripts::{
+        db_email_settings::{self, StoredEmailSettings},
+        db_translations,
+    },
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, EmailErrors},
-    models::{EmailConfig, EmailSettingsChange, EmailSettingsView, MailSource, SmtpTls},
-    routes::{auth::check_email, email_helper::Mailer},
+    models::{
+        EmailConfig, EmailSettingsChange, EmailSettingsView, MailSource, SmtpTls, UserMetadata,
+    },
+    routes::{
+        auth::check_email,
+        email_codes::mail_text,
+        email_helper::{EmailInformation, Mailer},
+    },
     sealed::Sealer,
 };
 
@@ -21,6 +30,10 @@ const PASSWORD_CONTEXT: &str = "bookserver_backend 2026-12-08 SMTP password at r
 
 /// Authenticated along with the password, so a sealed value copied in from elsewhere doesn't open.
 const PASSWORD_ASSOCIATED: &str = "email_settings:1";
+
+// The settings can name any host and port, so a test mail is a connection to anywhere; one a
+// minute keeps it from scanning ports.
+const TEST_MAIL_GAP: Duration = Duration::from_secs(60);
 
 /// The app's settings as the server holds them.
 #[derive(Clone)]
@@ -32,12 +45,14 @@ enum InApp {
 }
 
 /// The start-up mailer and the app's settings. Clones share the app's, so settings an admin sets
-/// reach every request at once. No `Debug`: the app's settings carry the SMTP password.
+/// reach every request at once, and the time of the last test mail. No `Debug`: the app's settings
+/// carry the SMTP password.
 #[derive(Clone)]
 pub struct MailSettings {
     at_start: Mailer,
     in_app: Arc<RwLock<InApp>>,
     sealer: Sealer,
+    last_test: Arc<Mutex<Option<Instant>>>,
 }
 
 impl MailSettings {
@@ -65,6 +80,7 @@ impl MailSettings {
             at_start,
             in_app: Arc::new(RwLock::new(in_app)),
             sealer,
+            last_test: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -158,6 +174,24 @@ impl MailSettings {
         })
     }
 
+    /// Counts a test mail at `now`; refused, with how long is left, within `TEST_MAIL_GAP` of the
+    /// last one counted.
+    fn start_test(&self, now: Instant) -> Result<(), EmailErrors> {
+        let mut last = self
+            .last_test
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(since) = last.map(|last| now.saturating_duration_since(last)) {
+            if since < TEST_MAIL_GAP {
+                return Err(EmailErrors::TestMailTooSoon {
+                    retry_after: TEST_MAIL_GAP - since,
+                });
+            }
+        }
+        *last = Some(now);
+        Ok(())
+    }
+
     // A panic while the lock was held can't leave the settings half-written: every write
     // replaces them whole.
     fn read(&self) -> RwLockReadGuard<'_, InApp> {
@@ -198,6 +232,40 @@ pub async fn remove_settings(db: Arc<Database>, mail: &MailSettings) -> Result<(
         .await?;
     mail.set_in_app(None);
     tracing::info!("The email settings set in the app were removed");
+    Ok(())
+}
+
+/// The test mail, sent through the mailer in effect to `user_id`'s own address in their language,
+/// at `now`; the answer says whether it went out. While mail is off it is refused uncounted, and
+/// within `TEST_MAIL_GAP` of the last one it is refused too.
+pub async fn send_test(
+    db: Arc<Database>,
+    mail: &MailSettings,
+    user_id: i64,
+    now: Instant,
+) -> Result<(), AppErrors> {
+    let mailer = mail.current();
+    if !mailer.is_enabled() {
+        return Err(EmailErrors::EmailSetUpNotFound.into());
+    }
+    mail.start_test(now)?;
+    let test_mail = db
+        .read(move |conn| {
+            let user = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
+            let locale = db_translations::recipient_locale(conn, user_id)?;
+            let values = [("username", user.username.as_str())];
+            let subject = mail_text(conn, &locale, "test_mail.subject", &values)?;
+            let body = mail_text(conn, &locale, "test_mail.body", &values)?;
+            Ok(EmailInformation {
+                username: user.username,
+                email: user.email,
+                subject,
+                body,
+            })
+        })
+        .await?;
+    mailer.send_test(test_mail).await?;
+    tracing::info!("A test mail went out");
     Ok(())
 }
 
@@ -631,6 +699,37 @@ mod tests {
             outcome(|_| {}, Some("kept password")),
             "accepted",
             "a password given replaces the kept one"
+        );
+    }
+
+    #[test]
+    fn a_test_mail_goes_out_at_most_once_a_minute_for_every_admin() {
+        let mail = MailSettings::new(Mailer::Disabled, &SIGNING_KEY, None);
+        let shared = mail.clone();
+        let first = Instant::now();
+        let at = |secs: u64| first + Duration::from_secs(secs);
+
+        mail.start_test(first).unwrap();
+        match shared.start_test(at(59)) {
+            Err(EmailErrors::TestMailTooSoon { retry_after }) => {
+                assert_eq!(retry_after, Duration::from_secs(1));
+            }
+            other => panic!("a clone counts the same minute: {other:?}"),
+        }
+        mail.start_test(at(60)).unwrap();
+        assert!(
+            matches!(
+                mail.start_test(at(60)),
+                Err(EmailErrors::TestMailTooSoon { .. })
+            ),
+            "the one at 60 s starts a new minute"
+        );
+        assert!(
+            matches!(
+                mail.start_test(first),
+                Err(EmailErrors::TestMailTooSoon { .. })
+            ),
+            "a time before the last counts as none passed"
         );
     }
 

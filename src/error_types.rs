@@ -371,6 +371,16 @@ pub enum EmailErrors {
     SmtpPasswordMissing,
     #[error("An SMTP login needs an encrypted connection")]
     PlaintextSmtpLogin,
+    #[error("A test mail went out {retry_after:?} too soon after the last")]
+    TestMailTooSoon { retry_after: Duration },
+    #[error("The test mail's SMTP server could not be reached")]
+    SmtpUnreachable,
+    #[error("The test mail's SMTP server gave no encrypted connection")]
+    SmtpTlsFailed,
+    #[error("The test mail's SMTP server refused the login")]
+    SmtpLoginRefused,
+    #[error("The test mail's SMTP server refused the mail")]
+    SmtpMailRefused,
 }
 
 impl EmailErrors {
@@ -393,6 +403,13 @@ impl EmailErrors {
             EmailErrors::InvalidSmtpPassword => (StatusCode::BAD_REQUEST, "invalid_smtp_password"),
             EmailErrors::SmtpPasswordMissing => (StatusCode::BAD_REQUEST, "smtp_password_missing"),
             EmailErrors::PlaintextSmtpLogin => (StatusCode::BAD_REQUEST, "plaintext_smtp_login"),
+            EmailErrors::TestMailTooSoon { .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, "test_mail_too_soon")
+            }
+            EmailErrors::SmtpUnreachable => (StatusCode::BAD_GATEWAY, "smtp_connect_failed"),
+            EmailErrors::SmtpTlsFailed => (StatusCode::BAD_GATEWAY, "smtp_tls_failed"),
+            EmailErrors::SmtpLoginRefused => (StatusCode::BAD_GATEWAY, "smtp_login_failed"),
+            EmailErrors::SmtpMailRefused => (StatusCode::BAD_GATEWAY, "smtp_send_failed"),
         }
     }
 }
@@ -784,6 +801,7 @@ impl AppErrors {
     fn retry_after(&self) -> Option<Duration> {
         match self {
             AppErrors::Authentication(AuthenticationError::TooManyAttempts { retry_after })
+            | AppErrors::Email(EmailErrors::TestMailTooSoon { retry_after })
             | AppErrors::Metadata(MetadataError::RateLimited { retry_after }) => Some(*retry_after),
             _ => None,
         }
@@ -1005,6 +1023,34 @@ mod tests {
                 EmailErrors::PlaintextSmtpLogin.into(),
                 StatusCode::BAD_REQUEST,
                 "plaintext_smtp_login",
+            ),
+            (
+                EmailErrors::TestMailTooSoon {
+                    retry_after: Duration::from_secs(60),
+                }
+                .into(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "test_mail_too_soon",
+            ),
+            (
+                EmailErrors::SmtpUnreachable.into(),
+                StatusCode::BAD_GATEWAY,
+                "smtp_connect_failed",
+            ),
+            (
+                EmailErrors::SmtpTlsFailed.into(),
+                StatusCode::BAD_GATEWAY,
+                "smtp_tls_failed",
+            ),
+            (
+                EmailErrors::SmtpLoginRefused.into(),
+                StatusCode::BAD_GATEWAY,
+                "smtp_login_failed",
+            ),
+            (
+                EmailErrors::SmtpMailRefused.into(),
+                StatusCode::BAD_GATEWAY,
+                "smtp_send_failed",
             ),
             (
                 SettingsError::InvalidLocale.into(),
@@ -1376,10 +1422,16 @@ mod tests {
             (Duration::from_millis(1500), "2"),
             (Duration::from_millis(1), "1"),
         ] {
-            let error: AppErrors = AuthenticationError::TooManyAttempts { retry_after }.into();
-            let response = error.into_response();
-            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(response.headers()[RETRY_AFTER], expected, "{retry_after:?}");
+            let errors: [AppErrors; 2] = [
+                AuthenticationError::TooManyAttempts { retry_after }.into(),
+                EmailErrors::TestMailTooSoon { retry_after }.into(),
+            ];
+            for error in errors {
+                let label = error.to_string();
+                let response = error.into_response();
+                assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{label}");
+                assert_eq!(response.headers()[RETRY_AFTER], expected, "{label}");
+            }
         }
 
         let other: AppErrors = AuthenticationError::IncorrectCredentials.into();

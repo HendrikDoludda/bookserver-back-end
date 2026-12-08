@@ -242,15 +242,9 @@ pub fn code_mail(
         ("code", code),
         ("minutes", minutes.as_str()),
     ];
-    let text = |part: &str| -> Result<String, AppErrors> {
+    let text = |part: &str| {
         let name = format!("{}.{part}", stored.purpose.as_str());
-        let template =
-            db_translations::text(conn, &locale, MAIL_TEXTS, &name)?.ok_or_else(|| {
-                TranslationError::MissingText {
-                    key: format!("{MAIL_TEXTS}.{name}"),
-                }
-            })?;
-        Ok(interpolate(&template, &values))
+        mail_text(conn, &locale, &name, &values)
     };
     Ok(EmailInformation {
         username: user.username.clone(),
@@ -261,6 +255,21 @@ pub fn code_mail(
         subject: text("subject")?,
         body: text("body")?,
     })
+}
+
+/// The mail text `name` in `locale`, English where it has none, with `values` filled in.
+pub fn mail_text(
+    conn: &Connection,
+    locale: &str,
+    name: &str,
+    values: &[(&str, &str)],
+) -> Result<String, AppErrors> {
+    let template = db_translations::text(conn, locale, MAIL_TEXTS, name)?.ok_or_else(|| {
+        TranslationError::MissingText {
+            key: format!("{MAIL_TEXTS}.{name}"),
+        }
+    })?;
+    Ok(interpolate(&template, values))
 }
 
 /// Counts a try at the user's live code, then checks `code` against it. On success returns

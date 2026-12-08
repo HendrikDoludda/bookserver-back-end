@@ -10,5 +10,9 @@
   "change_email": {
     "subject": "Bestätige deine neue E-Mail-Adresse",
     "body": "Hallo {username},\n\nmit diesem Code wird diese Adresse zur E-Mail-Adresse deines Kontos:\n\n    {code}\n\nEr ist {minutes} Minuten lang gültig. Wenn du diese Änderung nicht angefordert hast, ignoriere diese E-Mail; es ändert sich nichts.\n"
+  },
+  "test_mail": {
+    "subject": "Test-E-Mail von deinem Buchserver",
+    "body": "Hallo {username},\n\ndas ist die Test-E-Mail, die du in den E-Mail-Einstellungen gesendet hast. Sie ist angekommen, also kann dein Buchserver Codes zum Zurücksetzen von Passwörtern und für neue E-Mail-Adressen senden.\n"
   }
 }
