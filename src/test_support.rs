@@ -31,6 +31,7 @@ use crate::{
     models::{EmailConfig, SmtpTls},
     routes::{
         email_helper::{EmailInformation, Mailer},
+        email_settings::MailSettings,
         registration::SetupCode,
         totp_cipher::TotpCipher,
     },
@@ -242,7 +243,7 @@ impl TempDatabase {
         let covers = Covers::in_folder(self.covers.path(), None).expect("make the cover folder");
         AppState {
             db: Arc::clone(&self.db),
-            mailer,
+            mail: MailSettings::new(mailer, &[7; 32], None),
             setup_code: SetupCode::of(TEST_SETUP_CODE),
             totp_cipher: test_cipher(),
             provider_keys: test_provider_keys(),

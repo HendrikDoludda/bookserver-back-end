@@ -917,6 +917,24 @@ pub enum SmtpTls {
     Off,
 }
 
+impl SmtpTls {
+    /// Its name in `SMTP_TLS` and in the `email_settings` table.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SmtpTls::StartTls => "starttls",
+            SmtpTls::Implicit => "implicit",
+            SmtpTls::Off => "none",
+        }
+    }
+
+    /// The mode `name` names; `None` for any other.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [SmtpTls::StartTls, SmtpTls::Implicit, SmtpTls::Off]
+            .into_iter()
+            .find(|tls| tls.as_str() == name)
+    }
+}
+
 /// No `Debug`: it carries the SMTP password.
 #[derive(Clone)]
 pub struct EmailConfig {

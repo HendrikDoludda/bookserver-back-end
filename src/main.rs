@@ -2,6 +2,7 @@ use anyhow::Context;
 use bookserver_backend::app_state::AppState;
 use bookserver_backend::config;
 use bookserver_backend::database_related_scripts::db::checked_unix_time;
+use bookserver_backend::database_related_scripts::db_email_settings;
 use bookserver_backend::database_related_scripts::db_metadata;
 use bookserver_backend::database_related_scripts::db_users;
 use bookserver_backend::db::Database;
@@ -14,6 +15,7 @@ use bookserver_backend::models::SmtpTls;
 use bookserver_backend::routes::admin_web::PAGE_PATH;
 use bookserver_backend::routes::api_routes::start_server;
 use bookserver_backend::routes::email_helper::Mailer;
+use bookserver_backend::routes::email_settings::{MailSettings, MailSource};
 use bookserver_backend::routes::registration::SetupCode;
 use bookserver_backend::routes::totp_cipher::TotpCipher;
 use bookserver_backend::routes::uploads;
@@ -57,12 +59,27 @@ async fn main() -> anyhow::Result<()> {
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
     let metadata_contact = config::get_metadata_contact()
         .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
-    match &email {
-        None => tracing::info!("Email is off: SMTP_HOST is not set"),
-        Some(email) if email.tls == SmtpTls::Off => tracing::warn!(
+    if email
+        .as_ref()
+        .is_some_and(|email| email.tls == SmtpTls::Off)
+    {
+        tracing::warn!(
             "SMTP_TLS=none: mail leaves this server unencrypted; use it only with a local catcher such as Mailpit"
+        );
+    }
+    let email_in_app = Arc::clone(&db)
+        .read(|conn| Ok(db_email_settings::stored(conn)?))
+        .await
+        .context("Failed to read the email settings set in the app")?;
+    let mail = MailSettings::new(Mailer::from_config(email), &signing_key, email_in_app);
+    match mail.source() {
+        None => tracing::info!(
+            "Email is off: SMTP_HOST is not set, and no settings were set in the app"
         ),
-        Some(_) => {}
+        Some(MailSource::App) => {
+            tracing::info!("Email goes out through the settings set in the app")
+        }
+        Some(MailSource::Server) => {}
     }
 
     let (setup_code, setup_code_text) = SetupCode::generate();
@@ -108,7 +125,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         db,
-        mailer: Mailer::from_config(email),
+        mail,
         setup_code,
         totp_cipher,
         provider_keys,

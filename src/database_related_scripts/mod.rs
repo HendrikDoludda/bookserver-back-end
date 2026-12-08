@@ -1,6 +1,7 @@
 pub mod db;
 pub mod db_delete;
 pub mod db_email_codes;
+pub mod db_email_settings;
 pub mod db_from_row;
 pub mod db_login_challenges;
 pub mod db_login_throttle;

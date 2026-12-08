@@ -177,6 +177,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0026_admin_translations.sql"),
         step: None,
     },
+    Migration {
+        version: 27,
+        name: "email_settings",
+        sql: include_str!("../../migrations/0027_email_settings.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -2272,6 +2278,55 @@ mod tests {
         assert!(contact(2, Some("other@example.org")).is_err(), "only row 1");
         conn.execute("DELETE FROM metadata_contact", []).unwrap();
         assert!(contact(1, None).is_err());
+    }
+
+    #[test]
+    fn the_server_keeps_one_row_of_mail_settings_with_a_whole_login_and_none_unencrypted() {
+        let conn = memory_connection();
+        let settings = |id: i64, port: i64, tls: &str, login: (Option<&str>, Option<&str>)| {
+            conn.execute(
+                "INSERT INTO email_settings (id, host, port, tls, username, sealed_password, \
+                 from_address, from_name, set_at) \
+                 VALUES (?1, 'smtp.example.org', ?2, ?3, ?4, ?5, 'books@example.org', 'Books', 0)",
+                params![id, port, tls, login.0, login.1],
+            )
+        };
+        let login = (Some("books@example.org"), Some("c2VhbGVk"));
+
+        for (port, tls, login) in [
+            (587, "starttls", login),
+            (465, "implicit", login),
+            (1025, "none", (None, None)),
+            (1, "starttls", (None, None)),
+            (65535, "starttls", login),
+        ] {
+            assert!(settings(1, port, tls, login).is_ok(), "{port} {tls}");
+            conn.execute("DELETE FROM email_settings", []).unwrap();
+        }
+        for (port, tls, login, why) in [
+            (0, "starttls", login, "port 0"),
+            (65536, "starttls", login, "a port over 65535"),
+            (587, "ssl", login, "an unknown TLS mode"),
+            (
+                587,
+                "starttls",
+                (Some("books"), None),
+                "a login without a password",
+            ),
+            (
+                587,
+                "starttls",
+                (None, Some("c2VhbGVk")),
+                "a password without a login",
+            ),
+            (1025, "none", login, "a login without encryption"),
+        ] {
+            assert!(settings(1, port, tls, login).is_err(), "{why}");
+        }
+        settings(1, 587, "starttls", login).unwrap();
+        assert!(settings(1, 587, "starttls", login).is_err(), "one row");
+        conn.execute("DELETE FROM email_settings", []).unwrap();
+        assert!(settings(2, 587, "starttls", login).is_err(), "only row 1");
     }
 
     #[test]

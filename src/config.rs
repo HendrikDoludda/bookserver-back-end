@@ -213,11 +213,11 @@ fn email_config_from(
     let port = required("SMTP_PORT")?
         .parse()
         .map_err(|_| ApplicationSetUpErrors::InvalidSetting("SMTP_PORT"))?;
-    let tls = match setting("SMTP_TLS").as_deref() {
-        None | Some("starttls") => SmtpTls::StartTls,
-        Some("implicit") => SmtpTls::Implicit,
-        Some("none") => SmtpTls::Off,
-        Some(_) => return Err(ApplicationSetUpErrors::InvalidSetting("SMTP_TLS")),
+    let tls = match setting("SMTP_TLS") {
+        None => SmtpTls::StartTls,
+        Some(name) => {
+            SmtpTls::from_name(&name).ok_or(ApplicationSetUpErrors::InvalidSetting("SMTP_TLS"))?
+        }
     };
     let credentials = match (setting("SMTP_USERNAME"), setting("SMTP_PASSWORD")) {
         (Some(username), Some(password)) => Some((username, password)),

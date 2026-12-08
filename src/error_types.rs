@@ -351,6 +351,8 @@ pub enum EmailErrors {
     ClientBuilderFailed,
     #[error("Failed to send the email")]
     SendingFailure,
+    #[error("The SMTP password could not be sealed")]
+    PasswordNotSealed,
 }
 
 impl EmailErrors {
@@ -361,7 +363,8 @@ impl EmailErrors {
             }
             EmailErrors::SMTPConnectionFailed
             | EmailErrors::ClientBuilderFailed
-            | EmailErrors::SendingFailure => INTERNAL,
+            | EmailErrors::SendingFailure
+            | EmailErrors::PasswordNotSealed => INTERNAL,
         }
     }
 }
