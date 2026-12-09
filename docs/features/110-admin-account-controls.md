@@ -1,0 +1,18 @@
+# Account removal and recovery by admins
+
+State: not started
+
+Admins disable or delete an account, and help a user who forgot their password or lost their
+two-factor phone — in Manage → Users, without email and without hand-run SQL.
+
+## Build
+- [ ] 1 h · Migration: `users.disabled_at`, NULL while the account works [DB]
+- [ ] 2.5 h · `PUT` and `DELETE /api/v1/users/{id}/disabled` for admins, never on their own account: disabling ends the account's sessions at once, and its login and refresh answer 403 `account_disabled` once its password checked out. The last-admin check on role changes counts enabled admins only, so the one enabled admin can't demote themselves [BE]
+- [ ] 2 h · `DELETE /api/v1/users/{id}` for admins, never on their own account: the account and what hangs on it — every table that references `users` cascades, [54](54-public-hosting.md)'s invites it made included [BE]
+- [ ] 2 h · `POST /api/v1/users/{id}/password_reset_code` for admins: a one-time reset code, valid for 24 hours, answered once and never mailed, redeemed through `POST /auth/password_reset/confirm` as an emailed one is [BE]
+- [ ] 1.5 h · `DELETE /api/v1/users/{id}/two_factor` for admins: the account's TOTP setup, recovery codes and pending logins go, as commands.md's hand-run command does; with email on, the user gets a notice mail, as after a password change ([14](14-email-and-notifications.md)) [BE]
+- [ ] 0.25 h · commands.md: the hand-run command that turns 2FA off goes
+- [ ] 3 h · Manage → Users, per account: disable and enable, and delete, asking first and naming what goes — neither on your own account; reset password, showing the code once with a copy button, and turn two-factor off, asking first [FE]
+- [ ] 1 h · The password reset screen takes a code from an admin: "I have a code" goes straight to email, code and new password [FE]
+- [ ] 0.5 h · Texts for the actions, their questions and errors, English and German [BE]
+- [ ] 1 h · Check by hand: a disabled account is signed out on its phone and can't sign in, enabled again it can; a deleted account's progress is gone; a code from an admin resets a password on a server without email; two-factor turned off lets its user sign in with the password alone; Manage offers no disable or delete on your own account

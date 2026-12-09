@@ -4,12 +4,12 @@ State: in progress
 
 The hardening a LAN + Tailscale home server actually needs: secrets and the database readable
 only by their owner, and served files kept inside the library folders. What only matters on the
-open internet lives in [54](54-public-exposure-hardening.md).
+open internet lives in [54](54-public-hosting.md).
 
 ## Build
 - [x] 1 h · Write `secrets.toml` owner-only (`0600`): the temp file is created with `create_new` and mode `0o600` before the rename — after removing one a crash left behind — so the real path is never readable by others; an existing file with wider permissions is narrowed at every start, with a warning; Unix only (`#[cfg(unix)]`) [BE]
 - [ ] ? h · Create the SQLite file owner-only (`0600`) [BE]
-- [x] 1 h · Use the signing key: `Secrets::signing_key()` decodes it (anything but 32 bytes stops the server at start), and `main.rs` derives the TOTP encryption key from it into `AppState` (`TotpCipher`); the key itself joins `AppState` once [74](74-signed-streaming-urls.md) needs it [BE]
+- [x] 1 h · Use the signing key: `Secrets::signing_key()` decodes it (anything but 32 bytes stops the server at start), and `main.rs` derives the TOTP encryption key from it into `AppState` (`TotpCipher`) [BE]
 - [x] 2 h · Serve only files inside their directory: `request_file` hands the stored `file_path` straight to `ServeFile` — canonicalize the book's path and its directory's, and a cover's path and the cover folder, compare with `Path::starts_with` (it compares whole components, so `/books-secret` doesn't match `/books`), and answer 404 otherwise, as the TODO at the top of `api_caller/library.rs` asks. Required once uploads put user-influenced names on disk [BE]
 - [x] 0.5 h · The scan follows no symlink, to a file or a folder: a book read through one could lie outside its directory, and its page 1 would be served as its cover [BE]
 - [ ] ? h · Run `cargo audit` (`cargo install cargo-audit`) as a development step, later in CI [BE]
@@ -17,4 +17,6 @@ open internet lives in [54](54-public-exposure-hardening.md).
 - [ ] ? h · Configure CORS (`tower_http::cors::CorsLayer`, no new crate) once a browser client on another origin calls the API [BE]
 - [ ] ? h · Open served files, and place uploads ([05](05-uploads-and-ingestion.md)), through folder handles on Unix (`openat`/`renameat`), so a folder swapped for a symlink between the check and the open can't redirect a read or a write; Windows keeps today's check (`served_files.rs` `inside`) [BE]
 - [ ] ? h · Answer only requests whose `Host` is allowed — `localhost`, the server's own addresses, its Tailscale name — so a site that rebinds its name to the server's address (DNS rebinding) can't call it from an admin's browser [BE]
+- [ ] 1.5 h · At start, check that the stored two-factor secrets open with the key derived from `token_signing_key`, and stop with an error naming that setting when one doesn't — a changed key otherwise locks every two-factor user out without a word [BE]
+- [ ] ? h · A way to change `token_signing_key` that first re-encrypts every stored two-factor secret under the new key [BE]
 - [ ] ? h · Check by hand: `ls -l` shows `-rw-------` on the SQLite file, and another local user can't read it

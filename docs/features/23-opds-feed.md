@@ -4,8 +4,7 @@ State: not started
 
 A read-only OPDS feed, so standard reader apps can browse the library and download books
 without the custom app — cheap interop, secondary to the app. Reader apps can't speak the REST
-API, so the backend speaks a protocol they already know, the way
-[WebDAV](70-webdav-for-infuse.md) does for Infuse.
+API, so the backend speaks a protocol they already know.
 
 ## Build
 - [ ] ? h · Navigation feeds for libraries → series, per the version decision, built from the existing queries `get_all_entries::<LibraryMetadata>` and `get_series_entries_in_library` — no new database work [BE]

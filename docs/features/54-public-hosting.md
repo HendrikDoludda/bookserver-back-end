@@ -1,0 +1,28 @@
+# Public hosting
+
+State: not started
+
+The server reachable from the open internet through a port forwarded on the router — over HTTPS
+only, with sign-up by an admin's invite, and requests limited per client address. HTTPS comes
+from [52](52-packaging-and-deployment.md)'s in-server TLS tasks; a server without a certificate
+keeps working on the LAN and over Tailscale as it does.
+
+## Build
+- [ ] 3 h · Rate-limit `register`, `verify_email`, `verify_email/resend`, `login`, `login/totp`, `login/recovery_code`, `password_reset` and `password_reset/confirm` under `/api/v1/auth/` to 10 a minute per client address (`tower_governor`, a new dependency) — not `refresh` or `logout`. The address is the connection's, so `axum::serve` gets `into_make_service_with_connect_info::<SocketAddr>()`, and every `tailscale serve` user counts as one client, `127.0.0.1`. Over the limit: 429 `too_many_attempts` with `Retry-After`, as login's per-account throttle answers [BE]
+- [ ] 1 h · Migration: an `invites` table — `id`, the code's hash (as email codes are stored), `created_by` (foreign key to `users`), `created_at`, `expires_at` (7 days on) — and the open-sign-up switch, off, in a one-row table, as email settings are stored (0027) [DB]
+- [ ] 1 h · Models and `FromRow` / `Insert` / `Search` / `Update` impls for both [BE]
+- [ ] 3 h · `POST /api/v1/invites` (answers the code once), `GET /invites` (the open ones, without codes) and `DELETE /invites/{id}`, for admins [BE]
+- [ ] 2.5 h · Sign-up takes an invite code: one sign-up per invite, within its 7 days; an unknown, used or expired code is refused, and the code is used up in the same transaction that creates the account. With the open-sign-up switch off — the default, on the LAN too — a sign-up without an invite is refused with `invite_required`; the first account still needs only the setup code [BE]
+- [ ] 1.5 h · `GET` and `PUT /api/v1/settings/sign_up` for admins: the open-sign-up switch [BE]
+- [ ] 0.5 h · A warning at start when `BIND_ADDRESS` isn't a loopback address and there is no certificate — plain HTTP reaches the network — as `SMTP_TLS=none` warns [BE]
+- [ ] 3 h · Invites in Manage → Users: create one — its code shown once, with a copy button — list the open ones with their expiry, revoke one [FE]
+- [ ] 1.5 h · An invite code field in the sign-up form, shown once the server answers `invite_required`, as the setup code field is; with the errors for an unknown, used or expired invite [FE]
+- [ ] 1 h · The open-sign-up switch in Manage → Users [FE]
+- [ ] 1.5 h · `run-deploy/public.md`: turn `tailscale serve` off, forward the port on the router, point the domain or dynamic-DNS name at it, get a certificate (certbot) and set the certificate settings — per [52](52-packaging-and-deployment.md)
+- [ ] 0.25 h · `run-deploy/tailscale.md`: Tailscale serves a server without a certificate; one with a certificate is reached through its domain ([public.md](../run-deploy/public.md))
+- [ ] 0.25 h · Rewrite ARCHITECTURE.md's hosting rule ("never public port-forwarding") for a forwarded port with HTTPS
+- [ ] 0.5 h · Texts for the invites, the switch, the sign-up field and their errors, English and German [BE]
+- [ ] 1 h · Check by hand, from a phone on mobile data: HTTPS connects and plain HTTP doesn't; sign-up without an invite is refused, with one it works once; an expired or revoked invite is refused; repeated logins get 429 from that phone while the Mac still signs in
+
+## Missing information
+- [ ] Does the home connection have its own public IPv4 address (no CGNAT or DS-Lite), and which domain or dynamic-DNS name points at it? Compare the router's WAN address with a "what is my IP" site — answered by: you, before `run-deploy/public.md` and the hand check

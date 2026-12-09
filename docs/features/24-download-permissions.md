@@ -15,16 +15,14 @@ person holding the device can capture.
 - [ ] ? h · Include the permission in the current user's API response, so the app can hide the download button — a courtesy; the server still refuses [BE]
 - [ ] ? h · Hide the download button for users without the permission [FE]
 - [ ] ? h · Admin UI: set the permission per user (and per library, if the access model goes that way) [FE]
-- [ ] ? h · Close the WebDAV door for restricted users, per the WebDAV decision [BE]
 - [ ] ? h · Close the OPDS door for restricted users, per the OPDS decision [BE]
 - [ ] ? h · Log downloads of the original file, per the logging decision [BE]
-- [ ] ? h · Check by hand: point a WebDAV client at the mount with a download-restricted user's access and confirm it exposes nothing they are restricted from
+- [ ] ? h · Check by hand: a download-restricted user reads a book in the app but gets no Download, and the OPDS feed hands them no file
 
 ## Open decisions
 - [ ] [Offline download](39-offline-download.md) keeps its copies through `GET /books/{id}/file` and `/pages/{n}`, the routes reading uses — where does the permission go? — blocks: putting `DownloadPermitted` in place. Suggested: a download route of its own for the app's Download, gated, beside the ungated reading routes — it stays policy, not protection.
 - [ ] What is the permission attached to: the user, the library, or the pair? — blocks: the schema. Suggested: per library on a user↔library table, with a default on `users` that a library row overrides — a movie and a book may well differ.
 - [ ] One access model with per-library visibility ([10](10-sensitive-content-controls.md)) and per-library permissions ([92](92-per-library-permissions.md)), or a mechanism of its own? — blocks: the schema. Suggested: one `user_library_access` table with a column per capability (`can_view`, `can_download`, …), settled before any of the three is built.
 - [ ] What is the default for a new user? — blocks: the schema. Suggested: denied — granting it is a deliberate act of trust.
-- [ ] The WebDAV door ([70](70-webdav-for-infuse.md)) hands out raw files and can't express this permission — blocks: closing the WebDAV door. Suggested: don't issue WebDAV credentials to restricted users; "has WebDAV access" implies the permission, and the admin UI says so.
 - [ ] OPDS acquisition links ([23](23-opds-feed.md)) are download links by definition — blocks: closing the OPDS door. Suggested: a browse-only feed (no acquisition links) for restricted users, or no OPDS access — decide when OPDS is built.
 - [ ] Log downloads? It is a record of what household members read and watch — blocks: logging downloads. Suggested: original-file downloads only, not streams, kept short-lived, in the [security audit log](55-security-audit-log.md).

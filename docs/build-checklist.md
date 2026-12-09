@@ -13,6 +13,8 @@
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Next volume button | F1 | completed | [100-next-volume](features/100-next-volume.md) |
 | Account changes in the app | F1 | in progress | [101-account-changes-in-app](features/101-account-changes-in-app.md) |
+| More sort orders | F1 | not started | [104-more-sort-orders](features/104-more-sort-orders.md) |
+| Own series scores | F1 | not started | [107-own-series-scores](features/107-own-series-scores.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
@@ -39,27 +41,31 @@
 | Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Safe schema upgrades | 5 | not started | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |
+| Public hosting | 5 | not started | [54-public-hosting](features/54-public-hosting.md) |
+| Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
+| Series checkpoints | 5 | not started | [102-series-checkpoints](features/102-series-checkpoints.md) |
+| Account removal and recovery by admins | 5 | not started | [110-admin-account-controls](features/110-admin-account-controls.md) |
+| Version check | 5 | not started | [111-version-check](features/111-version-check.md) |
+| Scan insight & speed | 5 | not started | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Email & notifications | cross-cutting | in progress | [14-email-and-notifications](features/14-email-and-notifications.md) |
 | Active sessions | cross-cutting | not started | [51-active-sessions](features/51-active-sessions.md) |
 | Security audit log | cross-cutting | not started | [55-security-audit-log](features/55-security-audit-log.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
-| Video library & direct play | Phase 2 | blocked | [20-video](features/20-video.md) |
 | Collaborative documents | Phase 2 | blocked | [21-documents](features/21-documents.md) |
 | PDF annotations | Phase 2 | not started | [22-pdf-annotations](features/22-pdf-annotations.md) |
 | OPDS catalog feed | Phase 2 | not started | [23-opds-feed](features/23-opds-feed.md) |
 | Download permission | Phase 2 | not started | [24-download-permissions](features/24-download-permissions.md) |
 | Desktop auto-update | Phase 2 | blocked | [25-desktop-auto-update](features/25-desktop-auto-update.md) |
-| WebDAV for Infuse | Phase 2 | blocked | [70-webdav-for-infuse](features/70-webdav-for-infuse.md) |
-| Video metadata | Phase 2 | blocked | [71-video-metadata](features/71-video-metadata.md) |
 | Office documents | Phase 2 | blocked | [72-office-documents](features/72-office-documents.md) |
-| Signed streaming URLs | Phase 2 | blocked | [74-signed-streaming-urls](features/74-signed-streaming-urls.md) |
 | Loan window | Phase 2 | blocked | [75-loan-window](features/75-loan-window.md) |
 | Release pipeline | Phase 2 | blocked | [76-release-pipeline](features/76-release-pipeline.md) |
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |
 | Modular core & media modules | Phase 2 | not started | [94-modular-core](features/94-modular-core.md) |
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
-| Public-exposure hardening | optional | not started | [54-public-exposure-hardening](features/54-public-exposure-hardening.md) |
+| Video from Plex, Jellyfin and Emby | Phase 2 | not started | [108-media-server-video](features/108-media-server-video.md) |
+| Reading statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
+| Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |
 | Hide sensitive items from default views | optional | not started | [67-hide-sensitive-items](features/67-hide-sensitive-items.md) |
 | Per-user visibility of sensitive items | optional | not started | [68-sensitive-per-user-visibility](features/68-sensitive-per-user-visibility.md) |

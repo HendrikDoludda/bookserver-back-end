@@ -1,0 +1,14 @@
+# Version check
+
+State: not started
+
+The server says which API versions it serves, so an app that is too new or too old for it says
+"Update the server" or "Update the app" instead of failing with odd errors.
+
+## Build
+- [ ] 1.5 h · `GET /api/v1/server`, also before sign-in: `name` ("bookserver") and the API versions served — the current one and the oldest, whole numbers starting at 1, counted apart from the release versions — and, for a signed-in caller, the server's release version (Cargo.toml's) [BE]
+- [ ] 1 h · The app's address check reads that answer instead of `/health`'s "pong"; `/health` stays as it is [FE]
+- [ ] 2 h · At start and when a server is added, the app compares the API version it was built for with the server's: newer than the server serves → "Update the server", older → "Update the app", and it doesn't sign in; not on the web page, which the server serves itself [FE]
+- [ ] 0.25 h · ARCHITECTURE.md: a change that breaks an older app raises the current API version; the oldest moves only when the server stops serving the old shape
+- [ ] 0.5 h · Texts for both messages, English and German [BE]
+- [ ] 0.5 h · Check by hand: a debug build that claims a newer API version shows "Update the server", one that claims an older version than the oldest shows "Update the app"

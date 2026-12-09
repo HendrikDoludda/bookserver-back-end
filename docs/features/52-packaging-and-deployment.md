@@ -8,7 +8,7 @@ Ship the server as a Docker image, a macOS `.dmg` and a Windows `.exe`, keeping
 
 ## Build
 - [ ] ? h · Graceful shutdown: `axum::serve` gets `.with_graceful_shutdown(signal)`, fired by `SIGTERM` and Ctrl-C, so in-flight requests finish and pooled SQLite connections close — `docker stop` sends `SIGTERM` and kills the process 10 seconds later; the tray's "Quit" ([77](77-tray-app.md)) and the updater's restart ([25](25-desktop-auto-update.md)) fire it too [BE]
-- [ ] 3 h · Serve HTTPS without `tailscale serve` ([tailscale.md](../run-deploy/tailscale.md)) through `axum-server` 0.9 (feature `tls-rustls`): `RustlsConfig::from_pem_file(cert, key)` and `bind_rustls`, with a certificate per the LAN-HTTPS question [BE]
+- [ ] 3 h · Serve HTTPS without `tailscale serve` ([tailscale.md](../run-deploy/tailscale.md)) through `axum-server` 0.9 (feature `tls-rustls`): `RustlsConfig::from_pem_file(cert, key)` and `bind_rustls`, with a certificate per the LAN-HTTPS question — with a certificate set, HTTPS only: no plain-HTTP listener for `tailscale serve` ([54](54-public-hosting.md)) [BE]
 - [ ] 1 h · Settings for the certificate and key paths [BE]
 - [ ] 2 h · Pick up a renewed certificate without a restart (`RustlsConfig::reload_from_pem_file`), triggered per the reload decision [BE]
 - [ ] ? h · The desktop installs show the setup code the first sign-up needs (`SetupCode`) — an app started from Finder or the Start menu has no visible log [BE]
