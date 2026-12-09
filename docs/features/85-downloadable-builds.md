@@ -7,8 +7,8 @@ State: blocked
 A zip per platform — macOS (Intel and Apple Silicon in one), Windows x64, Linux x64 — holding
 the server, PDFium, the admin page ([06](06-admin-web-view.md)), a README, `LICENSE` and the licence notices, built by GitHub Actions for each version
 tag and published on this repo's Releases. The server keeps everything it writes in one data
-folder, so it runs from wherever it was unpacked. Installers, Docker and HTTPS inside the
-server stay in [52](52-packaging-and-deployment.md).
+folder, so it runs from wherever it was unpacked. Docker and HTTPS inside the server are
+[52](52-packaging-and-deployment.md), the installers [112](112-desktop-installers.md).
 
 ## Build
 - [x] 2 h · One data folder holds the database (`app_data.sqlite`), the covers (`covers/`) and `secrets.toml`: `DATA_DIR`, else the OS's local data folder for the identifier `com.hendrikdoludda.bookserver` (`ProjectDirs::from("com", "hendrikdoludda", "bookserver")`); a `DATA_DIR` that isn't a folder stops the start, naming it [BE]

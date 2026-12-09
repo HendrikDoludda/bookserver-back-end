@@ -12,7 +12,7 @@
 | Two-page spreads | F1 | completed | [88-two-page-spreads](features/88-two-page-spreads.md) |
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Next volume button | F1 | completed | [100-next-volume](features/100-next-volume.md) |
-| Account changes in the app | F1 | in progress | [101-account-changes-in-app](features/101-account-changes-in-app.md) |
+| Account changes in the app | F1 | completed | [101-account-changes-in-app](features/101-account-changes-in-app.md) |
 | More sort orders | F1 | not started | [104-more-sort-orders](features/104-more-sort-orders.md) |
 | Own series scores | F1 | not started | [107-own-series-scores](features/107-own-series-scores.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
@@ -48,7 +48,7 @@
 | Version check | 5 | not started | [111-version-check](features/111-version-check.md) |
 | Scan insight & speed | 5 | not started | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
-| Email & notifications | cross-cutting | in progress | [14-email-and-notifications](features/14-email-and-notifications.md) |
+| Email & notifications | cross-cutting | completed | [14-email-and-notifications](features/14-email-and-notifications.md) |
 | Active sessions | cross-cutting | not started | [51-active-sessions](features/51-active-sessions.md) |
 | Security audit log | cross-cutting | not started | [55-security-audit-log](features/55-security-audit-log.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
@@ -64,6 +64,7 @@
 | Modular core & media modules | Phase 2 | not started | [94-modular-core](features/94-modular-core.md) |
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
 | Video from Plex, Jellyfin and Emby | Phase 2 | not started | [108-media-server-video](features/108-media-server-video.md) |
+| Desktop installers | Phase 2 | not started | [112-desktop-installers](features/112-desktop-installers.md) |
 | Reading statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |

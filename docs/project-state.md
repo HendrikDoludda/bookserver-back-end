@@ -38,4 +38,4 @@ logged-in user.
 - **Reader controls** in a bar that hides while reading: right to left, left to right or continuous scroll, kept per series on the server; zoom steps; the font size of flowing EPUBs; the book's table of contents and its links inside the book.
 - **Languages**: English and German from the server's catalog, kept on the device and re-checked by its ETag; English built in for a start without the server.
 
-Next milestone: Tier 3 — read state, search, sorting and paging, and book metadata — see the [checklist](build-checklist.md).
+Next milestone: 1.0 — Tier 5: safe upgrades, Docker and HTTPS in the server, public hosting with invites, and admin account controls — see the [checklist](build-checklist.md).

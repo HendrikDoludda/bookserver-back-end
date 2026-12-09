@@ -2,7 +2,7 @@
 
 State: blocked
 
-**Blocked:** needs the `.dmg` / `.exe` packaging ([Packaging & deployment](52-packaging-and-deployment.md)),
+**Blocked:** needs the `.dmg` / `.exe` packaging ([Desktop installers](112-desktop-installers.md)),
 the data folder outside the app bundle ([Downloadable builds](85-downloadable-builds.md)), plus the
 [release pipeline](76-release-pipeline.md).
 

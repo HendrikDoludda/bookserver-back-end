@@ -1,6 +1,6 @@
 # Account changes in the app
 
-State: in progress
+State: completed
 
 Signed in, a user changes their password, username or email address in the app, from an Account
 section at the top of Settings. The server's routes exist (`PUT /api/v1/account/password`,
@@ -15,4 +15,4 @@ missing.
 - [x] 1.5 h · Change password: the current password, the new one twice; this device stays signed in, the others are signed out [FE]
 - [x] 1 h · Change username: one field, prefilled [FE]
 - [x] 3 h · Change email address: the new address and the password, then the code mailed there, with Send code again and Use another address; changed at once while mail is off [FE]
-- [ ] 0.5 h · Check by hand: each change in the app, with Mailpit for the email code
+- [x] 0.5 h · Check by hand: each change in the app, with Mailpit for the email code
