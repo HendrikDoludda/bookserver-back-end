@@ -16,7 +16,7 @@ use crate::{
     error_types::AppErrors,
     models::WithId,
     routes::{
-        account_management::{self, EmailChangeRequested},
+        account_management::{self, ChangeNotice, EmailChangeRequested},
         email_helper::Mailer,
     },
 };
@@ -33,21 +33,29 @@ pub async fn get_account(
     ))
 }
 
-/// `PUT /api/v1/account/password`: ends the user's other sessions; this one stays.
+/// `PUT /api/v1/account/password`: ends the user's other sessions; this one stays. A notice goes
+/// to the account's address in the background.
 pub async fn change_password(
     session: AuthSession,
     State(db): State<Arc<Database>>,
+    State(mailer): State<Mailer>,
     JsonBody(request): JsonBody<ChangePasswordRequest>,
 ) -> Result<StatusCode, AppErrors> {
     let AuthSession(session) = session;
     account_management::change_password(
-        db,
+        Arc::clone(&db),
         session.user_id,
         session.session_id,
         request,
         SystemTime::now(),
     )
     .await?;
+    tokio::spawn(account_management::send_change_notice(
+        db,
+        mailer,
+        session.user_id,
+        ChangeNotice::PasswordChanged,
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -85,13 +93,26 @@ pub async fn change_email(
     }
 }
 
-/// `POST /api/v1/account/email/confirm`
+/// `POST /api/v1/account/email/confirm`: a notice goes to the old address in the background.
 pub async fn confirm_email_change(
     session: AuthSession,
     State(db): State<Arc<Database>>,
+    State(mailer): State<Mailer>,
     JsonBody(request): JsonBody<ConfirmEmailChangeRequest>,
 ) -> Result<StatusCode, AppErrors> {
-    account_management::confirm_email_change(db, session.0.user_id, request, SystemTime::now())
-        .await?;
+    let user_id = session.0.user_id;
+    let change = account_management::confirm_email_change(
+        Arc::clone(&db),
+        user_id,
+        request,
+        SystemTime::now(),
+    )
+    .await?;
+    tokio::spawn(account_management::send_change_notice(
+        db,
+        mailer,
+        user_id,
+        ChangeNotice::EmailChanged(change),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }

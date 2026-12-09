@@ -6781,11 +6781,29 @@ mod tests {
     async fn changing_the_password_over_http() {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let (mailer, sent) = Mailer::capture();
+        let app = set_up_routes().with_state(temp.state(mailer));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let this_device = json(&body)["session_token"].as_str().unwrap().to_string();
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let other_device = json(&body)["session_token"].as_str().unwrap().to_string();
+
+        let refused = serde_json::json!({
+            "current_password": "wrong horse battery",
+            "new_password": "battery staple horse",
+            "new_password_repeat": "battery staple horse",
+        });
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PUT",
+                "/api/v1/account/password",
+                &this_device,
+                Some(refused),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
 
         let change = serde_json::json!({
             "current_password": "correct horse battery",
@@ -6804,6 +6822,24 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(body.is_empty());
+
+        // The notice goes out in a background task; give it up to two seconds.
+        for _ in 0..200 {
+            if !sent.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(
+                sent.len(),
+                1,
+                "a notice for the change, none for the refused one"
+            );
+            assert_eq!(sent[0].email, "alice@example.com");
+            assert_eq!(sent[0].subject, "Your password was changed");
+        }
 
         let (status, _, _) = call(&app, guarded(Some(&format!("Bearer {this_device}")))).await;
         assert_eq!(status, StatusCode::OK, "this session stays");
@@ -6930,6 +6966,24 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(body.is_empty());
+
+        for _ in 0..200 {
+            if sent.lock().unwrap().len() > 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[1].email, "alice@example.com", "the old address");
+            assert_eq!(sent[1].subject, "Your email address was changed");
+            assert!(
+                sent[1].body.contains("is now alice.new@example.com."),
+                "{}",
+                sent[1].body
+            );
+        }
 
         let (status, _, _) = call(&app, log_in_as("alice.new@example.com")).await;
         assert_eq!(status, StatusCode::OK, "the new address logs in");

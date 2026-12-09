@@ -12,6 +12,7 @@
 | Two-page spreads | F1 | completed | [88-two-page-spreads](features/88-two-page-spreads.md) |
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Next volume button | F1 | completed | [100-next-volume](features/100-next-volume.md) |
+| Account changes in the app | F1 | not started | [101-account-changes-in-app](features/101-account-changes-in-app.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
@@ -39,7 +40,7 @@
 | Safe schema upgrades | 5 | not started | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
-| Email & notifications | cross-cutting | in progress | [14-email-and-notifications](features/14-email-and-notifications.md) |
+| Email & notifications | cross-cutting | blocked | [14-email-and-notifications](features/14-email-and-notifications.md) |
 | Active sessions | cross-cutting | not started | [51-active-sessions](features/51-active-sessions.md) |
 | Security audit log | cross-cutting | not started | [55-security-audit-log](features/55-security-audit-log.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |

@@ -14,5 +14,13 @@
   "test_mail": {
     "subject": "Test-E-Mail von deinem Buchserver",
     "body": "Hallo {username},\n\ndas ist die Test-E-Mail, die du in den E-Mail-Einstellungen gesendet hast. Sie ist angekommen, also kann dein Buchserver Codes zum Zurücksetzen von Passwörtern und für neue E-Mail-Adressen senden.\n"
+  },
+  "password_changed": {
+    "subject": "Dein Passwort wurde geändert",
+    "body": "Hallo {username},\n\ndas Passwort deines Kontos auf deinem Buchserver wurde gerade geändert, und alle anderen Geräte wurden abgemeldet.\n\nWarst du das nicht, setze dein Passwort bei der Anmeldung mit „Passwort vergessen?“ zurück und sag dem Admin deines Servers Bescheid.\n"
+  },
+  "email_changed": {
+    "subject": "Deine E-Mail-Adresse wurde geändert",
+    "body": "Hallo {username},\n\ndie E-Mail-Adresse deines Kontos auf deinem Buchserver ist jetzt {new_email}. Codes und E-Mails gehen ab jetzt dorthin.\n\nWenn du diese Änderung nicht vorgenommen hast, sag sofort dem Admin deines Servers Bescheid.\n"
   }
 }

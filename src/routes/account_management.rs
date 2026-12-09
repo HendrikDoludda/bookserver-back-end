@@ -12,15 +12,15 @@ use crate::{
         },
         users_model::UserSummary,
     },
-    database_related_scripts::db_email_codes,
+    database_related_scripts::{db_email_codes, db_translations},
     db::Database,
     error_types::{AppErrors, AuthenticationError, DatabaseError},
     models::{CodePurpose, QuerySeparator, UserDatabaseColumns, UserMetadata, WithId},
     routes::{
         auth::{check_email, check_new_password, check_username, end_other_sessions, hash_secret},
         email_codes::{
-            check_code, code_mail, counters_for_next_mail, generate_code, save_fresh_code,
-            MailCounters,
+            check_code, code_mail, counters_for_next_mail, generate_code, mail_text,
+            save_fresh_code, MailCounters,
         },
         email_helper::{EmailInformation, Mailer},
         login::check_current_password,
@@ -257,14 +257,89 @@ fn counters_for_change_mail(
     Ok(counters_for_next_mail(existing.as_ref(), now))
 }
 
+/// An email change as it was written.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EmailChange {
+    pub old_email: String,
+    pub new_email: String,
+}
+
+/// A change the account's owner is told of by mail.
+pub enum ChangeNotice {
+    PasswordChanged,
+    /// Told at the old address.
+    EmailChanged(EmailChange),
+}
+
+impl ChangeNotice {
+    /// Its name, and the name of its texts in the `email` namespace.
+    fn name(&self) -> &'static str {
+        match self {
+            ChangeNotice::PasswordChanged => "password_changed",
+            ChangeNotice::EmailChanged(_) => "email_changed",
+        }
+    }
+}
+
+/// Mails `notice` to `user_id`'s owner in their language. The change was answered already, so
+/// every outcome ends here; while mail is off nothing is sent.
+pub async fn send_change_notice(
+    db: Arc<Database>,
+    mailer: Mailer,
+    user_id: i64,
+    notice: ChangeNotice,
+) {
+    if !mailer.is_enabled() {
+        return;
+    }
+    let name = notice.name();
+    let mail = db
+        .read(move |conn| notice_mail(conn, user_id, &notice))
+        .await;
+    match mail {
+        Ok(mail) => {
+            if let Err(err) = mailer.send(mail).await {
+                tracing::error!("sending the {name} notice failed: {err}");
+            }
+        }
+        Err(err) => tracing::error!("writing the {name} notice failed: {err}"),
+    }
+}
+
+/// The mail telling `user_id`'s owner of `notice`: at the account's address, or for an email
+/// change at the old one.
+fn notice_mail(
+    conn: &Connection,
+    user_id: i64,
+    notice: &ChangeNotice,
+) -> Result<EmailInformation, AppErrors> {
+    let user = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
+    let locale = db_translations::recipient_locale(conn, user_id)?;
+    let (email, new_email) = match notice {
+        ChangeNotice::PasswordChanged => (user.email.clone(), ""),
+        ChangeNotice::EmailChanged(change) => (change.old_email.clone(), change.new_email.as_str()),
+    };
+    let values = [
+        ("username", user.username.as_str()),
+        ("new_email", new_email),
+    ];
+    let text = |part: &str| mail_text(conn, &locale, &format!("{}.{part}", notice.name()), &values);
+    Ok(EmailInformation {
+        username: user.username.clone(),
+        email,
+        subject: text("subject")?,
+        body: text("body")?,
+    })
+}
+
 /// Confirms an email change with the code mailed to the new address. The try is counted first,
-/// against the code's limit of tries.
+/// against the code's limit of tries. Answers the change as it was written.
 pub async fn confirm_email_change(
     db: Arc<Database>,
     user_id: i64,
     request: ConfirmEmailChangeRequest,
     now: SystemTime,
-) -> Result<(), AppErrors> {
+) -> Result<EmailChange, AppErrors> {
     let user = Arc::clone(&db)
         .read(move |conn| {
             Ok(Database::get_entry_with_connection::<UserMetadata>(
@@ -288,7 +363,12 @@ pub async fn confirm_email_change(
         if address_taken(conn, user_id, &new_email)? {
             return Err(AuthenticationError::EmailTaken.into());
         }
-        write_new_email(conn, user_id, &new_email)
+        let old_email = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?.email;
+        write_new_email(conn, user_id, &new_email)?;
+        Ok(EmailChange {
+            old_email,
+            new_email,
+        })
     })
     .await
 }
@@ -338,7 +418,10 @@ mod tests {
             login::log_in,
             password_reset::{confirm_reset, send_reset_code},
         },
-        test_support::{code_in, insert_user, memory_connection, TempDatabase},
+        test_support::{
+            capture_logs_of, code_in, insert_user, memory_connection, unreachable_mailer,
+            TempDatabase,
+        },
     };
 
     const OLD: &str = "correct horse battery";
@@ -723,7 +806,7 @@ mod tests {
         user_id: i64,
         code: &str,
         now: SystemTime,
-    ) -> Result<(), AppErrors> {
+    ) -> Result<EmailChange, AppErrors> {
         let request = ConfirmEmailChangeRequest {
             code: code.to_string(),
         };
@@ -778,8 +861,15 @@ mod tests {
         );
         assert_eq!(login_as(&temp, NEW_ADDRESS, OLD, now).await, "incorrect");
 
-        confirm(&temp, alice, code, now).await.unwrap();
+        let change = confirm(&temp, alice, code, now).await.unwrap();
 
+        assert_eq!(
+            change,
+            EmailChange {
+                old_email: "alice@example.com".to_string(),
+                new_email: NEW_ADDRESS.to_string(),
+            }
+        );
         assert_eq!(email_of(&temp, alice), (NEW_ADDRESS.to_string(), true));
         assert_eq!(login_as(&temp, NEW_ADDRESS, OLD, now).await, "accepted");
         assert_eq!(
@@ -951,5 +1041,117 @@ mod tests {
         outcomes.sort_unstable();
         assert_eq!(outcomes, ["accepted", "invalid code"]);
         assert_eq!(email_of(&temp, alice), (NEW_ADDRESS.to_string(), true));
+    }
+
+    fn speaks_german(temp: &TempDatabase, user_id: i64) {
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute(
+                    "INSERT INTO user_settings (user_id, locale) VALUES (?1, 'de')",
+                    [user_id],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_password_notice_goes_to_the_accounts_address_in_its_language() {
+        let temp = TempDatabase::open();
+        let alice = add_user(&temp, "alice").await;
+        speaks_german(&temp, alice);
+        let (mailer, sent) = Mailer::capture();
+
+        send_change_notice(
+            Arc::clone(&temp.db),
+            mailer,
+            alice,
+            ChangeNotice::PasswordChanged,
+        )
+        .await;
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].email, "alice@example.com");
+        assert_eq!(sent[0].username, "alice");
+        assert_eq!(sent[0].subject, "Dein Passwort wurde geändert");
+        assert!(sent[0].body.starts_with("Hallo alice,"), "{}", sent[0].body);
+        assert!(
+            sent[0].body.contains("„Passwort vergessen?“"),
+            "{}",
+            sent[0].body
+        );
+    }
+
+    #[tokio::test]
+    async fn an_email_notice_goes_to_the_old_address_and_names_the_new_one() {
+        let temp = TempDatabase::open();
+        let alice = add_user(&temp, "alice").await;
+        let (mailer, sent) = Mailer::capture();
+        change_email(&temp, &mailer, alice, NEW_ADDRESS, SystemTime::now()).await;
+        let (_, code) = mails(&sent).remove(0);
+        let change = confirm(&temp, alice, &code, SystemTime::now())
+            .await
+            .unwrap();
+
+        send_change_notice(
+            Arc::clone(&temp.db),
+            mailer,
+            alice,
+            ChangeNotice::EmailChanged(change),
+        )
+        .await;
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        let notice = &sent[1];
+        assert_eq!(notice.email, "alice@example.com", "the old address");
+        assert_eq!(notice.subject, "Your email address was changed");
+        assert!(
+            notice.body.contains(&format!("is now {NEW_ADDRESS}.")),
+            "{}",
+            notice.body
+        );
+    }
+
+    #[tokio::test]
+    async fn without_mail_no_notice_is_sent_or_logged() {
+        let temp = TempDatabase::open();
+        let alice = add_user(&temp, "alice").await;
+
+        let ((), logs) = capture_logs_of(send_change_notice(
+            Arc::clone(&temp.db),
+            Mailer::Disabled,
+            alice,
+            ChangeNotice::PasswordChanged,
+        ))
+        .await;
+
+        assert!(logs.is_empty(), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn a_notice_that_fails_is_logged_without_an_address() {
+        let temp = TempDatabase::open();
+        let alice = add_user(&temp, "alice").await;
+        let change = EmailChange {
+            old_email: "alice@example.com".to_string(),
+            new_email: NEW_ADDRESS.to_string(),
+        };
+
+        let ((), logs) = capture_logs_of(send_change_notice(
+            Arc::clone(&temp.db),
+            unreachable_mailer(),
+            alice,
+            ChangeNotice::EmailChanged(change),
+        ))
+        .await;
+
+        assert!(
+            logs.contains("sending the email_changed notice failed"),
+            "{logs}"
+        );
+        assert!(!logs.contains("@example.com"), "{logs}");
     }
 }
