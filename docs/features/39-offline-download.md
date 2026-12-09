@@ -1,6 +1,6 @@
 # Offline download
 
-State: in progress
+State: completed
 
 The app keeps a whole copy of a book to read without a connection — downloaded through the same
 routes reading uses, a PDF or an EPUB whole and a CBZ or an image folder page by page. Downloads

@@ -5,7 +5,7 @@
 | Book chapters | F1 | completed | [15-book-chapters](features/15-book-chapters.md) |
 | EPUB reading improvements | F1 | in progress | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
 | Sidebar and home shortcuts | F1 | completed | [19-sidebar-and-home-shortcuts](features/19-sidebar-and-home-shortcuts.md) |
-| Offline download | F1 | in progress | [39-offline-download](features/39-offline-download.md) |
+| Offline download | F1 | completed | [39-offline-download](features/39-offline-download.md) |
 | Series page layout | F1 | completed | [44-series-page-layout](features/44-series-page-layout.md) |
 | Series search in the library form | F1 | completed | [45-series-search](features/45-series-search.md) |
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
