@@ -29,8 +29,9 @@ install is [112](112-desktop-installers.md).
 - [ ] 0.5 h · Check by hand on a Linux desktop: the release build starts, signs in and opens a PDF, an EPUB and a CBZ
 - [ ] 1 h · Sign macOS debug builds with your free personal Apple team on your personal Mac — a per-Mac setting outside git, since the work Mac holds no personal certificate — so a rebuild reads the stored session without a keychain prompt [FE]
 - [ ] ? h · Sign the macOS release build with an Apple Developer Program identity (Developer ID or the Mac App Store), so an update keeps keychain access to the stored session [FE]
-- [ ] 1 h · Turn built-in Kotlin on in the Android build (`android.builtInKotlin` in `android/gradle.properties`, Flutter's migration guide for apps): while it is off, `desktop_drop` applies the Kotlin Gradle Plugin, which future Flutter versions refuse to build [FE]
-- [ ] 1 h · The app's builds carry Material Icons' licence — CC BY 4.0, the SDK's `material_fonts/MaterialIcons_LICENSE.txt` — which Flutter leaves out of their `NOTICES`: registered with `LicenseRegistry`, say, so it shows wherever the app lists its licences [FE]
+- [x] 1 h · Turn built-in Kotlin on in the Android build (`android.builtInKotlin=true` in `android/gradle.properties`), so no plugin applies the Kotlin Gradle Plugin, which future Flutter versions refuse to build [FE]
+- [ ] ? h · Upgrade desktop_drop once a release's Android build file no longer names the Kotlin Gradle Plugin and it works beside file_picker (0.9 doesn't): Flutter warns about 0.8.4 from that file's text, though built-in Kotlin skips the plugin, and a later Flutter may fail the build on it [FE]
+- [x] 1 h · The app's builds carry Material Icons' licence — CC BY 4.0, the SDK's `material_fonts/MaterialIcons_LICENSE.txt` — which Flutter leaves out of their `NOTICES`: registered with `LicenseRegistry` (`lib/licences.dart`), so it shows wherever the app lists its licences [FE]
 
 ## Open decisions
 - [ ] When do the apps go into the App Store and Play Store? — blocks: signing the macOS release build. Suggested: once someone other than you uses the server; the Apple Developer Program fee also covers the macOS signing in [76](76-release-pipeline.md).

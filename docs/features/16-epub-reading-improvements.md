@@ -20,5 +20,6 @@ app's plain style.
 - [x] 0.25 h · A flowing book shows no status line: the printed page stays hidden [FE]
 - [x] 0.5 h · Texts for the switch, English and German [BE]
 - [x] 0.25 h · `reader.page_label` leaves the English and German texts and the app's built-in English [BE]
-- [ ] 0.5 h · An EPUB element's `title` tooltip and an image's loading spinner in the app's theme: `_BookFactory` builds both from the app's Material, as fwfh's own come from Flutter's, whose theme the app never sets [FE]
+- [x] 0.5 h · A picture's `title` shows in the app's own tooltip, in its theme (`_BookFactory.buildTooltip`) [FE]
+- [x] 0.5 h · A book's `file:` and `asset:` pictures, in its text or behind it, show nothing, as one from the internet doesn't: a book shows only the pictures it holds [FE]
 - [x] 0.5 h · Check by hand with the anime cookbook: titles centred in the book's fonts and colours, tight ingredient lists, framed boxes, a portrait photo at 70 % width, readable in dark mode, the switch back to the plain style, and no line under the text
