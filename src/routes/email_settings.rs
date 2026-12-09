@@ -32,8 +32,9 @@ const PASSWORD_CONTEXT: &str = "bookserver_backend 2026-12-08 SMTP password at r
 const PASSWORD_ASSOCIATED: &str = "email_settings:1";
 
 // The settings can name any host and port, so a test mail is a connection to anywhere; one a
-// minute keeps it from scanning ports.
-const TEST_MAIL_GAP: Duration = Duration::from_secs(60);
+// minute keeps it from scanning ports. The burst lets a typo be fixed and retried at once.
+const TEST_MAIL_EVERY: Duration = Duration::from_secs(60);
+const TEST_MAIL_BURST: u32 = 3;
 
 /// The app's settings as the server holds them.
 #[derive(Clone)]
@@ -45,14 +46,15 @@ enum InApp {
 }
 
 /// The start-up mailer and the app's settings. Clones share the app's, so settings an admin sets
-/// reach every request at once, and the time of the last test mail. No `Debug`: the app's settings
-/// carry the SMTP password.
+/// reach every request at once, and the test mail's limit. No `Debug`: the app's settings carry the
+/// SMTP password.
 #[derive(Clone)]
 pub struct MailSettings {
     at_start: Mailer,
     in_app: Arc<RwLock<InApp>>,
     sealer: Sealer,
-    last_test: Arc<Mutex<Option<Instant>>>,
+    /// When every test mail of the burst is free again; `None` before the first.
+    tests_back_at: Arc<Mutex<Option<Instant>>>,
 }
 
 impl MailSettings {
@@ -80,7 +82,7 @@ impl MailSettings {
             at_start,
             in_app: Arc::new(RwLock::new(in_app)),
             sealer,
-            last_test: Arc::new(Mutex::new(None)),
+            tests_back_at: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -174,21 +176,21 @@ impl MailSettings {
         })
     }
 
-    /// Counts a test mail at `now`; refused, with how long is left, within `TEST_MAIL_GAP` of the
-    /// last one counted.
+    /// Counts a test mail at `now`: `TEST_MAIL_BURST` at once, then one every `TEST_MAIL_EVERY`;
+    /// refused with how long is left until the next.
     fn start_test(&self, now: Instant) -> Result<(), EmailErrors> {
-        let mut last = self
-            .last_test
+        let mut back_at = self
+            .tests_back_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(since) = last.map(|last| now.saturating_duration_since(last)) {
-            if since < TEST_MAIL_GAP {
-                return Err(EmailErrors::TestMailTooSoon {
-                    retry_after: TEST_MAIL_GAP - since,
-                });
-            }
+        let busy_until = back_at.map_or(now, |at| at.max(now));
+        let allowed_until = now + TEST_MAIL_EVERY * (TEST_MAIL_BURST - 1);
+        if busy_until > allowed_until {
+            return Err(EmailErrors::TestMailTooSoon {
+                retry_after: busy_until.saturating_duration_since(allowed_until),
+            });
         }
-        *last = Some(now);
+        *back_at = Some(busy_until + TEST_MAIL_EVERY);
         Ok(())
     }
 
@@ -237,7 +239,7 @@ pub async fn remove_settings(db: Arc<Database>, mail: &MailSettings) -> Result<(
 
 /// The test mail, sent through the mailer in effect to `user_id`'s own address in their language,
 /// at `now`; the answer says whether it went out. While mail is off it is refused uncounted, and
-/// within `TEST_MAIL_GAP` of the last one it is refused too.
+/// past the limit `start_test` keeps it is refused too.
 pub async fn send_test(
     db: Arc<Database>,
     mail: &MailSettings,
@@ -703,33 +705,47 @@ mod tests {
     }
 
     #[test]
-    fn a_test_mail_goes_out_at_most_once_a_minute_for_every_admin() {
+    fn three_test_mails_go_out_at_once_then_one_a_minute_for_every_admin() {
         let mail = MailSettings::new(Mailer::Disabled, &SIGNING_KEY, None);
         let shared = mail.clone();
         let first = Instant::now();
         let at = |secs: u64| first + Duration::from_secs(secs);
+        let wait = |mail: &MailSettings, now: Instant| match mail.start_test(now) {
+            Err(EmailErrors::TestMailTooSoon { retry_after }) => retry_after,
+            other => panic!("refused expected: {other:?}"),
+        };
 
         mail.start_test(first).unwrap();
-        match shared.start_test(at(59)) {
-            Err(EmailErrors::TestMailTooSoon { retry_after }) => {
-                assert_eq!(retry_after, Duration::from_secs(1));
-            }
-            other => panic!("a clone counts the same minute: {other:?}"),
-        }
-        mail.start_test(at(60)).unwrap();
-        assert!(
-            matches!(
-                mail.start_test(at(60)),
-                Err(EmailErrors::TestMailTooSoon { .. })
-            ),
-            "the one at 60 s starts a new minute"
+        shared.start_test(first).unwrap();
+        mail.start_test(first).unwrap();
+        assert_eq!(
+            wait(&shared, first),
+            Duration::from_secs(60),
+            "a clone counts the same three"
         );
-        assert!(
-            matches!(
-                mail.start_test(first),
-                Err(EmailErrors::TestMailTooSoon { .. })
-            ),
+
+        mail.start_test(at(60)).unwrap();
+        assert_eq!(
+            wait(&mail, at(60)),
+            Duration::from_secs(60),
+            "after the burst, one a minute"
+        );
+        assert_eq!(wait(&mail, at(119)), Duration::from_secs(1));
+        assert_eq!(
+            wait(&mail, first),
+            Duration::from_secs(120),
             "a time before the last counts as none passed"
+        );
+        mail.start_test(at(120)).unwrap();
+
+        let quiet = at(120 + 3 * 60);
+        for _ in 0..3 {
+            mail.start_test(quiet).unwrap();
+        }
+        assert_eq!(
+            wait(&mail, quiet),
+            Duration::from_secs(60),
+            "three minutes of quiet bring back three"
         );
     }
 

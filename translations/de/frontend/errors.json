@@ -78,7 +78,7 @@
   "smtp_send_failed": "Der Mailserver hat die E-Mail abgelehnt. Prüfe die Absenderadresse – viele Mailserver senden nur von deiner eigenen.",
   "smtp_tls_failed": "Keine verschlüsselte Verbindung zum Mailserver. Prüfe Verschlüsselung und Port.",
   "source_language_read_only": "Englische Texte lassen sich hier nicht ändern, sie kommen mit dem Server.",
-  "test_mail_too_soon": "Vor weniger als einer Minute wurde schon eine Test-E-Mail gesendet. Warte einen Moment und versuche es dann noch einmal.",
+  "test_mail_too_soon": "Zu viele Test-E-Mails in kurzer Zeit. Warte eine Minute und versuche es dann noch einmal.",
   "too_many_attempts": "Zu viele Versuche. Warte einen Moment und versuche es dann noch einmal.",
   "totp_already_enabled": "Die Zwei-Faktor-Authentifizierung ist bereits aktiv.",
   "totp_not_enabled": "Die Zwei-Faktor-Authentifizierung ist nicht aktiv.",

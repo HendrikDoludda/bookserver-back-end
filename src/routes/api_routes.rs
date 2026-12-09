@@ -8776,7 +8776,7 @@ mod tests {
     const TEST_MAILS: &str = "/api/v1/email/test_mails";
 
     #[tokio::test]
-    async fn an_admin_sends_a_test_mail_to_their_own_address_in_their_language_once_a_minute() {
+    async fn an_admin_sends_test_mails_to_their_own_address_in_their_language_three_at_once() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
@@ -8815,6 +8815,11 @@ mod tests {
             assert_eq!(sent[0].subject, "Test-E-Mail von deinem Buchserver");
             assert!(sent[0].body.starts_with("Hallo alice,"), "{}", sent[0].body);
         }
+        for _ in 0..2 {
+            let (status, _, _) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+        assert_eq!(sent.lock().unwrap().len(), 3);
 
         let (status, headers, answer) =
             call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
@@ -8825,7 +8830,7 @@ mod tests {
         );
         let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
         assert!((1..=60).contains(&wait), "{wait}");
-        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert_eq!(sent.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -8835,12 +8840,15 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
 
-        let (status, _, answer) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            json(&answer),
-            serde_json::json!({ "error": "email_not_configured" })
-        );
+        for _ in 0..3 {
+            let (status, _, answer) =
+                call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "email_not_configured" })
+            );
+        }
 
         let stub = SmtpStub::start(SmtpStubAnswer::Takes).await;
         let through_stub = email_change(serde_json::json!({
@@ -8878,12 +8886,15 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let app = set_up_routes().with_state(temp.state(unreachable_mailer()));
 
-        let (status, _, answer) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert_eq!(
-            json(&answer),
-            serde_json::json!({ "error": "smtp_connect_failed" })
-        );
+        for _ in 0..3 {
+            let (status, _, answer) =
+                call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "smtp_connect_failed" })
+            );
+        }
         let (status, _, _) = call(&app, authorized("POST", TEST_MAILS, &admin, None)).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 

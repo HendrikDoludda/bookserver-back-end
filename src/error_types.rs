@@ -371,7 +371,7 @@ pub enum EmailErrors {
     SmtpPasswordMissing,
     #[error("An SMTP login needs an encrypted connection")]
     PlaintextSmtpLogin,
-    #[error("A test mail went out {retry_after:?} too soon after the last")]
+    #[error("Too many test mails; the next one in {retry_after:?}")]
     TestMailTooSoon { retry_after: Duration },
     #[error("The test mail's SMTP server could not be reached")]
     SmtpUnreachable,
