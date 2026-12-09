@@ -2,15 +2,30 @@ use axum::{
     body::Body,
     http::{header, Response, StatusCode},
     response::IntoResponse,
+    Json,
 };
 
-use crate::error_types::error_response;
+use crate::{
+    data_models::server_model::{ApiVersions, ServerInfo},
+    error_types::error_response,
+};
 
 use super::extractors::AuthSession;
 
 /// Simple liveness check.
 pub async fn ping_server() -> impl IntoResponse {
     (StatusCode::OK, "pong")
+}
+
+/// `GET /api/v1/server`, before sign-in too: that a bookserver answers here, the API versions it
+/// serves, and to a signed-in caller its release version.
+pub async fn server_info(session: Option<AuthSession>) -> Response<Body> {
+    // Kept nowhere: a copy would outlive a server update, and the answer differs by caller.
+    no_store(Json(ServerInfo {
+        name: "bookserver",
+        api: ApiVersions::SERVED,
+        version: session.map(|_| env!("CARGO_PKG_VERSION")),
+    }))
 }
 
 /// The answer of every route whose handler isn't built yet — to a logged-in caller only, like

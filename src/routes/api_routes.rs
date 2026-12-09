@@ -21,7 +21,7 @@ use crate::{
         },
         directories::{add_directory, list_directories, remove_directory},
         email::{get_email_settings, remove_email_settings, send_test_mail, set_email_settings},
-        helpers::{method_not_allowed, not_found, ping_server},
+        helpers::{method_not_allowed, not_found, ping_server, server_info},
         library::{
             add_chapter, add_library, add_series_to_library, choose_library_cover,
             choose_series_cover, clear_library_reading_mode, delete_chapter, delete_library,
@@ -171,6 +171,7 @@ pub fn set_up_routes() -> Router<AppState> {
         )
         .route("/email/test_mails", post(send_test_mail))
         .route("/search", get(search_catalog))
+        .route("/server", get(server_info))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
         .route("/auth/verify_email/resend", post(resend_verification_code))
@@ -262,6 +263,58 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"pong");
+    }
+
+    #[tokio::test]
+    async fn the_server_says_what_it_is_to_anyone_and_its_release_only_to_a_signed_in_caller() {
+        use crate::data_models::server_model::ApiVersions;
+
+        let temp = TempDatabase::open();
+        let user = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
+            .unwrap();
+        add_session(&temp, user, "d1", "live", "live-refresh", unix_now() + 600);
+        add_session(
+            &temp,
+            user,
+            "d2",
+            "expired",
+            "expired-refresh",
+            unix_now() - 1,
+        );
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let served = ApiVersions::SERVED;
+        let to_anyone = serde_json::json!({
+            "name": "bookserver",
+            "api": { "current": served.current, "oldest": served.oldest },
+        });
+
+        let mut without_a_session = vec![bare("GET", "/api/v1/server")];
+        for token in ["expired", "unknown", "live-refresh"] {
+            without_a_session.push(authorized("GET", "/api/v1/server", token, None));
+        }
+        without_a_session.push(
+            Request::get("/api/v1/server")
+                .header("authorization", "Basic live")
+                .body(Body::empty())
+                .unwrap(),
+        );
+        for request in without_a_session {
+            let sent = format!("{:?}", request.headers().get("authorization"));
+            let (status, headers, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::OK, "{sent}");
+            assert_eq!(json(&body), to_anyone, "{sent}");
+            assert_eq!(headers["cache-control"], "no-store", "{sent}");
+        }
+
+        let (status, headers, body) =
+            call(&app, authorized("GET", "/api/v1/server", "live", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut signed_in = to_anyone.clone();
+        signed_in["version"] = env!("CARGO_PKG_VERSION").into();
+        assert_eq!(json(&body), signed_in);
+        assert_eq!(headers["cache-control"], "no-store");
     }
 
     async fn json_answer(request: Request<Body>) -> (StatusCode, serde_json::Value) {
@@ -5364,9 +5417,10 @@ mod tests {
         .unwrap()
     }
 
-    /// Every route except `/health`, the public `/api/v1/auth/…` routes and the catalog's reads
-    /// (`GET /api/v1/locales`, `GET /api/v1/locales/{code}/translations`). A route added to the
-    /// table belongs here too, so this test proves it can't be reached without a login.
+    /// Every route except `/health`, `GET /api/v1/server`, the public `/api/v1/auth/…` routes and
+    /// the catalog's reads (`GET /api/v1/locales`, `GET /api/v1/locales/{code}/translations`). A
+    /// route added to the table belongs here too, so this test proves it can't be reached without
+    /// a login.
     const GUARDED_ROUTES: &[(&str, &str)] = &[
         ("GET", "/api/v1/libraries"),
         ("POST", "/api/v1/libraries"),

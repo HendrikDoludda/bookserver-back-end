@@ -45,7 +45,7 @@
 | Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
 | Series checkpoints | 5 | not started | [102-series-checkpoints](features/102-series-checkpoints.md) |
 | Account removal and recovery by admins | 5 | not started | [110-admin-account-controls](features/110-admin-account-controls.md) |
-| Version check | 5 | not started | [111-version-check](features/111-version-check.md) |
+| Version check | 5 | in progress | [111-version-check](features/111-version-check.md) |
 | Scan insight & speed | 5 | not started | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Email & notifications | cross-cutting | completed | [14-email-and-notifications](features/14-email-and-notifications.md) |

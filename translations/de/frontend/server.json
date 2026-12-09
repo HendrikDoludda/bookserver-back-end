@@ -5,5 +5,7 @@
   "insecure_address": "Nutze eine Adresse, die mit https:// beginnt.",
   "invalid_address": "Das sieht nicht nach einer Serveradresse aus.",
   "not_a_bookserver": "Unter dieser Adresse gibt es keinen Buchserver.",
-  "title": "Mit deinem Buchserver verbinden"
+  "title": "Mit deinem Buchserver verbinden",
+  "update_app": "Diese App ist zu alt für diesen Server. Aktualisiere die App und versuch es dann noch einmal.",
+  "update_server": "Dieser Server ist zu alt für diese App. Aktualisiere den Server und versuch es dann noch einmal."
 }

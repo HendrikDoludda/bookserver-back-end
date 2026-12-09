@@ -1,6 +1,7 @@
 //! The request extractors. The session ones make Axum check the request's
 //! `Authorization: Bearer` token before the handler body runs: every failure — no header,
-//! another scheme, an unknown or expired token — gets the same 401; a non-admin gets 403.
+//! another scheme, an unknown or expired token — gets the same 401; a non-admin gets 403. Taken as
+//! `Option<AuthSession>`, by a route that answers everyone, such a failure is no session instead.
 //! `JsonBody`, `PathParams` and `QueryParams` read the body, the path and the query string,
 //! and answer 400 `invalid_request` for what they can't read.
 
@@ -146,6 +147,27 @@ where
         Ok(AuthSession(
             find_session(parts, db, TokenKind::Session).await?,
         ))
+    }
+}
+
+// Named in full: imported, its `from_request_parts` would make every other call to one ambiguous.
+impl<S> axum::extract::OptionalFromRequestParts<S> for AuthSession
+where
+    S: Send + Sync,
+    Arc<Database>: FromRef<S>,
+{
+    type Rejection = AppErrors;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        let db = Arc::<Database>::from_ref(state);
+        match find_session(parts, db, TokenKind::Session).await {
+            Ok(session) => Ok(Some(AuthSession(session))),
+            Err(AppErrors::Authentication(UnauthorizedSession | ExpiredSession)) => Ok(None),
+            Err(other) => Err(other),
+        }
     }
 }
 
