@@ -1,8 +1,6 @@
 # Email & notifications
 
-State: blocked
-
-**Blocked:** the notices' hand check waits for [101](101-account-changes-in-app.md)'s screens.
+State: in progress
 
 One sender that every email goes through: the verification, password-reset and email-change
 codes, and the notices after a password or email change. Plain-text bodies; the `SMTP_*` environment variables configure it, or an admin in the
@@ -26,4 +24,4 @@ app, whose settings win; without either, email is off.
 - [x] 1.5 h · The test mail's limit: three at once, then one a minute, shared by the whole server; a 429 `test_mail_too_soon` with `Retry-After` past it [BE]
 - [x] 0.25 h · `ManageApi`'s comment on the test mail's limit, and `en.json` refreshed for its new text [FE]
 - [x] 0.5 h · Check by hand with Mailpit: settings set in the app send a test mail and survive a restart; removing them brings back the `SMTP_*` settings
-- [ ] 0.25 h · Check by hand with Mailpit: the notices after a password change and an email change — waits for [101](101-account-changes-in-app.md)'s screens
+- [ ] 0.25 h · Check by hand with Mailpit: the notices after a password change and an email change, with [101](101-account-changes-in-app.md)'s checks
