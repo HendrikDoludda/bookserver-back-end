@@ -98,8 +98,9 @@ impl Database {
         Self::open(&folder.join("app_data.sqlite"))
     }
 
-    /// Opens (or creates) the database at `path`, applies any pending migrations and syncs the
-    /// shipped translations.
+    /// Opens (or creates) the database at `path`, applies any pending migrations — after backing
+    /// the database up into `backups/` beside it, unless it is fresh — and syncs the shipped
+    /// translations.
     pub fn open(path: &Path) -> Result<Self, DatabaseError> {
         let manager = SqliteConnectionManager::file(path).with_init(|conn| configure(conn));
 
@@ -110,6 +111,14 @@ impl Database {
                 DatabaseError::FailedToConnectToDatabase,
             ))?;
 
+            if let Some(first) = migrations::first_pending(&conn)? {
+                migrations::back_up(
+                    &conn,
+                    &path.with_file_name("backups"),
+                    first,
+                    SystemTime::now(),
+                )?;
+            }
             migrations::run(&mut conn)?;
             translation_seed::run(&mut conn)?;
         }

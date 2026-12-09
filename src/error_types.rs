@@ -85,6 +85,15 @@ pub enum DatabaseError {
 
     #[error("number of paramaters did not match the number of columns")]
     InvalidParameters,
+
+    #[error(
+        "The database's schema is version {found}, newer than this server's {known}: start the \
+         newer server again, or restore a backup from the data folder's backups folder"
+    )]
+    SchemaTooNew { found: i64, known: i64 },
+
+    #[error("Could not back up the database before migrating it")]
+    BackupFailure,
 }
 
 impl DatabaseError {
@@ -105,7 +114,9 @@ impl DatabaseError {
             | DatabaseError::TransactionFailure
             | DatabaseError::OperationFailure
             | DatabaseError::OperationCommitFailure
-            | DatabaseError::InvalidParameters => INTERNAL,
+            | DatabaseError::InvalidParameters
+            | DatabaseError::SchemaTooNew { .. }
+            | DatabaseError::BackupFailure => INTERNAL,
         }
     }
 }

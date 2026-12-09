@@ -65,12 +65,14 @@ the page needs one of those two addresses.
 
 YOUR DATA
 ---------
-Everything the server writes (its database, the covers and secrets.toml) lies
-in one data folder, which the log names at start:
+Everything the server writes (its database, the covers, secrets.toml and the
+backups) lies in one data folder, which the log names at start:
   macOS    ~/Library/Application Support/com.hendrikdoludda.bookserver/
   Windows  %LOCALAPPDATA%\hendrikdoludda\bookserver\data\
   Linux    ~/.local/share/bookserver/
 Deleting it resets the server: every account and the whole catalogue are gone.
+Before a new version changes the database, it saves a copy of it in the data
+folder's backups folder; the copies are kept until you delete them.
 
 
 SETTINGS

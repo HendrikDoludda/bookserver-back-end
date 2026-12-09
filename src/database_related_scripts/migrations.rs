@@ -1,6 +1,11 @@
 use crate::database_related_scripts::db::logged;
 use crate::error_types::DatabaseError;
+use chrono::{DateTime, Local, NaiveDateTime};
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use unicode_normalization::UnicodeNormalization;
 
 // A single migration: a version number, a human-readable label, the SQL
@@ -214,11 +219,129 @@ fn compose_match_keys(conn: &Connection) -> Result<(), DatabaseError> {
     Ok(())
 }
 
-// Apply every migration that has not yet been recorded in `schema_migrations`.
+/// The newest schema this server knows.
+const KNOWN: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
+
+/// The newest migration `schema_migrations` records, or `None` for a fresh database: no such
+/// table, or nothing in it.
+fn latest_applied(conn: &Connection) -> Result<Option<i64>, DatabaseError> {
+    let has_table = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(logged(
+            "reading",
+            "sqlite_master",
+            DatabaseError::QueryFailure,
+        ))?
+        .is_some();
+    if !has_table {
+        return Ok(None);
+    }
+    conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+        row.get(0)
+    })
+    .map_err(logged(
+        "reading",
+        "schema_migrations",
+        DatabaseError::QueryFailure,
+    ))
+}
+
+/// Refuses a database a newer server has migrated: this one would run against tables it doesn't
+/// know.
+fn refuse_unknown(latest: Option<i64>) -> Result<(), DatabaseError> {
+    match latest {
+        Some(found) if found > KNOWN => Err(DatabaseError::SchemaTooNew {
+            found,
+            known: KNOWN,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The first migration `run` would apply to a database that already holds a schema, or `None`
+/// when it is fresh or up to date. A database newer than this server is refused.
+pub fn first_pending(conn: &Connection) -> Result<Option<i64>, DatabaseError> {
+    let latest = latest_applied(conn)?;
+    refuse_unknown(latest)?;
+    if latest.is_none() {
+        return Ok(None);
+    }
+    let applied = conn
+        .prepare("SELECT version FROM schema_migrations")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<HashSet<_>, _>>()
+        })
+        .map_err(logged(
+            "reading",
+            "schema_migrations",
+            DatabaseError::QueryFailure,
+        ))?;
+    Ok(MIGRATIONS
+        .iter()
+        .map(|m| m.version)
+        .find(|version| !applied.contains(version)))
+}
+
+/// The name of the backup taken before `first_pending` runs, at the local time `at`. No `:`:
+/// Windows refuses it in a file name.
+fn backup_file_name(first_pending: i64, at: NaiveDateTime) -> String {
+    format!(
+        "app_data-before-{first_pending:04}-{}.sqlite",
+        at.format("%Y%m%d-%H%M%S")
+    )
+}
+
+/// Writes a copy of the database into `folder`, made if missing, before `first_pending` runs.
+/// `VACUUM INTO` and not a file copy: under WAL the last commits may still sit in the `-wal` file.
+pub fn back_up(
+    conn: &Connection,
+    folder: &Path,
+    first_pending: i64,
+    now: SystemTime,
+) -> Result<PathBuf, DatabaseError> {
+    fs::create_dir_all(folder).map_err(|cause| {
+        tracing::error!(
+            "making the backup folder {} failed: {cause}",
+            folder.display()
+        );
+        DatabaseError::BackupFailure
+    })?;
+    let at = DateTime::<Local>::from(now).naive_local();
+    let path = folder.join(backup_file_name(first_pending, at));
+    let Some(target) = path.to_str() else {
+        tracing::error!("the backup path {} isn't UTF-8", path.display());
+        return Err(DatabaseError::BackupFailure);
+    };
+    conn.execute("VACUUM INTO ?1", [target]).map_err(logged(
+        "backing up",
+        "the database",
+        DatabaseError::BackupFailure,
+    ))?;
+    tracing::info!(
+        "Backed up the database to {} before migration {first_pending:04}",
+        path.display()
+    );
+    Ok(path)
+}
+
+/// Applies every migration not yet recorded in `schema_migrations`, refusing a database a newer
+/// server migrated.
+pub fn run(conn: &mut Connection) -> Result<(), DatabaseError> {
+    apply(conn, MIGRATIONS)
+}
+
+// Apply every migration of `migrations` that has not yet been recorded in `schema_migrations`.
 // Each migration runs inside its own transaction: if anything inside the SQL
 // or its step fails, SQLite rolls the whole thing back so the DB never ends up
 // in a half-migrated state.
-pub fn run(conn: &mut Connection) -> Result<(), DatabaseError> {
+fn apply(conn: &mut Connection, migrations: &[Migration]) -> Result<(), DatabaseError> {
     // 1. Bookkeeping table. Created with the same idempotent style as the
     //    real tables, so this function is safe to call on every startup.
     conn.execute(
@@ -234,8 +357,10 @@ pub fn run(conn: &mut Connection) -> Result<(), DatabaseError> {
         DatabaseError::DatabaseInitializationFailure,
     ))?;
 
+    refuse_unknown(latest_applied(conn)?)?;
+
     // 2. Walk the migrations in order and apply any that are missing.
-    for m in MIGRATIONS {
+    for m in migrations {
         let already_applied = conn
             .query_row(
                 "SELECT 1 FROM schema_migrations WHERE version = ?1",
@@ -299,10 +424,12 @@ pub fn run(conn: &mut Connection) -> Result<(), DatabaseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database_related_scripts::db::configure;
+    use crate::database_related_scripts::db::{configure, Database};
     use crate::test_support::{
-        insert_language, insert_texts, insert_user, memory_connection, migrated_connection,
+        capture_logs, insert_language, insert_texts, insert_user, memory_connection,
+        migrated_connection, TempDir,
     };
+    use chrono::NaiveDate;
     use rusqlite::params;
 
     #[test]
@@ -2423,5 +2550,176 @@ mod tests {
         text("qaa", 0).unwrap();
         conn.execute("DELETE FROM translations", []).unwrap();
         assert!(text("qaa", 2).is_err());
+    }
+
+    /// A database file at `path` as an older server left it: migrated through the first `count`
+    /// migrations, with one account in it.
+    fn database_through(path: &Path, count: usize) {
+        let mut conn = Connection::open(path).unwrap();
+        configure(&conn).unwrap();
+        apply(&mut conn, &MIGRATIONS[..count]).unwrap();
+        insert_user(&conn, "alice");
+    }
+
+    /// A data folder that exists, and where its database goes.
+    fn data_folder() -> (TempDir, PathBuf) {
+        let folder = TempDir::new();
+        fs::create_dir_all(folder.path()).unwrap();
+        let path = folder.path().join("app_data.sqlite");
+        (folder, path)
+    }
+
+    fn latest_in(path: &Path) -> Option<i64> {
+        latest_applied(&Connection::open(path).unwrap()).unwrap()
+    }
+
+    fn backups_in(folder: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = entries.map(|entry| entry.unwrap().path()).collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_database_an_older_server_left_is_backed_up_before_it_migrates() {
+        let (folder, path) = data_folder();
+        database_through(&path, MIGRATIONS.len() - 1);
+        let older = MIGRATIONS[MIGRATIONS.len() - 2].version;
+
+        let logs = capture_logs(|| drop(Database::open(&path).unwrap()));
+
+        let backups = backups_in(&folder.path().join("backups"));
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let name = backups[0].file_name().unwrap().to_str().unwrap();
+        let prefix = format!("app_data-before-{KNOWN:04}-");
+        let stamp = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(".sqlite"))
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").is_ok(),
+            "{stamp}"
+        );
+        assert_eq!(latest_in(&backups[0]), Some(older));
+        let users: i64 = Connection::open(&backups[0])
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(users, 1);
+        assert_eq!(latest_in(&path), Some(KNOWN));
+        assert!(
+            logs.contains(&format!("before migration {KNOWN:04}")),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_fresh_or_up_to_date_database_takes_no_backup() {
+        let (folder, path) = data_folder();
+
+        drop(Database::open(&path).unwrap());
+        drop(Database::open(&path).unwrap());
+
+        assert!(!folder.path().join("backups").exists());
+        assert_eq!(latest_in(&path), Some(KNOWN));
+    }
+
+    #[test]
+    fn a_database_a_newer_server_migrated_is_refused_before_any_backup() {
+        let (folder, path) = data_folder();
+        database_through(&path, MIGRATIONS.len() - 1);
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [KNOWN + 1],
+            )
+            .unwrap();
+
+        let opened = Database::open(&path);
+
+        assert!(
+            matches!(
+                opened,
+                Err(DatabaseError::SchemaTooNew { found, known })
+                    if found == KNOWN + 1 && known == KNOWN
+            ),
+            "the newer schema was opened"
+        );
+        assert!(!folder.path().join("backups").exists());
+        let recorded: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
+                [KNOWN],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, 0, "the missing migration ran anyway");
+    }
+
+    #[test]
+    fn run_refuses_a_schema_newer_than_the_server_too() {
+        let mut conn = memory_connection();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+            [KNOWN + 1],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            run(&mut conn),
+            Err(DatabaseError::SchemaTooNew { .. })
+        ));
+    }
+
+    #[test]
+    fn a_failed_backup_stops_the_start_before_anything_migrates() {
+        let (folder, path) = data_folder();
+        database_through(&path, MIGRATIONS.len() - 1);
+        fs::write(
+            folder.path().join("backups"),
+            "a file where the folder goes",
+        )
+        .unwrap();
+
+        let opened = Database::open(&path);
+
+        assert!(matches!(opened, Err(DatabaseError::BackupFailure)));
+        assert_eq!(
+            latest_in(&path),
+            Some(MIGRATIONS[MIGRATIONS.len() - 2].version)
+        );
+    }
+
+    #[test]
+    fn the_first_pending_migration_is_the_first_one_not_recorded() {
+        let conn = memory_connection();
+        assert_eq!(first_pending(&conn).unwrap(), None);
+
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE version IN (20, 24)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(first_pending(&conn).unwrap(), Some(20));
+
+        let fresh = Connection::open_in_memory().unwrap();
+        assert_eq!(first_pending(&fresh).unwrap(), None);
+    }
+
+    #[test]
+    fn a_backup_is_named_by_the_migration_it_precedes_and_its_time_without_colons() {
+        let at = NaiveDate::from_ymd_opt(2026, 12, 9)
+            .unwrap()
+            .and_hms_opt(14, 30, 5)
+            .unwrap();
+
+        assert_eq!(
+            backup_file_name(28, at),
+            "app_data-before-0028-20261209-143005.sqlite"
+        );
     }
 }

@@ -95,7 +95,7 @@
 - A rusqlite error is logged once, where it becomes a `DatabaseError` — `map_err(logged(action, what, variant))` (`db.rs`); callers don't log it again.
 
 ## Files
-- Everything the server writes for itself — `app_data.sqlite`, `covers/`, `secrets.toml` — lies in the data folder (`config::data_folder`: `DATA_DIR`, else the OS's local data folder for `com.hendrikdoludda.bookserver`), never in the working directory or the repo; it writes into an added directory only an admin's upload.
+- Everything the server writes for itself — `app_data.sqlite`, `covers/`, `secrets.toml`, `backups/` — lies in the data folder (`config::data_folder`: `DATA_DIR`, else the OS's local data folder for `com.hendrikdoludda.bookserver`), never in the working directory or the repo; it writes into an added directory only an admin's upload.
 - Files are served by row id, never by a path the client supplies — except the admin web page's own, served by their path under `/admin` from its folder alone (`ServeDir`, which refuses `..`).
 - A cover row names a bare file in the cover folder that `AppState` holds (`Covers::path_of`), never a path.
 - A book's cover is kept only as a JPEG, PNG, WebP or GIF — an EPUB's by its media type, a page's by what it holds, a PDF's first page rendered as a JPEG; anything else leaves the book the fallback cover.
@@ -160,6 +160,7 @@
 - A scan reads folders — an added directory's root, or a folder inside one — each with everything it holds; a folder that is gone, lies behind a symlink or is spelled in another case than on disk is left out.
 - A scan reconciles after its inserts: a new file first takes over the row with its hash that the scan lost, then the rows whose files no walk met are deleted — never in a directory whose root is missing or unreadable, or holds no book when read whole, nor under a folder the walk couldn't read — and the series they leave without books.
 - Back up SQLite with `VACUUM INTO`, never by copying the file — under WAL a plain copy is not a valid backup.
+- A database that holds a schema is backed up into the data folder's `backups/` before a migration runs on it (`Database::open`), and one a newer server migrated stops the start (`migrations::run`) — a backup that fails stops it too.
 - Schema changes: a new numbered `.sql` in `migrations/`, registered in `MIGRATIONS`; an applied migration is never edited.
 - A data change SQL can't express (Unicode normalization) is its migration's Rust `step`, run after the SQL in the migration's transaction; the `.sql` then only names the step.
 - A migration rebuilds a table — create, copy with the ids and `sqlite_sequence`'s counter, drop, rename — only while no other table references it: migrations run with foreign keys on, so dropping a referenced table fires its children's `ON DELETE`. Otherwise it adds columns with `ALTER TABLE … ADD COLUMN`.

@@ -39,7 +39,7 @@
 | Bulk upload | 4 | completed | [60-bulk-upload](features/60-bulk-upload.md) |
 | Folder picker for uploads | 4 | completed | [61-folder-picker](features/61-folder-picker.md) |
 | Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
-| Safe schema upgrades | 5 | not started | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
+| Safe schema upgrades | 5 | in progress | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |
 | Public hosting | 5 | not started | [54-public-hosting](features/54-public-hosting.md) |
 | Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
