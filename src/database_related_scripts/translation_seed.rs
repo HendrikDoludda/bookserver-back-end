@@ -29,6 +29,7 @@ macro_rules! shipped {
 /// that is missing here.
 const SHIPPED: &[(&str, &str)] = &[
     shipped!("en/language.json"),
+    shipped!("en/frontend/account.json"),
     shipped!("en/frontend/admin_page.json"),
     shipped!("en/frontend/app.json"),
     shipped!("en/frontend/browse.json"),
@@ -49,6 +50,7 @@ const SHIPPED: &[(&str, &str)] = &[
     shipped!("en/frontend/verify_email.json"),
     shipped!("en/backend/email.json"),
     shipped!("de/language.json"),
+    shipped!("de/frontend/account.json"),
     shipped!("de/frontend/admin_page.json"),
     shipped!("de/frontend/app.json"),
     shipped!("de/frontend/browse.json"),
