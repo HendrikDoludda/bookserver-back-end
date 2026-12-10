@@ -13,8 +13,8 @@
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Next volume button | F1 | completed | [100-next-volume](features/100-next-volume.md) |
 | Account changes in the app | F1 | completed | [101-account-changes-in-app](features/101-account-changes-in-app.md) |
-| More sort orders | F1 | not started | [104-more-sort-orders](features/104-more-sort-orders.md) |
-| Own series scores | F1 | not started | [107-own-series-scores](features/107-own-series-scores.md) |
+| More sort orders | F1 | in progress | [104-more-sort-orders](features/104-more-sort-orders.md) |
+| Own series scores | F1 | in progress | [107-own-series-scores](features/107-own-series-scores.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
@@ -44,7 +44,7 @@
 | Public hosting | 5 | not started | [54-public-hosting](features/54-public-hosting.md) |
 | Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
 | Series checkpoints | 5 | not started | [102-series-checkpoints](features/102-series-checkpoints.md) |
-| Account removal and recovery by admins | 5 | not started | [110-admin-account-controls](features/110-admin-account-controls.md) |
+| Account removal and recovery by admins | 5 | in progress | [110-admin-account-controls](features/110-admin-account-controls.md) |
 | Version check | 5 | in progress | [111-version-check](features/111-version-check.md) |
 | Scan insight & speed | 5 | not started | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
@@ -75,4 +75,4 @@
 | Per-library permissions | optional | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
-| Bugfixes | ongoing | not started | [99-bugfixes](features/99-bugfixes.md) |
+| Bugfixes | ongoing | in progress | [99-bugfixes](features/99-bugfixes.md) |

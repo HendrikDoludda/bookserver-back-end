@@ -295,6 +295,10 @@ pub enum AuthenticationError {
     TotpFailure,
     #[error("The last admin can't be made a member")]
     LastAdmin,
+    #[error("An admin disabled the account")]
+    AccountDisabled,
+    #[error("An admin can't do this to their own account")]
+    OwnAccount,
 }
 
 impl AuthenticationError {
@@ -340,6 +344,8 @@ impl AuthenticationError {
             }
             AuthenticationError::TotpNotEnabled => (StatusCode::CONFLICT, "totp_not_enabled"),
             AuthenticationError::LastAdmin => (StatusCode::CONFLICT, "last_admin"),
+            AuthenticationError::AccountDisabled => (StatusCode::FORBIDDEN, "account_disabled"),
+            AuthenticationError::OwnAccount => (StatusCode::CONFLICT, "own_account"),
             AuthenticationError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             AuthenticationError::DatabaseSearchFailure
             | AuthenticationError::FailedDataStoring
@@ -451,6 +457,20 @@ impl ReadingModeError {
             ReadingModeError::InvalidReadingMode => {
                 (StatusCode::BAD_REQUEST, "invalid_reading_mode")
             }
+        }
+    }
+}
+
+#[derive(Error, Debug)]
+pub enum ScoreError {
+    #[error("The score is not a whole number from 1 to 10")]
+    InvalidScore,
+}
+
+impl ScoreError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            ScoreError::InvalidScore => (StatusCode::BAD_REQUEST, "invalid_score"),
         }
     }
 }
@@ -776,6 +796,8 @@ pub enum AppErrors {
     #[error(transparent)]
     ReadingMode(#[from] ReadingModeError),
     #[error(transparent)]
+    Score(#[from] ScoreError),
+    #[error(transparent)]
     Library(#[from] LibraryError),
     #[error(transparent)]
     Directory(#[from] DirectoryError),
@@ -799,6 +821,7 @@ impl AppErrors {
             AppErrors::Translation(err) => err.status_and_key(),
             AppErrors::Pages(err) => err.status_and_key(),
             AppErrors::ReadingMode(err) => err.status_and_key(),
+            AppErrors::Score(err) => err.status_and_key(),
             AppErrors::Library(err) => err.status_and_key(),
             AppErrors::Directory(err) => err.status_and_key(),
             AppErrors::Upload(err) => err.status_and_key(),
@@ -963,6 +986,12 @@ mod tests {
             ),
             (Auth::LastAdmin.into(), StatusCode::CONFLICT, "last_admin"),
             (
+                Auth::AccountDisabled.into(),
+                StatusCode::FORBIDDEN,
+                "account_disabled",
+            ),
+            (Auth::OwnAccount.into(), StatusCode::CONFLICT, "own_account"),
+            (
                 Auth::MismatchingPasswords.into(),
                 StatusCode::BAD_REQUEST,
                 "passwords_do_not_match",
@@ -1072,6 +1101,11 @@ mod tests {
                 ReadingModeError::InvalidReadingMode.into(),
                 StatusCode::BAD_REQUEST,
                 "invalid_reading_mode",
+            ),
+            (
+                ScoreError::InvalidScore.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_score",
             ),
             (
                 LibraryError::InvalidName.into(),

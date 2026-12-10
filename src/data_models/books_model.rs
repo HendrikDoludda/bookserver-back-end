@@ -330,12 +330,15 @@ pub struct SearchResults {
 }
 
 /// One series as `GET /series/{id}` answers it: its summary, how many of its books the calling user
-/// finished, its match's provider and score, its books' authors and tags, whether the calling user
-/// plans to read it, and the letter and folded name a library's series list files it by.
+/// finished, its match's provider and score, the users' own scores, its books' authors and tags,
+/// whether the calling user plans to read it, and the letter and folded name a library's series
+/// list files it by.
 #[derive(Debug, Serialize)]
 pub struct SeriesDetails {
     #[serde(flatten)]
     pub series: SeriesSummary,
+    #[serde(flatten)]
+    pub scores: SeriesScores,
     pub finished_count: i64,
     /// The provider its details came from, which the app credits; none without a match.
     pub metadata_provider: Option<MetadataProvider>,
@@ -359,6 +362,25 @@ pub struct SeriesDetails {
     pub folded_name: String,
 }
 
+/// The users' own scores for a series, as `GET /series/{id}` and `PUT`/`DELETE
+/// /series/{id}/my_score` answer them.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct SeriesScores {
+    /// 1 to 10, the calling user's own; none until they score it.
+    pub my_score: Option<i64>,
+    /// Every user's score averaged, to one decimal; none while nobody scored it.
+    pub average_score: Option<f64>,
+    /// How many users scored it.
+    pub score_count: i64,
+}
+
+/// `PUT /api/v1/series/{id}/my_score`'s body. A score outside 1 to 10 answers `invalid_score`; one
+/// that isn't a whole number can't be read, and answers `invalid_request`.
+#[derive(Debug, Deserialize)]
+pub struct ScoreChange {
+    pub score: i64,
+}
+
 /// How `GET /libraries/{id}/series` orders a library's series, as its `sort` names it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -366,8 +388,30 @@ pub enum SeriesOrder {
     /// By name, accents folded, `#` before A to Z.
     #[default]
     Name,
-    /// The series whose newest book was added last first.
+    /// By when its newest book was added; the series without books last.
     Added,
+    /// By its first year of release; the series without one last.
+    Year,
+    /// By its number of books in the library.
+    Books,
+    /// By its score; the series without one last.
+    Score,
+    /// By the calling user's own score; the series they didn't score last.
+    MyScore,
+}
+
+impl SeriesOrder {
+    /// The direction it runs in when a request leaves `direction` out.
+    pub fn start_direction(self) -> SortDirection {
+        match self {
+            SeriesOrder::Name => SortDirection::Asc,
+            SeriesOrder::Added
+            | SeriesOrder::Year
+            | SeriesOrder::Books
+            | SeriesOrder::Score
+            | SeriesOrder::MyScore => SortDirection::Desc,
+        }
+    }
 }
 
 /// How `GET /series/{id}/books` orders a series' books, as its `sort` names it.
@@ -379,18 +423,38 @@ pub enum BookOrder {
     ReadingOrder,
     /// By title, accents folded; books of one title in reading order.
     Title,
-    /// The book added last first.
+    /// By when the book was added.
     Added,
 }
 
-/// `GET /libraries/{id}/series`'s query string: a field left out takes its default — by name, no
-/// filter, the whole list.
+impl BookOrder {
+    /// The direction it runs in when a request leaves `direction` out.
+    pub fn start_direction(self) -> SortDirection {
+        match self {
+            BookOrder::ReadingOrder | BookOrder::Title => SortDirection::Asc,
+            BookOrder::Added => SortDirection::Desc,
+        }
+    }
+}
+
+/// Which way a list's order runs, as its `direction` names it: `asc` from the front — A to Z, the
+/// oldest, the smallest — `desc` from the back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+/// `GET /libraries/{id}/series`'s query string: a field left out takes its default — by name, in
+/// the order's start direction, no filter, the whole list.
 // Each list names `limit` and `offset` itself: through `#[serde(flatten)]` a query string's values
 // arrive as text, and a number then no longer parses.
 #[derive(Debug, Default, Deserialize)]
 pub struct SeriesListQuery {
     #[serde(default)]
     pub sort: SeriesOrder,
+    pub direction: Option<SortDirection>,
     /// Only the series the calling user finished, or only the others.
     pub finished: Option<bool>,
     /// Only the series with a book that has this tag; empty counts as left out.
@@ -401,12 +465,13 @@ pub struct SeriesListQuery {
     pub offset: Option<u32>,
 }
 
-/// `GET /series/{id}/books`'s query string: a field left out takes its default — reading order,
-/// no filter, the whole list.
+/// `GET /series/{id}/books`'s query string: a field left out takes its default — reading order, in
+/// the order's start direction, no filter, the whole list.
 #[derive(Debug, Default, Deserialize)]
 pub struct BookListQuery {
     #[serde(default)]
     pub sort: BookOrder,
+    pub direction: Option<SortDirection>,
     /// Only the books the calling user finished, or only the others.
     pub finished: Option<bool>,
     pub limit: Option<u32>,

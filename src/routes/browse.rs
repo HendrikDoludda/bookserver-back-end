@@ -3,7 +3,7 @@
 //! known about one series or one book; and the book that follows a book in its series.
 
 use std::{
-    cmp::Reverse,
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -14,13 +14,15 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 use crate::{
     data_models::books_model::{
         file_name, BookDetails, BookListQuery, BookOrder, BookSummary, FoundSeries, LibrarySeries,
-        SeriesBook, SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary,
+        SeriesBook, SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary, SortDirection,
     },
-    database_related_scripts::{db_metadata, db_plan_to_read, db_reading_progress},
+    database_related_scripts::{
+        db_metadata, db_plan_to_read, db_reading_progress, db_series_scores,
+    },
     db::Database,
     error_types::{AppErrors, DatabaseError},
     models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, WithId, UNKNOWN_AUTHOR},
-    routes::reading_modes,
+    routes::{reading_modes, series_scores},
 };
 
 /// The book `book_id` as `GET /books/{id}` answers it to `user_id`: its summary, its file's name,
@@ -60,6 +62,7 @@ pub async fn series_of_library(
 ) -> Result<Vec<WithId<LibrarySeries>>, AppErrors> {
     let SeriesListQuery {
         sort,
+        direction,
         finished,
         tag,
         author,
@@ -69,7 +72,7 @@ pub async fn series_of_library(
     let page = Page::new(limit, offset)?;
     let (tag, author) = (given(tag), given(author));
     let by_books = tag.is_some() || author.is_some();
-    let (series, newest_books, books) = db
+    let (series, sort_values, books) = db
         .read(move |conn| {
             let series_ids =
                 Database::get_series_entries_in_library_with_connection(conn, library_id)?;
@@ -83,10 +86,19 @@ pub async fn series_of_library(
                 db_reading_progress::finished_per_series_in_library(conn, user_id, library_id)?;
             let scores = db_metadata::scores_in_library(conn, library_id)?;
             let planned = db_plan_to_read::planned(conn, user_id)?;
-            let newest_books = match sort {
-                SeriesOrder::Name => HashMap::new(),
-                SeriesOrder::Added => {
-                    Database::newest_book_per_series_in_library_with_connection(conn, library_id)?
+            let sort_values = match sort {
+                SeriesOrder::Added => SortValues {
+                    newest_books: Database::newest_book_per_series_in_library_with_connection(
+                        conn, library_id,
+                    )?,
+                    ..SortValues::default()
+                },
+                SeriesOrder::MyScore => SortValues {
+                    my_scores: db_series_scores::of_user(conn, user_id)?,
+                    ..SortValues::default()
+                },
+                SeriesOrder::Name | SeriesOrder::Year | SeriesOrder::Books | SeriesOrder::Score => {
+                    SortValues::default()
                 }
             };
             let books = if by_books {
@@ -108,7 +120,7 @@ pub async fn series_of_library(
                     ),
                 })
                 .collect::<Vec<_>>();
-            Ok((series, newest_books, books))
+            Ok((series, sort_values, books))
         })
         .await?;
     let tagged = tag.map(|tag| {
@@ -129,7 +141,8 @@ pub async fn series_of_library(
                 && by_author.as_ref().is_none_or(|ids| ids.contains(&one.id))
         })
         .collect();
-    order_series(&mut series, sort, &newest_books);
+    let direction = direction.unwrap_or(sort.start_direction());
+    order_series(&mut series, sort, direction, &sort_values);
     Ok(page.cut(series))
 }
 
@@ -199,6 +212,7 @@ pub async fn books_of_series(
 ) -> Result<Vec<WithId<SeriesBook>>, AppErrors> {
     let BookListQuery {
         sort,
+        direction,
         finished,
         limit,
         offset,
@@ -224,7 +238,11 @@ pub async fn books_of_series(
         })
         .filter(|book| finished.is_none_or(|finished| book.data.progress.finished == finished))
         .collect();
-    order_books(&mut books, sort);
+    order_books(
+        &mut books,
+        sort,
+        direction.unwrap_or(sort.start_direction()),
+    );
     Ok(page.cut(books))
 }
 
@@ -254,7 +272,8 @@ pub async fn next_book(
 }
 
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
-/// finished, its match's provider and score, its books' authors and tags, each once in the order
+/// finished, its match's provider and score, the user's own score and every user's averaged, its
+/// books' authors and tags, each once in the order
 /// the books in reading order first name them, whether it is sensitive by its own flag or by a
 /// library's, whether the user plans to read it, and its initial and folded name as a library's
 /// series list files and sorts it; 404 `not_found` for one that doesn't exist.
@@ -289,6 +308,7 @@ pub async fn series_details(
                 conn, series_id,
             )?,
             planned: db_plan_to_read::is_planned(conn, user_id, series_id)?,
+            scores: series_scores::scores_of(conn, user_id, series_id)?,
             series: SeriesSummary::new(series, books.len() as i64),
         })
     })
@@ -388,32 +408,112 @@ pub(crate) fn name_order(name: &str, id: i64) -> (bool, String, i64) {
     (initial_of_folded(&folded) != '#', folded, id)
 }
 
-/// Puts a library's series in `order`. `newest_books` holds each series' newest book id for
-/// [`SeriesOrder::Added`], which puts the series without books last.
-fn order_series(
-    series: &mut [WithId<LibrarySeries>],
-    order: SeriesOrder,
-    newest_books: &HashMap<i64, i64>,
-) {
-    match order {
-        SeriesOrder::Name => {
-            series.sort_by_cached_key(|one| name_order(&one.data.name, one.id));
-        }
-        // Ids run in the order books were added: a book keeps its row through every change
-        // (`folder_scanner.rs`), and AUTOINCREMENT never hands an id out twice.
-        SeriesOrder::Added => {
-            series.sort_by_key(|one| (Reverse(newest_books.get(&one.id).copied()), Reverse(one.id)))
+/// A sort key read in `direction`: [`SortDirection::Desc`] puts the largest first.
+#[derive(PartialEq, Eq)]
+struct Directed<K> {
+    key: K,
+    direction: SortDirection,
+}
+
+impl<K: Ord> Ord for Directed<K> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match self.direction {
+            SortDirection::Asc => self.key.cmp(&other.key),
+            SortDirection::Desc => other.key.cmp(&self.key),
         }
     }
 }
 
-/// Puts a series' books, which come in reading order, in `order`.
-fn order_books(books: &mut [WithId<SeriesBook>], order: BookOrder) {
+impl<K: Ord> PartialOrd for Directed<K> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// What a library's series are ordered by beyond their own fields, each by series id and read
+/// only for the order that needs it.
+#[derive(Default)]
+struct SortValues {
+    /// Each series' newest book id, for [`SeriesOrder::Added`].
+    newest_books: HashMap<i64, i64>,
+    /// The calling user's own score for each series they scored, for [`SeriesOrder::MyScore`].
+    my_scores: HashMap<i64, i64>,
+}
+
+/// Puts a library's series in `order`, running `direction`'s way, with `values` for the orders
+/// that need them. The series without what the order goes by — a book, a year, a score — come last
+/// either way.
+fn order_series(
+    series: &mut [WithId<LibrarySeries>],
+    order: SeriesOrder,
+    direction: SortDirection,
+    values: &SortValues,
+) {
+    let SortValues {
+        newest_books,
+        my_scores,
+    } = values;
     match order {
-        BookOrder::ReadingOrder => {}
-        // A stable sort, so the books of one title stay in reading order.
-        BookOrder::Title => books.sort_by_cached_key(|book| folded(&book.data.book.title)),
-        BookOrder::Added => books.sort_by_key(|book| Reverse(book.id)),
+        SeriesOrder::Name => series.sort_by_cached_key(|one| Directed {
+            key: name_order(&one.data.name, one.id),
+            direction,
+        }),
+        // Ids run in the order books were added: a book keeps its row through every change
+        // (`folder_scanner.rs`), and AUTOINCREMENT never hands an id out twice.
+        SeriesOrder::Added => series.sort_by_key(|one| {
+            let newest = newest_books.get(&one.id).copied();
+            (
+                newest.is_none(),
+                Directed {
+                    key: (newest, one.id),
+                    direction,
+                },
+            )
+        }),
+        SeriesOrder::Year => by_value(series, direction, |one| one.data.start_release_year),
+        SeriesOrder::Books => by_value(series, direction, |one| Some(one.data.book_count)),
+        SeriesOrder::Score => by_value(series, direction, |one| one.data.score),
+        SeriesOrder::MyScore => by_value(series, direction, |one| my_scores.get(&one.id).copied()),
+    }
+}
+
+/// Puts `series` in the order of their `value`, running `direction`'s way: the ones without a
+/// value last either way, equal ones by name.
+fn by_value(
+    series: &mut [WithId<LibrarySeries>],
+    direction: SortDirection,
+    value: impl Fn(&WithId<LibrarySeries>) -> Option<i64>,
+) {
+    series.sort_by_cached_key(|one| {
+        let value = value(one);
+        (
+            value.is_none(),
+            Directed {
+                key: value,
+                direction,
+            },
+            name_order(&one.data.name, one.id),
+        )
+    });
+}
+
+/// Puts a series' books, which come in reading order, in `order`, running `direction`'s way.
+fn order_books(books: &mut [WithId<SeriesBook>], order: BookOrder, direction: SortDirection) {
+    match order {
+        BookOrder::ReadingOrder => {
+            if direction == SortDirection::Desc {
+                books.reverse();
+            }
+        }
+        // A stable sort, so the books of one title stay in reading order either way.
+        BookOrder::Title => books.sort_by_cached_key(|book| Directed {
+            key: folded(&book.data.book.title),
+            direction,
+        }),
+        BookOrder::Added => books.sort_by_key(|book| Directed {
+            key: book.id,
+            direction,
+        }),
     }
 }
 
@@ -565,7 +665,12 @@ mod tests {
             listed(7, "Berserk"),
         ];
 
-        order_series(&mut series, SeriesOrder::Name, &HashMap::new());
+        order_series(
+            &mut series,
+            SeriesOrder::Name,
+            SortDirection::Asc,
+            &SortValues::default(),
+        );
 
         assert_eq!(
             names(&series),
@@ -590,11 +695,182 @@ mod tests {
             listed(4, "d"),
             listed(5, "e"),
         ];
-        let newest_books = HashMap::from([(1, 10), (2, 30), (3, 20)]);
+        let values = SortValues {
+            newest_books: HashMap::from([(1, 10), (2, 30), (3, 20)]),
+            ..SortValues::default()
+        };
 
-        order_series(&mut series, SeriesOrder::Added, &newest_books);
-
+        order_series(
+            &mut series,
+            SeriesOrder::Added,
+            SortDirection::Desc,
+            &values,
+        );
         assert_eq!(names(&series), ["b", "c", "a", "e", "d"]);
+
+        order_series(&mut series, SeriesOrder::Added, SortDirection::Asc, &values);
+        assert_eq!(names(&series), ["a", "c", "b", "d", "e"]);
+    }
+
+    #[test]
+    fn by_name_backwards_runs_z_to_a_with_the_hash_names_last() {
+        let mut series = vec![
+            listed(1, "Zelda"),
+            listed(2, "20th Century Boys"),
+            listed(3, "apfel"),
+            listed(4, "Über Alles"),
+        ];
+
+        order_series(
+            &mut series,
+            SeriesOrder::Name,
+            SortDirection::Desc,
+            &SortValues::default(),
+        );
+
+        assert_eq!(
+            names(&series),
+            ["Zelda", "Über Alles", "apfel", "20th Century Boys"]
+        );
+    }
+
+    /// Series named `a` to `f`: `with` gives each its value, by name.
+    fn valued(with: impl Fn(&str, &mut LibrarySeries)) -> Vec<WithId<LibrarySeries>> {
+        ["f", "e", "d", "c", "b", "a"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let mut one = listed(index as i64 + 1, name);
+                with(name, &mut one.data);
+                one
+            })
+            .collect()
+    }
+
+    fn ordered(
+        mut series: Vec<WithId<LibrarySeries>>,
+        order: SeriesOrder,
+        direction: SortDirection,
+    ) -> Vec<String> {
+        order_series(&mut series, order, direction, &SortValues::default());
+        series.into_iter().map(|one| one.data.name).collect()
+    }
+
+    #[test]
+    fn by_year_either_way_the_series_without_one_last_and_one_year_s_by_name() {
+        let series = || {
+            valued(|name, one| {
+                one.start_release_year = match name {
+                    "a" | "d" => Some(2001),
+                    "b" => Some(1989),
+                    "e" => Some(2015),
+                    _ => None,
+                };
+                // Years of the last release don't count.
+                one.end_release_year = Some(2030);
+            })
+        };
+
+        assert_eq!(
+            ordered(series(), SeriesOrder::Year, SortDirection::Desc),
+            ["e", "a", "d", "b", "c", "f"]
+        );
+        assert_eq!(
+            ordered(series(), SeriesOrder::Year, SortDirection::Asc),
+            ["b", "a", "d", "e", "c", "f"]
+        );
+    }
+
+    #[test]
+    fn by_number_of_books_either_way_and_equal_numbers_by_name() {
+        let series = || {
+            valued(|name, one| {
+                one.book_count = match name {
+                    "a" => 3,
+                    "b" | "e" => 12,
+                    "c" => 1,
+                    _ => 0,
+                };
+                // Read books don't count.
+                one.finished_count = 1;
+            })
+        };
+
+        assert_eq!(
+            ordered(series(), SeriesOrder::Books, SortDirection::Desc),
+            ["b", "e", "a", "c", "d", "f"]
+        );
+        assert_eq!(
+            ordered(series(), SeriesOrder::Books, SortDirection::Asc),
+            ["d", "f", "c", "a", "b", "e"]
+        );
+    }
+
+    #[test]
+    fn by_score_either_way_the_series_without_one_last_and_equal_scores_by_name() {
+        let series = || {
+            valued(|name, one| {
+                one.score = match name {
+                    "a" => Some(0),
+                    "c" | "f" => Some(86),
+                    "d" => Some(100),
+                    _ => None,
+                };
+            })
+        };
+
+        assert_eq!(
+            ordered(series(), SeriesOrder::Score, SortDirection::Desc),
+            ["d", "c", "f", "a", "b", "e"]
+        );
+        assert_eq!(
+            ordered(series(), SeriesOrder::Score, SortDirection::Asc),
+            ["a", "c", "f", "d", "b", "e"]
+        );
+    }
+
+    #[test]
+    fn by_your_score_either_way_the_series_you_did_not_score_last_and_equal_scores_by_name() {
+        // `valued` numbers `f` to `a` from 1 to 6.
+        let values = SortValues {
+            my_scores: HashMap::from([(6, 1), (4, 7), (1, 7), (3, 10)]),
+            ..SortValues::default()
+        };
+        let ordered = |direction| {
+            let mut series = valued(|_, one| {
+                // The provider's score doesn't count.
+                one.score = Some(50);
+            });
+            order_series(&mut series, SeriesOrder::MyScore, direction, &values);
+            series
+                .into_iter()
+                .map(|one| one.data.name)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(ordered(SortDirection::Desc), ["d", "c", "f", "a", "b", "e"]);
+        assert_eq!(ordered(SortDirection::Asc), ["a", "c", "f", "d", "b", "e"]);
+    }
+
+    #[test]
+    fn each_order_starts_the_way_a_person_expects() {
+        for (order, direction) in [
+            (SeriesOrder::Name, SortDirection::Asc),
+            (SeriesOrder::Added, SortDirection::Desc),
+            (SeriesOrder::Year, SortDirection::Desc),
+            (SeriesOrder::Books, SortDirection::Desc),
+            (SeriesOrder::Score, SortDirection::Desc),
+            (SeriesOrder::MyScore, SortDirection::Desc),
+        ] {
+            assert_eq!(order.start_direction(), direction, "{order:?}");
+        }
+        for (order, direction) in [
+            (BookOrder::ReadingOrder, SortDirection::Asc),
+            (BookOrder::Title, SortDirection::Asc),
+            (BookOrder::Added, SortDirection::Desc),
+        ] {
+            assert_eq!(order.start_direction(), direction, "{order:?}");
+        }
     }
 
     #[test]
@@ -611,17 +887,46 @@ mod tests {
         let ids =
             |books: &[WithId<SeriesBook>]| books.iter().map(|book| book.id).collect::<Vec<_>>();
 
-        let mut books = reading_order();
-        order_books(&mut books, BookOrder::ReadingOrder);
-        assert_eq!(ids(&books), [4, 2, 7, 1]);
+        let ordered = |order, direction| {
+            let mut books = reading_order();
+            order_books(&mut books, order, direction);
+            ids(&books)
+        };
+
+        assert_eq!(
+            ordered(BookOrder::ReadingOrder, SortDirection::Asc),
+            [4, 2, 7, 1]
+        );
+        assert_eq!(ordered(BookOrder::Title, SortDirection::Asc), [2, 4, 7, 1]);
+        assert_eq!(ordered(BookOrder::Added, SortDirection::Desc), [7, 4, 2, 1]);
+    }
+
+    #[test]
+    fn books_backwards_from_the_last_in_reading_order_z_to_a_by_title_or_the_oldest_first() {
+        let reading_order = || {
+            vec![
+                book(4, "Berserk"),
+                book(2, "Ärger"),
+                book(7, "berserk"),
+                book(1, "Zelda"),
+            ]
+        };
+        let ordered = |order| {
+            let mut books = reading_order();
+            order_books(&mut books, order, SortDirection::Desc);
+            books.iter().map(|book| book.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(ordered(BookOrder::ReadingOrder), [1, 7, 2, 4]);
+        // One title's books stay in reading order.
+        assert_eq!(ordered(BookOrder::Title), [1, 4, 7, 2]);
 
         let mut books = reading_order();
-        order_books(&mut books, BookOrder::Title);
-        assert_eq!(ids(&books), [2, 4, 7, 1]);
-
-        let mut books = reading_order();
-        order_books(&mut books, BookOrder::Added);
-        assert_eq!(ids(&books), [7, 4, 2, 1]);
+        order_books(&mut books, BookOrder::Added, SortDirection::Asc);
+        assert_eq!(
+            books.iter().map(|book| book.id).collect::<Vec<_>>(),
+            [1, 2, 4, 7]
+        );
     }
 
     #[test]

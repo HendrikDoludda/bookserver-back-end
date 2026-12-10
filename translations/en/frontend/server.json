@@ -9,6 +9,8 @@
   "not_a_bookserver": "There's no book server at this address.",
   "@not_a_bookserver": "Something answers at the address, but it isn't a book server.",
   "title": "Connect to your book server",
+  "try_again": "Try again",
+  "@try_again": "Under the message that the app or the server needs an update: asks the server again.",
   "update_app": "This app is too old for this server. Update the app, then try again.",
   "@update_app": "The server no longer serves what this version of the app was built for.",
   "update_server": "This server is too old for this app. Update the server, then try again.",

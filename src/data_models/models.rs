@@ -553,6 +553,8 @@ pub struct UserMetadata {
     pub role: Role,
     pub created_at: SystemTime,
     pub last_login: Option<SystemTime>,
+    /// When an admin disabled the account; `None` while it works.
+    pub disabled_at: Option<SystemTime>,
 }
 
 /// What a user may do; stored as text in `users.role`, and sent as `"admin"` / `"member"`.
@@ -581,6 +583,7 @@ pub enum UserDatabaseColumns {
     Role,
     CreatedAt,
     LastLogin,
+    DisabledAt,
 }
 impl AsRef<str> for UserDatabaseColumns {
     fn as_ref(&self) -> &str {
@@ -593,6 +596,7 @@ impl AsRef<str> for UserDatabaseColumns {
             UserDatabaseColumns::Role => "role",
             UserDatabaseColumns::CreatedAt => "created_at",
             UserDatabaseColumns::LastLogin => "last_login",
+            UserDatabaseColumns::DisabledAt => "disabled_at",
         }
     }
 }
@@ -1071,6 +1075,9 @@ pub struct EmailCode {
     /// Mails sent since `window_started_at`, for the daily cap.
     pub sent_in_window: i64,
     pub window_started_at: SystemTime,
+    /// Whether the code went out by mail, which proves the address it went to; an admin's reset
+    /// code is handed over instead.
+    pub mailed: bool,
 }
 
 #[cfg(test)]

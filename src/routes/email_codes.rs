@@ -1,9 +1,10 @@
 //! Codes sent by email, for password reset, email verification and email changes: making them,
-//! mailing them within the limits on how often one may go out, and checking a typed code.
+//! mailing them within the limits on how often one may go out, storing one an admin hands over
+//! instead, and checking a typed code.
 
 use std::{
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rand::RngExt;
@@ -30,6 +31,8 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
 
 pub const CODE_LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// How long a code an admin hands over lasts.
+pub const HANDED_CODE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_ATTEMPTS: i64 = 5;
 const RESEND_COOLDOWN: Duration = Duration::from_secs(60);
 const MAILS_PER_WINDOW: i64 = 5;
@@ -221,6 +224,42 @@ pub fn save_fresh_code(
         last_sent_at: now,
         sent_in_window: counters.sent_in_window,
         window_started_at: counters.window_started_at,
+        mailed: true,
+    };
+    db_email_codes::save(conn, &code)?;
+    Ok(code)
+}
+
+/// Stores the hash of a code an admin hands over instead of mailing it, replacing the user's earlier
+/// code for this purpose; it starts with no tries used. Nothing was mailed, so the mail counters
+/// stay as the earlier code left them, or as if no mail ever went.
+pub fn save_handed_code(
+    conn: &Connection,
+    user_id: i64,
+    purpose: CodePurpose,
+    code_hash: String,
+    now: SystemTime,
+) -> Result<EmailCode, DatabaseError> {
+    let (last_sent_at, sent_in_window, window_started_at) =
+        match db_email_codes::find(conn, user_id, purpose)? {
+            Some(earlier) => (
+                earlier.last_sent_at,
+                earlier.sent_in_window,
+                earlier.window_started_at,
+            ),
+            None => (UNIX_EPOCH, 0, UNIX_EPOCH),
+        };
+    let code = EmailCode {
+        user_id,
+        purpose,
+        code_hash,
+        new_email: None,
+        expires_at: now + HANDED_CODE_LIFETIME,
+        attempts: 0,
+        last_sent_at,
+        sent_in_window,
+        window_started_at,
+        mailed: false,
     };
     db_email_codes::save(conn, &code)?;
     Ok(code)
@@ -341,6 +380,7 @@ mod tests {
             role: Role::Member,
             created_at: UNIX_EPOCH,
             last_login: None,
+            disabled_at: None,
         }
     }
 
@@ -355,6 +395,7 @@ mod tests {
             last_sent_at: at(0),
             sent_in_window: 1,
             window_started_at: at(0),
+            mailed: true,
         }
     }
 
@@ -442,6 +483,7 @@ mod tests {
             last_sent_at: at(last_sent_at),
             sent_in_window,
             window_started_at: at(window_started_at),
+            mailed: true,
         }
     }
 

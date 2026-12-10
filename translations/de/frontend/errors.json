@@ -1,4 +1,5 @@
 {
+  "account_disabled": "Dieses Konto ist deaktiviert. Bitte den Admin deines Servers, es wieder zu aktivieren.",
   "candidate_not_found": "Diesen Eintrag gibt es in der Online-Quelle nicht.",
   "default_language_disabled": "Die Standardsprache muss eingeschaltet sein.",
   "directory_not_found": "Unter diesem Pfad gibt es auf dem Server keinen Ordner.",
@@ -40,6 +41,7 @@
   "invalid_reading_mode": "Diesen Lesemodus gibt es nicht. Ein Update der App kann helfen.",
   "invalid_release_years": "Die Erscheinungsjahre passen nicht: jedes zwischen 1 und 9999, das erste nicht nach dem letzten.",
   "invalid_request": "Der Server konnte diese Anfrage nicht lesen. Ein Update der App kann helfen.",
+  "invalid_score": "Eine Wertung ist eine ganze Zahl von 1 bis 10.",
   "invalid_sender_address": "Das sieht nicht nach einer E-Mail-Adresse aus.",
   "invalid_sender_name": "Gib einen Absendernamen mit 1 bis 100 Zeichen in einer Zeile ein.",
   "invalid_setup_code": "Der Einrichtungscode ist falsch. Du findest ihn im Server-Log.",
@@ -57,6 +59,7 @@
   "not_a_folder": "Ein Name in diesem Pfad ist eine Datei, kein Ordner.",
   "not_found": "Das gibt es nicht (mehr).",
   "not_implemented": "Das ist noch nicht verfügbar.",
+  "own_account": "Das geht mit deinem eigenen Konto nicht.",
   "pages_in_root": "Seiten gehören in einen eigenen Ordner, nicht direkt in den hinzugefügten Ordner.",
   "password_too_long": "Dieses Passwort ist zu lang.",
   "password_too_short": "Dieses Passwort ist zu kurz.",

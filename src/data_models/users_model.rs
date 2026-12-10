@@ -11,6 +11,18 @@ pub struct UserSummary {
     pub role: Role,
     pub created_at: i64,
     pub last_login: Option<i64>,
+    /// Whether an admin disabled the account.
+    pub disabled: bool,
+    /// Whether two-factor authentication is on.
+    pub two_factor: bool,
+}
+
+/// `POST /api/v1/users/{id}/password_reset_code`'s answer: a reset code to hand over, shown this
+/// once, and when it stops working, in unix seconds.
+#[derive(Debug, Serialize)]
+pub struct HandedResetCode {
+    pub code: String,
+    pub expires_at: i64,
 }
 
 /// `PATCH /api/v1/users/{id}`: a field that is left out stays as it is.

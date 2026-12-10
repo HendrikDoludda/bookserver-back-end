@@ -142,13 +142,19 @@ pub(crate) async fn check_current_password(
 }
 
 /// What a proven identity leads to — a correct password, or a redeemed verification code:
-/// a session, or for a TOTP user a challenge that the code step turns into one.
+/// a session, or for a TOTP user a challenge that the code step turns into one; 403
+/// `account_disabled` for an account an admin disabled.
 pub(crate) fn start_login(
     conn: &Connection,
     user_id: i64,
     device: DeviceInformation,
     now: SystemTime,
 ) -> Result<LoginResponse, AppErrors> {
+    // Read in the transaction that writes the session, so a disable that commits first is seen.
+    let user = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
+    if user.disabled_at.is_some() {
+        return Err(AuthenticationError::AccountDisabled.into());
+    }
     if has_totp(conn, user_id)? {
         return start_challenge(conn, user_id, &device, now);
     }

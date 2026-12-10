@@ -1,18 +1,33 @@
 //! The admin's user management.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::SystemTime};
 
-use axum::{extract::State, Json};
+use axum::{
+    body::Body,
+    extract::State,
+    http::{Response, StatusCode},
+    Json,
+};
 
 use crate::{
     data_models::users_model::{UserChanges, UserSummary},
     db::Database,
     error_types::AppErrors,
     models::WithId,
-    routes::user_management::{all_users, change_user},
+    routes::{
+        account_management::{send_change_notice, ChangeNotice},
+        email_helper::Mailer,
+        user_management::{
+            all_users, change_user, delete_user, hand_out_reset_code, remove_two_factor,
+            set_disabled,
+        },
+    },
 };
 
-use super::extractors::{AdminSession, JsonBody, PathParams};
+use super::{
+    extractors::{AdminSession, JsonBody, PathParams},
+    helpers::no_store,
+};
 
 /// `GET /api/v1/users`
 pub async fn list_users(
@@ -30,4 +45,68 @@ pub async fn update_user(
     JsonBody(changes): JsonBody<UserChanges>,
 ) -> Result<Json<WithId<UserSummary>>, AppErrors> {
     Ok(Json(change_user(db, user_id, changes).await?))
+}
+
+/// `PUT /api/v1/users/{id}/disabled`: the account is disabled and signed out everywhere; answers
+/// it.
+pub async fn disable_user(
+    AdminSession(admin): AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(user_id): PathParams<i64>,
+) -> Result<Json<WithId<UserSummary>>, AppErrors> {
+    Ok(Json(
+        set_disabled(db, admin.user_id, user_id, true, SystemTime::now()).await?,
+    ))
+}
+
+/// `DELETE /api/v1/users/{id}/disabled`: the account works again; answers it.
+pub async fn enable_user(
+    AdminSession(admin): AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(user_id): PathParams<i64>,
+) -> Result<Json<WithId<UserSummary>>, AppErrors> {
+    Ok(Json(
+        set_disabled(db, admin.user_id, user_id, false, SystemTime::now()).await?,
+    ))
+}
+
+/// `DELETE /api/v1/users/{id}`: the account is gone, with everything that hangs on it.
+pub async fn remove_user(
+    AdminSession(admin): AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(user_id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    delete_user(db, admin.user_id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/users/{id}/password_reset_code`: a reset code for the admin to hand over, and
+/// when it stops working.
+pub async fn create_reset_code(
+    AdminSession(admin): AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(user_id): PathParams<i64>,
+) -> Result<Response<Body>, AppErrors> {
+    let code = hand_out_reset_code(db, admin.user_id, user_id, SystemTime::now()).await?;
+    Ok(no_store(Json(code)))
+}
+
+/// `DELETE /api/v1/users/{id}/two_factor`: two-factor authentication is off; answers the account.
+/// When it was on, a notice goes to the account's address in the background.
+pub async fn turn_off_two_factor(
+    AdminSession(admin): AdminSession,
+    State(db): State<Arc<Database>>,
+    State(mailer): State<Mailer>,
+    PathParams(user_id): PathParams<i64>,
+) -> Result<Json<WithId<UserSummary>>, AppErrors> {
+    let (user, was_on) = remove_two_factor(Arc::clone(&db), admin.user_id, user_id).await?;
+    if was_on {
+        tokio::spawn(send_change_notice(
+            db,
+            mailer,
+            user_id,
+            ChangeNotice::TwoFactorRemoved,
+        ));
+    }
+    Ok(Json(user))
 }

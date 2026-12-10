@@ -147,7 +147,7 @@ impl Insert for LibraryMetadata {
 impl Insert for UserMetadata {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO users (username, password_hash, email, email_verified, \
-            role, created_at, last_login) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+            role, created_at, last_login, disabled_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
         let params = params![
             self.username,
@@ -157,6 +157,7 @@ impl Insert for UserMetadata {
             self.role,
             convert_system_time_to_unix_time(self.created_at),
             self.last_login.map(convert_system_time_to_unix_time),
+            self.disabled_at.map(convert_system_time_to_unix_time),
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -697,6 +698,7 @@ mod tests {
             role: Role::Admin,
             created_at: at(1_700_000_000),
             last_login: None,
+            disabled_at: None,
         }
     }
 

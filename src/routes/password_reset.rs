@@ -22,8 +22,9 @@ pub async fn send_reset_code(db: Arc<Database>, mailer: Mailer, email: String, n
     send_code(db, mailer, PURPOSE, email, now).await;
 }
 
-/// Redeems a reset code. On success the account has the new password, a verified email and no
-/// sessions; the user logs in again, so a second factor still applies.
+/// Redeems a reset code, mailed or from an admin. On success the account has the new password and
+/// no sessions, and a mailed code verified its email; the user logs in again, so a second factor
+/// still applies.
 pub async fn confirm_reset(
     db: Arc<Database>,
     request: ConfirmPasswordResetRequest,
@@ -48,20 +49,27 @@ pub async fn confirm_reset(
     let new_hash = hash_secret(new_password).await?;
     let user_id = user.user_id;
     db.transact(move |conn| {
+        let mailed = db_email_codes::find(conn, user_id, PURPOSE)?.is_some_and(|code| code.mailed);
         // Exactly one row: a parallel request that used the same code finds it gone.
         if !db_email_codes::consume(conn, user_id, PURPOSE, &code_hash)? {
             return Err(AuthenticationError::InvalidValidationCode.into());
         }
-        // The code reached the stored address, which proves it just as a verification code does.
-        Database::update_multiple_values_with_connection::<UserMetadata>(
+        Database::update_value_with_connection::<UserMetadata>(
             conn,
-            &[
-                UserDatabaseColumns::PasswordHash,
-                UserDatabaseColumns::EmailVerified,
-            ],
-            &[&new_hash, &true],
+            UserDatabaseColumns::PasswordHash,
+            &new_hash,
             user_id,
         )?;
+        // A mailed code reached the stored address, which proves it just as a verification code
+        // does; an admin's code was handed over.
+        if mailed {
+            Database::update_value_with_connection::<UserMetadata>(
+                conn,
+                UserDatabaseColumns::EmailVerified,
+                &true,
+                user_id,
+            )?;
+        }
         end_all_sessions(conn, user_id)?;
         Ok(())
     })
@@ -407,5 +415,165 @@ mod tests {
         ));
 
         assert_eq!(attempts(&temp, user_id), 0);
+    }
+
+    /// A code for alice from an admin, handed over at `now`.
+    async fn handed(temp: &TempDatabase, user_id: i64, now: SystemTime) -> String {
+        let code = crate::routes::email_codes::generate_code();
+        let hash = hash_secret(code.clone()).await.unwrap();
+        temp.db
+            .setup_new_transaction(move |conn| {
+                crate::routes::email_codes::save_handed_code(conn, user_id, PURPOSE, hash, now)
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        code
+    }
+
+    fn email_verified(temp: &TempDatabase, user_id: i64) -> bool {
+        count(
+            temp,
+            "SELECT email_verified FROM users WHERE id = ?1",
+            user_id,
+        ) == 1
+    }
+
+    #[tokio::test]
+    async fn a_code_from_an_admin_resets_the_password_without_verifying_the_email() {
+        let temp = TempDatabase::open();
+        let user_id = alice(&temp).await;
+        let now = SystemTime::now();
+        let code = handed(&temp, user_id, now).await;
+
+        confirm(&temp, &code, now + Duration::from_secs(23 * 60 * 60))
+            .await
+            .unwrap();
+
+        assert!(password_is(&temp, user_id, NEW).await);
+        assert!(
+            !email_verified(&temp, user_id),
+            "the code never went to the address, so it proves nothing about it"
+        );
+        assert_eq!(
+            count(
+                &temp,
+                "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
+                user_id
+            ),
+            0
+        );
+        assert!(
+            is_invalid_code(&confirm(&temp, &code, now).await),
+            "once only"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mailed_code_still_verifies_the_email() {
+        let temp = TempDatabase::open();
+        let user_id = alice(&temp).await;
+        let (mailer, sent) = Mailer::capture();
+        request(&temp, &mailer, "alice@example.com", SystemTime::now()).await;
+        let code = code_in(&sent.lock().unwrap()[0]);
+
+        confirm(&temp, &code, SystemTime::now()).await.unwrap();
+
+        assert!(email_verified(&temp, user_id));
+    }
+
+    #[tokio::test]
+    async fn a_code_from_an_admin_lasts_24_hours() {
+        let temp = TempDatabase::open();
+        let user_id = alice(&temp).await;
+        let now = SystemTime::now();
+        let code = handed(&temp, user_id, now).await;
+
+        let late = confirm(&temp, &code, now + Duration::from_secs(24 * 60 * 60 + 1)).await;
+
+        assert!(is_invalid_code(&late));
+        assert!(password_is(&temp, user_id, OLD).await);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_account_redeems_a_code_from_an_admin_and_stays_disabled() {
+        let temp = TempDatabase::open();
+        let user_id = alice(&temp).await;
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute("UPDATE users SET disabled_at = 1 WHERE id = ?1", [user_id])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let now = SystemTime::now();
+        let code = handed(&temp, user_id, now).await;
+
+        confirm(&temp, &code, now).await.unwrap();
+
+        assert!(password_is(&temp, user_id, NEW).await);
+        assert_eq!(
+            count(
+                &temp,
+                "SELECT disabled_at FROM users WHERE id = ?1",
+                user_id
+            ),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_code_from_an_admin_keeps_the_mail_limits_and_a_mailed_one_replaces_it() {
+        let temp = TempDatabase::open();
+        let user_id = alice(&temp).await;
+        let (mailer, sent) = Mailer::capture();
+        let start = SystemTime::now();
+        let after = |secs: u64| start + Duration::from_secs(secs);
+        for secs in [0, 61, 122, 183, 244] {
+            request(&temp, &mailer, "alice@example.com", after(secs)).await;
+        }
+        assert_eq!(sent.lock().unwrap().len(), 5);
+
+        let code = handed(&temp, user_id, after(300)).await;
+        request(&temp, &mailer, "alice@example.com", after(400)).await;
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            5,
+            "the day's five mails still count"
+        );
+        assert_eq!(
+            count(
+                &temp,
+                "SELECT sent_in_window FROM email_codes WHERE user_id = ?1",
+                user_id
+            ),
+            5
+        );
+
+        request(&temp, &mailer, "alice@example.com", after(24 * 60 * 60)).await;
+        assert_eq!(sent.lock().unwrap().len(), 6);
+        assert!(
+            is_invalid_code(&confirm(&temp, &code, after(24 * 60 * 60)).await),
+            "the mailed code replaced the admin's"
+        );
+        let mailed = code_in(&sent.lock().unwrap()[5]);
+        confirm(&temp, &mailed, after(24 * 60 * 60)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_first_code_from_an_admin_holds_no_mail_back() {
+        let temp = TempDatabase::open();
+        let user_id = alice(&temp).await;
+        let (mailer, sent) = Mailer::capture();
+        let now = SystemTime::now();
+        handed(&temp, user_id, now).await;
+
+        request(&temp, &mailer, "alice@example.com", now).await;
+
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "no cooldown and no count from a code that wasn't mailed"
+        );
     }
 }

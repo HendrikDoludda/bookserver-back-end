@@ -1,6 +1,6 @@
 # Bugfixes
 
-State: not started
+State: in progress
 
 Bugs that belong to no feature. They get fixed whenever it fits — this list never holds up a
 tier.
@@ -10,6 +10,7 @@ tier.
 - [ ] 1.5 h · Without the system's CA certificates — a bare container — the server still starts: it logs that online lookups are off, and a lookup answers 502 `provider_unavailable` (`MetadataProviders::new`, `src/main.rs`) [BE]
 - [ ] 0.25 h · A text for a PDF page whose size is still loading, English and German [BE]
 - [ ] 0.25 h · A PDF page not yet measured shows that text in place of the English "Retrieving page info..." written in `pdf_reader.dart` [FE]
+- [x] 0.5 h · Downloads count as ready only once `account.json` names the account just switched to, so an offline start never opens the account before it (`downloads.dart` `_openAnswered`) [FE]
 
 ## Open decisions
 - [ ] How does a comma inside one author's name survive: authors stored with another separator, or the comma in a name read from a file becoming a space? — blocks: the author-comma task. Suggested: the comma becomes a space as a file's names are read, as `PATCH /books/{id}` does ([66](66-manual-metadata-editing.md)) — no stored name changes format.

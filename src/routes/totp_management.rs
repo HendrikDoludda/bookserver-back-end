@@ -596,7 +596,10 @@ fn replace_recovery_codes(
     Ok(())
 }
 
-fn delete_recovery_codes(conn: &Connection, user_id: i64) -> Result<usize, DatabaseError> {
+pub(crate) fn delete_recovery_codes(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<usize, DatabaseError> {
     Database::remove_entry_with_connection_based_on_columns::<RecoveryCodes>(
         conn,
         &[RecoveryCodesColumns::UserId],

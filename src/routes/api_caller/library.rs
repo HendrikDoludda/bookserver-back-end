@@ -18,8 +18,9 @@ use crate::{
         BookChanges, BookDetails, BookListQuery, BookSummary, ChapterChanges, FoundSeries,
         LibraryChanges, LibraryCoverChoice, LibraryOverview, LibrarySeries, LibrarySummary,
         NewChapter, NewLibrary, PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting,
-        SearchQuery, SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
-        SeriesListQuery, SeriesListing, SeriesMerge, SeriesSummary, StartedBook,
+        ScoreChange, SearchQuery, SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice,
+        SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary,
+        StartedBook,
     },
     database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
@@ -30,7 +31,7 @@ use crate::{
     },
     routes::{
         book_chapters, book_management, browse, covers::CoverKind, library_management,
-        plan_to_read, reading_modes, reading_progress, search, served_files,
+        plan_to_read, reading_modes, reading_progress, search, series_scores, served_files,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
@@ -75,10 +76,10 @@ pub async fn get_libraries(
     Ok(Json(libraries))
 }
 
-/// `GET /api/v1/libraries/{id}/series?sort=&limit=&offset=`: the library's series, each with its
-/// number of books, how many of them the calling user finished, its matched entry's score and its
-/// initial, each with its row id — by name unless `sort` is `added`, every one unless `limit` asks
-/// for a page.
+/// `GET /api/v1/libraries/{id}/series?sort=&direction=&limit=&offset=`: the library's series, each
+/// with its number of books, how many of them the calling user finished, its matched entry's score
+/// and its initial, each with its row id — by name unless `sort` is `added`, `year`, `books` or
+/// `score`, `direction` `asc` or `desc`, every one unless `limit` asks for a page.
 pub async fn get_series_in_library(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -125,9 +126,9 @@ pub async fn get_library_authors(
     Ok(Json(browse::authors_of_library(db, library_id).await?))
 }
 
-/// `GET /api/v1/series/{id}/books?sort=&limit=&offset=`: the series' books, with the calling user's
-/// progress in each, each with its row id — in reading order unless `sort` is `title` or `added`,
-/// every one unless `limit` asks for a page.
+/// `GET /api/v1/series/{id}/books?sort=&direction=&limit=&offset=`: the series' books, with the
+/// calling user's progress in each, each with its row id — in reading order unless `sort` is
+/// `title` or `added`, `direction` `asc` or `desc`, every one unless `limit` asks for a page.
 pub async fn get_series_children(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -427,6 +428,31 @@ pub async fn unplan_series(
 ) -> Result<StatusCode, AppErrors> {
     plan_to_read::unplan(db, session.0.user_id, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/v1/series/{id}/my_score` with `{"score"}`, 1 to 10: the calling user's own score for
+/// the series; answers its scores as `GET /api/v1/series/{id}` does.
+pub async fn set_series_score(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(change): JsonBody<ScoreChange>,
+) -> Result<Json<SeriesScores>, AppErrors> {
+    Ok(Json(
+        series_scores::set_score(db, session.0.user_id, id, change.score).await?,
+    ))
+}
+
+/// `DELETE /api/v1/series/{id}/my_score`: the calling user's score is off the series; answers its
+/// scores as `GET /api/v1/series/{id}` does.
+pub async fn remove_series_score(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<SeriesScores>, AppErrors> {
+    Ok(Json(
+        series_scores::remove_score(db, session.0.user_id, id).await?,
+    ))
 }
 
 /// Serve the cover a book, a series or a library shows: `kind` is `book`, `series` or `library`.

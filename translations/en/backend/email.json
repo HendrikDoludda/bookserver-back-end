@@ -28,5 +28,10 @@
     "subject": "Your email address was changed",
     "body": "Hello {username},\n\nyour book server account's email address is now {new_email}. Codes and mails go there from now on.\n\nIf you didn't make this change, tell your server's admin right away.\n",
     "@body": "Goes to the old address once the new one is confirmed; {new_email} is the new one."
+  },
+  "two_factor_removed": {
+    "subject": "Two-factor authentication was turned off",
+    "body": "Hello {username},\n\nan admin of your book server turned off two-factor authentication for your account and signed it out on every device: you now sign in with your password alone.\n\nYou can turn it on again in the app's settings. If you didn't ask for this, tell your server's admin right away.\n",
+    "@body": "Sent to the account's address after an admin turned its two-factor authentication off, usually because its user lost their phone."
   }
 }

@@ -35,14 +35,8 @@ pub async fn own_account(
     db: Arc<Database>,
     user_id: i64,
 ) -> Result<WithId<UserSummary>, AppErrors> {
-    let user = db
-        .read(move |conn| {
-            Ok(Database::get_entry_with_connection::<UserMetadata>(
-                conn, user_id,
-            )?)
-        })
-        .await?;
-    Ok(user_management::summary(user))
+    db.read(move |conn| Ok(user_management::summary_of(conn, user_id)?))
+        .await
 }
 
 /// Sets a new password once the current one is re-checked, and ends the user's other sessions
@@ -269,6 +263,8 @@ pub enum ChangeNotice {
     PasswordChanged,
     /// Told at the old address.
     EmailChanged(EmailChange),
+    /// An admin turned two-factor authentication off.
+    TwoFactorRemoved,
 }
 
 impl ChangeNotice {
@@ -277,6 +273,7 @@ impl ChangeNotice {
         match self {
             ChangeNotice::PasswordChanged => "password_changed",
             ChangeNotice::EmailChanged(_) => "email_changed",
+            ChangeNotice::TwoFactorRemoved => "two_factor_removed",
         }
     }
 }
@@ -316,7 +313,7 @@ fn notice_mail(
     let user = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
     let locale = db_translations::recipient_locale(conn, user_id)?;
     let (email, new_email) = match notice {
-        ChangeNotice::PasswordChanged => (user.email.clone(), ""),
+        ChangeNotice::PasswordChanged | ChangeNotice::TwoFactorRemoved => (user.email.clone(), ""),
         ChangeNotice::EmailChanged(change) => (change.old_email.clone(), change.new_email.as_str()),
     };
     let values = [

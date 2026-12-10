@@ -188,6 +188,18 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0027_email_settings.sql"),
         step: None,
     },
+    Migration {
+        version: 28,
+        name: "series_scores",
+        sql: include_str!("../../migrations/0028_series_scores.sql"),
+        step: None,
+    },
+    Migration {
+        version: 29,
+        name: "admin_account_controls",
+        sql: include_str!("../../migrations/0029_admin_account_controls.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -853,6 +865,86 @@ mod tests {
         }
         let left = || -> Vec<(i64, i64)> {
             conn.prepare("SELECT user_id, series_id FROM plan_to_read ORDER BY user_id, series_id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        conn.execute("DELETE FROM users WHERE id = ?1", [alice])
+            .unwrap();
+        assert_eq!(left(), [(bob, berserk), (bob, monster)]);
+
+        conn.execute("DELETE FROM series WHERE id = ?1", [berserk])
+            .unwrap();
+        assert_eq!(left(), [(bob, monster)]);
+    }
+
+    fn add_score(
+        conn: &Connection,
+        user_id: i64,
+        series_id: i64,
+        score: i64,
+    ) -> rusqlite::Result<usize> {
+        conn.execute(
+            "INSERT INTO series_scores (user_id, series_id, score) VALUES (?1, ?2, ?3)",
+            params![user_id, series_id, score],
+        )
+    }
+
+    #[test]
+    fn a_score_is_one_per_user_and_series_from_1_to_10_and_only_for_ones_that_exist() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let berserk = insert_series(&conn, "berserk");
+        let monster = insert_series(&conn, "monster");
+
+        assert!(add_score(&conn, alice, berserk, 1).is_ok());
+        assert!(add_score(&conn, alice, monster, 10).is_ok());
+        assert!(
+            add_score(&conn, alice, berserk, 5).is_err(),
+            "one score per user and series"
+        );
+        let pluto = insert_series(&conn, "pluto");
+        for outside in [0, 11, -1] {
+            assert!(
+                add_score(&conn, alice, pluto, outside).is_err(),
+                "{outside} is outside 1 to 10"
+            );
+        }
+        assert!(
+            add_score(&conn, alice, pluto + 1, 5).is_err(),
+            "only a series that exists"
+        );
+        assert!(
+            add_score(&conn, alice + 1, pluto, 5).is_err(),
+            "only a user that exists"
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO series_scores (user_id, series_id) VALUES (?1, ?2)",
+                params![alice, pluto],
+            )
+            .is_err(),
+            "a score has a value"
+        );
+    }
+
+    #[test]
+    fn deleting_a_user_or_a_series_deletes_only_their_scores() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let berserk = insert_series(&conn, "berserk");
+        let monster = insert_series(&conn, "monster");
+        for user_id in [alice, bob] {
+            for series_id in [berserk, monster] {
+                add_score(&conn, user_id, series_id, 7).unwrap();
+            }
+        }
+        let left = || -> Vec<(i64, i64)> {
+            conn.prepare("SELECT user_id, series_id FROM series_scores ORDER BY user_id, series_id")
                 .unwrap()
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap()
@@ -2530,6 +2622,72 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(by_admin, [false, false, false], "no text is an admin's yet");
+    }
+
+    #[test]
+    fn a_database_of_the_twenty_eighth_schema_keeps_its_users_enabled_and_its_codes_mailed() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the twenty-eighth schema left it.
+        for migration in &MIGRATIONS[..28] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=28 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        let alice = insert_user(&conn, "alice");
+        conn.execute(
+            "INSERT INTO email_codes (user_id, purpose, code_hash, expires_at, last_sent_at, \
+             sent_in_window, window_started_at) VALUES (?1, 'reset_password', 'h', 0, 0, 1, 0)",
+            [alice],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 29));
+        let disabled_at: Option<i64> = conn
+            .query_row(
+                "SELECT disabled_at FROM users WHERE id = ?1",
+                [alice],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(disabled_at, None, "every account still works");
+        let mailed: bool = conn
+            .query_row(
+                "SELECT mailed FROM email_codes WHERE user_id = ?1",
+                [alice],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(mailed, "every code before this one went out by mail");
+    }
+
+    #[test]
+    fn a_code_is_mailed_or_not_and_nothing_else() {
+        let conn = migrated_connection();
+        let alice = insert_user(&conn, "alice");
+        let code = |purpose: &str, mailed: i64| {
+            conn.execute(
+                "INSERT INTO email_codes (user_id, purpose, code_hash, expires_at, last_sent_at, \
+                 sent_in_window, window_started_at, mailed) VALUES (?1, ?2, 'h', 0, 0, 1, 0, ?3)",
+                params![alice, purpose, mailed],
+            )
+        };
+
+        assert!(code("reset_password", 0).is_ok());
+        assert!(code("verify_email", 1).is_ok());
+        assert!(code("change_email_x", 2).is_err());
     }
 
     #[test]

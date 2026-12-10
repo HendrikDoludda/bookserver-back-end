@@ -1,5 +1,6 @@
 {
   "author": "Autor",
+  "average_score": "Schnitt aller Benutzer {average}/10",
   "book_count": {
     "one": "{count} Buch",
     "other": "{count} Bücher"
@@ -47,6 +48,11 @@
   "mark_unread": "Als ungelesen markieren",
   "metron_licence": "Daten von Metron, unter CC BY-SA 4.0",
   "more": "Mehr",
+  "my_score": "Deine Wertung {score}/10",
+  "my_score_add": "Bewerten",
+  "my_score_choose": "Deine Wertung",
+  "my_score_not_saved": "Deine Wertung konnte nicht gespeichert werden.",
+  "my_score_remove": "Wertung entfernen",
   "page_count": {
     "one": "{count} Seite",
     "other": "{count} Seiten"
@@ -63,6 +69,10 @@
   "provider_wikidata": "Wikidata",
   "reload": "Neu laden",
   "score": "Wertung {score}/100",
+  "score_count": {
+    "one": "{count} Wertung",
+    "other": "{count} Wertungen"
+  },
   "search": "Suchen",
   "search_books": "Bücher",
   "search_field": "Serien, Bücher, Autoren oder Tags",
@@ -84,10 +94,15 @@
   "size_tb": "{size} TB",
   "sort_added": "Zuletzt hinzugefügt",
   "sort_and_filter": "Sortieren und filtern",
+  "sort_ascending": "Aufsteigend",
   "sort_by": "Sortieren nach",
+  "sort_descending": "Absteigend",
+  "sort_my_score": "Deine Wertung",
   "sort_name": "Name",
   "sort_reading_order": "Lesereihenfolge",
+  "sort_score": "Wertung",
   "sort_title": "Titel",
+  "sort_year": "Jahr",
   "tag": "Tag",
   "volume": "Band {number}",
   "volume_chapter": "Band {volume}, Kapitel {chapter}",

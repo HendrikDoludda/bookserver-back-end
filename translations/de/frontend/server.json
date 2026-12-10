@@ -6,6 +6,7 @@
   "invalid_address": "Das sieht nicht nach einer Serveradresse aus.",
   "not_a_bookserver": "Unter dieser Adresse gibt es keinen Buchserver.",
   "title": "Mit deinem Buchserver verbinden",
+  "try_again": "Erneut versuchen",
   "update_app": "Diese App ist zu alt für diesen Server. Aktualisiere die App und versuch es dann noch einmal.",
   "update_server": "Dieser Server ist zu alt für diese App. Aktualisiere den Server und versuch es dann noch einmal."
 }

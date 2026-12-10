@@ -57,8 +57,8 @@ pub fn find(
 pub fn save(conn: &Connection, code: &EmailCode) -> Result<(), DatabaseError> {
     conn.execute(
         "INSERT INTO email_codes (user_id, purpose, code_hash, new_email, expires_at, attempts, \
-             last_sent_at, sent_in_window, window_started_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             last_sent_at, sent_in_window, window_started_at, mailed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT (user_id, purpose) DO UPDATE SET \
              code_hash = excluded.code_hash, \
              new_email = excluded.new_email, \
@@ -66,7 +66,8 @@ pub fn save(conn: &Connection, code: &EmailCode) -> Result<(), DatabaseError> {
              attempts = excluded.attempts, \
              last_sent_at = excluded.last_sent_at, \
              sent_in_window = excluded.sent_in_window, \
-             window_started_at = excluded.window_started_at",
+             window_started_at = excluded.window_started_at, \
+             mailed = excluded.mailed",
         params![
             code.user_id,
             code.purpose,
@@ -77,6 +78,7 @@ pub fn save(conn: &Connection, code: &EmailCode) -> Result<(), DatabaseError> {
             convert_system_time_to_unix_time(code.last_sent_at),
             code.sent_in_window,
             convert_system_time_to_unix_time(code.window_started_at),
+            code.mailed,
         ],
     )
     .map_err(logged(
@@ -168,6 +170,7 @@ mod tests {
             last_sent_at: at(1_700_000_000),
             sent_in_window: 1,
             window_started_at: at(1_700_000_000),
+            mailed: true,
         }
     }
 

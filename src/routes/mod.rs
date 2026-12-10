@@ -21,6 +21,7 @@ pub mod reading_modes;
 pub mod reading_progress;
 pub mod registration;
 pub mod search;
+pub mod series_scores;
 pub mod served_files;
 pub mod totp_cipher;
 pub mod totp_management;

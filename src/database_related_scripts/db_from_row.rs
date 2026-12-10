@@ -148,6 +148,7 @@ impl FromRow for UserMetadata {
             role: row.get("role")?,
             created_at,
             last_login,
+            disabled_at: read_optional_time(row, "disabled_at")?,
         })
     }
 }
@@ -236,6 +237,7 @@ impl FromRow for EmailCode {
             last_sent_at: read_time(row, "last_sent_at")?,
             sent_in_window: row.get("sent_in_window")?,
             window_started_at: read_time(row, "window_started_at")?,
+            mailed: row.get("mailed")?,
         })
     }
 }

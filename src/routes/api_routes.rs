@@ -28,10 +28,11 @@ use crate::{
             delete_series, get_cover, get_libraries, get_library_authors, get_library_tags,
             get_next_book, get_page, get_pages, get_progress, get_series, get_series_children,
             get_series_in_library, list_chapters, list_series, merge_series, plan_series,
-            planned_series, remove_series_from_library, request_file, reset_library_cover,
-            reset_series_cover, retrieve_metadata, save_progress, search_catalog,
-            set_library_reading_mode, set_reading_mode, started_books, unplan_series, update_book,
-            update_chapter, update_library, update_series,
+            planned_series, remove_series_from_library, remove_series_score, request_file,
+            reset_library_cover, reset_series_cover, retrieve_metadata, save_progress,
+            search_catalog, set_library_reading_mode, set_reading_mode, set_series_score,
+            started_books, unplan_series, update_book, update_chapter, update_library,
+            update_series,
         },
         locales::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
@@ -50,7 +51,10 @@ use crate::{
             sign_in_totp_with_recovery_code, totp_start_set_up, totp_status,
         },
         uploads::{list_folders, preview_uploads, upload_file},
-        users::{list_users, update_user},
+        users::{
+            create_reset_code, disable_user, enable_user, list_users, remove_user,
+            turn_off_two_factor, update_user,
+        },
     },
 };
 
@@ -120,6 +124,10 @@ pub fn set_up_routes() -> Router<AppState> {
         .route(
             "/series/{id}/planned",
             put(plan_series).delete(unplan_series),
+        )
+        .route(
+            "/series/{id}/my_score",
+            put(set_series_score).delete(remove_series_score),
         )
         .route(
             "/series/{id}/metadata/candidates",
@@ -199,7 +207,13 @@ pub fn set_up_routes() -> Router<AppState> {
             post(renew_totp_recovery_codes),
         )
         .route("/users", get(list_users))
-        .route("/users/{id}", patch(update_user))
+        .route("/users/{id}", patch(update_user).delete(remove_user))
+        .route(
+            "/users/{id}/disabled",
+            put(disable_user).delete(enable_user),
+        )
+        .route("/users/{id}/password_reset_code", post(create_reset_code))
+        .route("/users/{id}/two_factor", delete(turn_off_two_factor))
         .route("/locales", get(list_locales).post(add_locale))
         .route("/locales/managed", get(list_managed_locales))
         .route("/locales/{code}", patch(update_locale))
@@ -2692,6 +2706,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_library_s_series_sort_by_year_books_or_score_either_way_the_gaps_last() {
+        let temp = TempDatabase::open();
+        let library = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('/manga', 'manga')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                // Name, first year, number of books, score.
+                for (name, year, books, score) in [
+                    ("Monster", Some(1994), 3, Some(88)),
+                    ("Berserk", Some(1989), 1, None),
+                    ("Pluto", None, 2, Some(84)),
+                    ("Akira", Some(1982), 0, Some(88)),
+                ] {
+                    conn.execute(
+                        "INSERT INTO series (name, start_release_year) VALUES (?1, ?2)",
+                        rusqlite::params![name, year],
+                    )
+                    .unwrap();
+                    let series = conn.last_insert_rowid();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, series],
+                    )
+                    .unwrap();
+                    for volume in 1..=books {
+                        conn.execute(
+                            "INSERT INTO books (title, author, format, language, tags, \
+                             file_path, volume_number, series) \
+                             VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, ?3, ?4)",
+                            rusqlite::params![
+                                name,
+                                format!("/manga/{name} {volume}.cbz"),
+                                volume,
+                                series
+                            ],
+                        )
+                        .unwrap();
+                    }
+                    if let Some(score) = score {
+                        conn.execute(
+                            "INSERT INTO series_metadata_sources (series_id, provider, \
+                             external_id, matched_by, matched_at, score) \
+                             VALUES (?1, 'anilist', ?2, 'auto', 1700000000, ?3)",
+                            rusqlite::params![series, format!("{series}"), score],
+                        )
+                        .unwrap();
+                    }
+                }
+                Ok(library)
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let names = |query: &str| {
+            let uri = format!("/api/v1/libraries/{library}/series{query}");
+            let (app, member) = (app.clone(), member.clone());
+            async move { field_of_each(&app, &uri, &member, "name").await }
+        };
+
+        for (query, expected) in [
+            ("?sort=year", ["Monster", "Berserk", "Akira", "Pluto"]),
+            (
+                "?sort=year&direction=desc",
+                ["Monster", "Berserk", "Akira", "Pluto"],
+            ),
+            (
+                "?sort=year&direction=asc",
+                ["Akira", "Berserk", "Monster", "Pluto"],
+            ),
+            ("?sort=books", ["Monster", "Pluto", "Berserk", "Akira"]),
+            (
+                "?sort=books&direction=asc",
+                ["Akira", "Berserk", "Pluto", "Monster"],
+            ),
+            ("?sort=score", ["Akira", "Monster", "Pluto", "Berserk"]),
+            (
+                "?sort=score&direction=asc",
+                ["Pluto", "Akira", "Monster", "Berserk"],
+            ),
+            ("?direction=desc", ["Pluto", "Monster", "Berserk", "Akira"]),
+            (
+                "?sort=name&direction=asc",
+                ["Akira", "Berserk", "Monster", "Pluto"],
+            ),
+            ("?sort=added", ["Pluto", "Berserk", "Monster", "Akira"]),
+            (
+                "?sort=added&direction=asc",
+                ["Monster", "Berserk", "Pluto", "Akira"],
+            ),
+        ] {
+            assert_eq!(names(query).await, expected, "{query}");
+        }
+        assert_eq!(
+            names("?sort=score&direction=asc&limit=2&offset=1").await,
+            ["Akira", "Monster"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_series_books_sort_by_reading_order_title_or_newest_and_come_in_pages() {
         let temp = TempDatabase::open();
         let (series, [arger, zelda, berserk]) = temp
@@ -2731,6 +2849,22 @@ mod tests {
         assert_eq!(ids("?sort=title").await, [arger, berserk, zelda]);
         assert_eq!(ids("?sort=added").await, [berserk, zelda, arger]);
         assert_eq!(ids("?sort=title&limit=1&offset=1").await, [berserk]);
+
+        assert_eq!(ids("?direction=asc").await, [zelda, arger, berserk]);
+        assert_eq!(ids("?direction=desc").await, [berserk, arger, zelda]);
+        assert_eq!(
+            ids("?sort=title&direction=desc").await,
+            [zelda, berserk, arger]
+        );
+        assert_eq!(
+            ids("?sort=added&direction=asc").await,
+            [arger, zelda, berserk]
+        );
+        assert_eq!(
+            ids("?sort=added&direction=desc").await,
+            [berserk, zelda, arger]
+        );
+        assert_eq!(ids("?direction=desc&limit=1&offset=1").await, [arger]);
     }
 
     #[tokio::test]
@@ -2832,9 +2966,15 @@ mod tests {
             "/api/v1/libraries/1/series?finished=maybe",
             "/api/v1/libraries/1/series?finished=1",
             "/api/v1/libraries/1/series?tag=a&tag=b",
+            "/api/v1/libraries/1/series?direction=up",
+            "/api/v1/libraries/1/series?direction=Desc",
+            "/api/v1/libraries/1/series?direction=",
+            "/api/v1/libraries/1/series?sort=year&direction=asc&direction=desc",
             "/api/v1/series/1/books?sort=name",
             "/api/v1/series/1/books?limit=0",
             "/api/v1/series/1/books?finished=yes",
+            "/api/v1/series/1/books?direction=down",
+            "/api/v1/series/1/books?sort=added&direction=ASC",
         ] {
             let (status, _, body) = call(&app, authorized("GET", uri, &member, None)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
@@ -3176,6 +3316,9 @@ mod tests {
                 "finished_count": 2,
                 "metadata_provider": "anilist",
                 "score": 87,
+                "my_score": null,
+                "average_score": null,
+                "score_count": 0,
                 "authors": ["Naoki Urasawa", "Takashi Nagasaki"],
                 "tags": ["Sci-Fi", "Mystery", "Drama"],
                 "hand_edited": [],
@@ -3290,6 +3433,9 @@ mod tests {
                 "finished_count": 0,
                 "metadata_provider": null,
                 "score": null,
+                "my_score": null,
+                "average_score": null,
+                "score_count": 0,
                 "authors": [],
                 "tags": [],
                 "hand_edited": [],
@@ -3701,6 +3847,193 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn members_score_a_series_each_sees_their_own_score_and_the_average_and_sorts_by_theirs()
+    {
+        let temp = TempDatabase::open();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let (library, [berserk, monster, _pluto]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Manga', 'manga')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                let series = |name: &str| {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                        .unwrap();
+                    let id = conn.last_insert_rowid();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, id],
+                    )
+                    .unwrap();
+                    id
+                };
+                Ok((
+                    library,
+                    [series("Berserk"), series("Monster"), series("Pluto")],
+                ))
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let score_uri = |series: i64| format!("/api/v1/series/{series}/my_score");
+        let scored = |series: i64, token: &str, score: i64| {
+            let (app, uri, token) = (app.clone(), score_uri(series), token.to_string());
+            async move {
+                let body = serde_json::json!({ "score": score });
+                let (status, _, body) =
+                    call(&app, authorized("PUT", &uri, &token, Some(body))).await;
+                assert_eq!(status, StatusCode::OK, "{uri} {score}");
+                json(&body)
+            }
+        };
+        let scores = |my: Option<i64>, average: Option<f64>, count: i64| serde_json::json!({ "my_score": my, "average_score": average, "score_count": count });
+
+        assert_eq!(
+            scored(berserk, &alice, 8).await,
+            scores(Some(8), Some(8.0), 1)
+        );
+        assert_eq!(
+            scored(berserk, &bob, 6).await,
+            scores(Some(6), Some(7.0), 2)
+        );
+        assert_eq!(
+            scored(berserk, &bob, 7).await,
+            scores(Some(7), Some(7.5), 2),
+            "a second score replaces the first"
+        );
+        let details = |token: &str| {
+            let (app, uri, token) = (
+                app.clone(),
+                format!("/api/v1/series/{berserk}"),
+                token.to_string(),
+            );
+            async move {
+                let (_, _, body) = call(&app, authorized("GET", &uri, &token, None)).await;
+                let body = json(&body);
+                scores(
+                    body["my_score"].as_i64(),
+                    body["average_score"].as_f64(),
+                    body["score_count"].as_i64().unwrap(),
+                )
+            }
+        };
+        assert_eq!(details(&alice).await, scores(Some(8), Some(7.5), 2));
+        assert_eq!(details(&bob).await, scores(Some(7), Some(7.5), 2));
+
+        scored(monster, &alice, 3).await;
+        let names = |query: &str, token: &str| {
+            let uri = format!("/api/v1/libraries/{library}/series{query}");
+            let (app, token) = (app.clone(), token.to_string());
+            async move { field_of_each(&app, &uri, &token, "name").await }
+        };
+        for (query, token, expected) in [
+            ("?sort=my_score", &alice, ["Berserk", "Monster", "Pluto"]),
+            (
+                "?sort=my_score&direction=asc",
+                &alice,
+                ["Monster", "Berserk", "Pluto"],
+            ),
+            ("?sort=my_score", &bob, ["Berserk", "Monster", "Pluto"]),
+            (
+                "?sort=my_score&direction=asc",
+                &bob,
+                ["Berserk", "Monster", "Pluto"],
+            ),
+        ] {
+            assert_eq!(names(query, token).await, expected, "{query}");
+        }
+
+        for _ in 0..2 {
+            let (status, _, body) = call(
+                &app,
+                authorized("DELETE", &score_uri(berserk), &alice, None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "twice is fine");
+            assert_eq!(json(&body), scores(None, Some(7.0), 1), "bob's score stays");
+        }
+        assert_eq!(details(&alice).await, scores(None, Some(7.0), 1));
+        assert_eq!(
+            names("?sort=my_score&direction=asc", &alice).await,
+            ["Monster", "Berserk", "Pluto"],
+            "unscored again: by name among the unscored"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_score_outside_1_to_10_or_for_a_series_that_does_not_exist_is_refused() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let series = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('Berserk')", [])
+                    .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/series/{series}/my_score");
+
+        for (body, key) in [
+            (serde_json::json!({ "score": 0 }), "invalid_score"),
+            (serde_json::json!({ "score": 11 }), "invalid_score"),
+            (serde_json::json!({ "score": -1 }), "invalid_score"),
+            (serde_json::json!({ "score": 7.5 }), "invalid_request"),
+            (serde_json::json!({ "score": "7" }), "invalid_request"),
+            (serde_json::json!({ "score": null }), "invalid_request"),
+            (serde_json::json!({}), "invalid_request"),
+        ] {
+            let (status, _, answer) =
+                call(&app, authorized("PUT", &uri, &member, Some(body.clone()))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": key }), "{body}");
+        }
+        let (_, _, answer) = call(
+            &app,
+            authorized("GET", &format!("/api/v1/series/{series}"), &member, None),
+        )
+        .await;
+        assert_eq!(json(&answer)["score_count"], 0, "nothing was stored");
+
+        let unknown = format!("/api/v1/series/{}/my_score", series + 100);
+        for (method, body) in [
+            ("PUT", Some(serde_json::json!({ "score": 5 }))),
+            ("DELETE", None),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, &unknown, &member, body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "not_found" }),
+                "{method}"
+            );
+        }
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "PUT",
+                &unknown,
+                &member,
+                Some(serde_json::json!({ "score": 11 })),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (status, json(&answer)),
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": "invalid_score" })
+            ),
+            "the score is checked before the series is looked up"
+        );
     }
 
     #[tokio::test]
@@ -5446,6 +5779,8 @@ mod tests {
         ("GET", "/api/v1/series/planned"),
         ("PUT", "/api/v1/series/1/planned"),
         ("DELETE", "/api/v1/series/1/planned"),
+        ("PUT", "/api/v1/series/1/my_score"),
+        ("DELETE", "/api/v1/series/1/my_score"),
         ("GET", "/api/v1/series/1/metadata/candidates"),
         ("PUT", "/api/v1/series/1/metadata_source"),
         ("GET", "/api/v1/books/started"),
@@ -5501,6 +5836,11 @@ mod tests {
         ("POST", "/api/v1/account/totp/recovery_codes"),
         ("GET", "/api/v1/users"),
         ("PATCH", "/api/v1/users/1"),
+        ("DELETE", "/api/v1/users/1"),
+        ("PUT", "/api/v1/users/1/disabled"),
+        ("DELETE", "/api/v1/users/1/disabled"),
+        ("POST", "/api/v1/users/1/password_reset_code"),
+        ("DELETE", "/api/v1/users/1/two_factor"),
         ("POST", "/api/v1/locales"),
         ("GET", "/api/v1/locales/managed"),
         ("PATCH", "/api/v1/locales/de"),
@@ -6499,6 +6839,321 @@ mod tests {
         );
     }
 
+    /// The id of the account `username`.
+    fn id_of(temp: &TempDatabase, username: &str) -> i64 {
+        let username = username.to_string();
+        temp.db
+            .read_now(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT id FROM users WHERE username = ?1",
+                        [username],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    /// Gives `username` the password `password` and a verified email, so they can log in.
+    async fn with_password(temp: &TempDatabase, username: &str, password: &str) {
+        let hash = crate::routes::auth::hash_secret(password.to_string())
+            .await
+            .unwrap();
+        let username = username.to_string();
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute(
+                    "UPDATE users SET password_hash = ?1, email_verified = 1 WHERE username = ?2",
+                    rusqlite::params![hash, username],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    async fn sign_in_with(
+        app: &Router,
+        username: &str,
+        password: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let (status, _, body) = call(
+            app,
+            post_json(
+                "/api/v1/auth/login",
+                serde_json::json!({
+                    "username_or_email": username,
+                    "password": password,
+                    "device_name": "phone",
+                    "platform": "ios",
+                }),
+            ),
+        )
+        .await;
+        (status, json(&body))
+    }
+
+    #[tokio::test]
+    async fn a_disabled_account_is_signed_out_at_once_and_can_sign_in_again_once_enabled() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        with_password(&temp, "bob", "bob's password").await;
+        let bob = id_of(&temp, "bob");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let uri = format!("/api/v1/users/{bob}/disabled");
+
+        let (status, _, body) = call(&app, authorized("PUT", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&body)["disabled"], true);
+        assert_eq!(json(&body)["id"], bob);
+
+        let (status, _, _) =
+            call(&app, authorized("GET", "/api/v1/libraries", &member, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "its session is gone");
+        let (status, _, _) = call(
+            &app,
+            post_with_bearer("/api/v1/auth/refresh", "bob-refresh"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "a refresh answers as for any ended session"
+        );
+        let (status, body) = sign_in_with(&app, "bob", "bob's password").await;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": "account_disabled" })
+            )
+        );
+        let (status, body) = sign_in_with(&app, "bob", "a wrong password").await;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "error": "incorrect_credentials" })
+            )
+        );
+        let (_, _, body) = call(&app, authorized("GET", "/api/v1/users", &admin, None)).await;
+        let listed = json(&body);
+        let listed_bob = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|user| user["id"] == bob)
+            .unwrap();
+        assert_eq!(listed_bob["disabled"], true);
+
+        let (status, _, body) = call(&app, authorized("DELETE", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&body)["disabled"], false);
+        let (status, body) = sign_in_with(&app, "bob", "bob's password").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["session_token"].is_string());
+    }
+
+    #[tokio::test]
+    async fn only_an_admin_disables_deletes_hands_out_codes_or_turns_off_two_factor_and_never_for_themselves(
+    ) {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let (alice, bob) = (id_of(&temp, "alice"), id_of(&temp, "bob"));
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let routes = |id: i64| {
+            [
+                ("PUT", format!("/api/v1/users/{id}/disabled")),
+                ("DELETE", format!("/api/v1/users/{id}/disabled")),
+                ("DELETE", format!("/api/v1/users/{id}")),
+                ("POST", format!("/api/v1/users/{id}/password_reset_code")),
+                ("DELETE", format!("/api/v1/users/{id}/two_factor")),
+            ]
+        };
+
+        for (method, uri) in routes(alice) {
+            let (status, _, body) = call(&app, authorized(method, &uri, &member, None)).await;
+            assert_eq!(
+                (status, json(&body)),
+                (
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({ "error": "forbidden" })
+                ),
+                "{method} {uri} as a member"
+            );
+        }
+        for (method, uri) in routes(alice) {
+            let (status, _, body) = call(&app, authorized(method, &uri, &admin, None)).await;
+            assert_eq!(
+                (status, json(&body)),
+                (
+                    StatusCode::CONFLICT,
+                    serde_json::json!({ "error": "own_account" })
+                ),
+                "{method} {uri} on the admin's own account"
+            );
+        }
+        for (method, uri) in routes(bob + 100) {
+            let (status, _, body) = call(&app, authorized(method, &uri, &admin, None)).await;
+            assert_eq!(
+                (status, json(&body)),
+                (
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({ "error": "not_found" })
+                ),
+                "{method} {uri}"
+            );
+        }
+        let (status, _, _) = call(&app, authorized("GET", "/api/v1/libraries", &admin, None)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the admin is still signed in and enabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_account_is_gone_with_its_session() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let bob = id_of(&temp, "bob");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        let (status, _, body) = call(
+            &app,
+            authorized("DELETE", &format!("/api/v1/users/{bob}"), &admin, None),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+        let (status, _, _) =
+            call(&app, authorized("GET", "/api/v1/libraries", &member, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (_, _, body) = call(&app, authorized("GET", "/api/v1/users", &admin, None)).await;
+        assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_reset_code_from_an_admin_is_never_cached_and_resets_the_password_without_email() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        logged_in(&temp, "bob", "member");
+        with_password(&temp, "bob", "forgotten password").await;
+        let bob = id_of(&temp, "bob");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+
+        let (status, headers, body) = call(
+            &app,
+            authorized(
+                "POST",
+                &format!("/api/v1/users/{bob}/password_reset_code"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+        let answer = json(&body);
+        let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["code", "expires_at"]);
+        let code = answer["code"].as_str().unwrap().to_string();
+        let lasts = answer["expires_at"].as_i64().unwrap() - unix_now();
+        assert!(
+            (24 * 60 * 60 - 5..=24 * 60 * 60).contains(&lasts),
+            "{lasts}"
+        );
+
+        let (status, _, _) = call(
+            &app,
+            post_json(
+                "/api/v1/auth/password_reset/confirm",
+                serde_json::json!({
+                    "email": "bob@example.com",
+                    "code": code,
+                    "new_password": "a brand new password",
+                    "new_password_repeat": "a brand new password",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = sign_in_with(&app, "bob", "a brand new password").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = sign_in_with(&app, "bob", "forgotten password").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn turning_two_factor_off_signs_its_owner_out_and_tells_them_by_mail_only_when_it_was_on()
+    {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let bobs_session = logged_in(&temp, "bob", "member");
+        with_password(&temp, "bob", "bob's password").await;
+        let bob = id_of(&temp, "bob");
+        temp.db
+            .setup_new_transaction(move |conn| {
+                conn.execute(
+                    "INSERT INTO totp (user_id, authentication_secret, confirmed) \
+                     VALUES (?1, 'sealed', 1)",
+                    [bob],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let (mailer, sent) = Mailer::capture();
+        let app = set_up_routes().with_state(temp.state(mailer));
+        let (_, body) = sign_in_with(&app, "bob", "bob's password").await;
+        assert!(body["challenge_token"].is_string(), "{body}");
+        let uri = format!("/api/v1/users/{bob}/two_factor");
+
+        let (status, _, body) = call(&app, authorized("DELETE", &uri, &admin, None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&body)["two_factor"], false);
+        let (status, _, _) = call(
+            &app,
+            authorized("GET", "/api/v1/account", &bobs_session, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bob is signed out");
+        // The mail goes out in a background task; give it up to two seconds.
+        for _ in 0..200 {
+            if !sent.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].email, "bob@example.com");
+            assert_eq!(sent[0].subject, "Two-factor authentication was turned off");
+            assert!(sent[0].body.contains("Hello bob,"), "{}", sent[0].body);
+        }
+        let (status, body) = sign_in_with(&app, "bob", "bob's password").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["session_token"].is_string(), "the password alone now");
+
+        let (status, _, _) = call(&app, authorized("DELETE", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "nothing was on the second time"
+        );
+    }
+
     #[tokio::test]
     async fn only_an_admin_manages_users_and_a_new_role_counts_at_once() {
         let temp = TempDatabase::open();
@@ -6538,15 +7193,21 @@ mod tests {
             keys,
             [
                 "created_at",
+                "disabled",
                 "email",
                 "email_verified",
                 "id",
                 "last_login",
                 "role",
+                "two_factor",
                 "username"
             ]
         );
         assert_eq!(bob["role"], "member");
+        assert_eq!(
+            (&bob["disabled"], &bob["two_factor"]),
+            (&false.into(), &false.into())
+        );
         assert!(bob["created_at"].is_i64());
         let (alice, bob) = (alice["id"].to_string(), bob["id"].to_string());
 

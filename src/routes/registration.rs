@@ -137,6 +137,7 @@ pub async fn create_account(
                 role: if first { Role::Admin } else { Role::Member },
                 created_at: now,
                 last_login: None,
+                disabled_at: None,
             };
             user.user_id = Database::insert_with_connection(conn, &user)?;
             if locale.is_some() {
@@ -462,6 +463,7 @@ mod tests {
             Err(AppErrors::Translation(_)) => "translation error",
             Err(AppErrors::Pages(_)) => "pages error",
             Err(AppErrors::ReadingMode(_)) => "reading mode error",
+            Err(AppErrors::Score(_)) => "score error",
             Err(AppErrors::Library(_)) => "library error",
             Err(AppErrors::Directory(_)) => "directory error",
             Err(AppErrors::Upload(_)) => "upload error",

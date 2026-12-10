@@ -160,7 +160,8 @@ impl Extract for UserMetadata {
     const TABLE: &'static str = "users";
     const KEY: &'static str = "id";
     const COLUMNS: &'static str =
-        "id, username, password_hash, email, email_verified, role, created_at, last_login";
+        "id, username, password_hash, email, email_verified, role, created_at, last_login, \
+        disabled_at";
 }
 
 impl Extract for TOTP {

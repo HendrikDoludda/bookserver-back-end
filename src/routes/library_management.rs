@@ -9,7 +9,7 @@ use crate::{
     data_models::books_model::{
         LibraryChanges, LibrarySummary, NewLibrary, SeriesChanges, SeriesListing, SeriesSummary,
     },
-    database_related_scripts::{db_plan_to_read, db_reading_modes},
+    database_related_scripts::{db_plan_to_read, db_reading_modes, db_series_scores},
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError, MetadataError},
     metadata::providers_for,
@@ -297,8 +297,8 @@ pub async fn change_series(
     .await
 }
 
-/// Deletes a series that holds no books, together with its library links, reading modes and
-/// plans; a series with books is refused.
+/// Deletes a series that holds no books, together with its library links, reading modes, plans and
+/// scores; a series with books is refused.
 pub async fn delete_series(db: Arc<Database>, series_id: i64) -> Result<(), AppErrors> {
     db.transact(move |conn| {
         Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
@@ -312,8 +312,8 @@ pub async fn delete_series(db: Arc<Database>, series_id: i64) -> Result<(), AppE
 }
 
 /// Merges series `series_id` into series `into_id` and answers the kept series as a library's
-/// series list sends it. The merged series' books, libraries, reading modes, plans and keys move
-/// over, its fields fill only what the kept series leaves empty, and it is deleted. Merging a
+/// series list sends it. The merged series' books, libraries, reading modes, plans, scores and keys
+/// move over, its fields fill only what the kept series leaves empty, and it is deleted. Merging a
 /// series into itself is refused.
 pub async fn merge_series(
     db: Arc<Database>,
@@ -352,6 +352,7 @@ pub async fn merge_series(
         }
         db_reading_modes::carry_over(conn, series_id, into_id)?;
         db_plan_to_read::carry_over(conn, series_id, into_id)?;
+        db_series_scores::carry_over(conn, series_id, into_id)?;
         fill_empty_fields(conn, into_id, &kept, &merged)?;
         take_over_keys(conn, series_id, into_id, &kept, &merged)?;
         Database::remove_entry_with_connection(conn, DatabaseTypes::Series, series_id)?;
@@ -1538,6 +1539,58 @@ mod tests {
              the merged series' rows went with it"
         );
         assert!(!plans.iter().any(|(user_id, _, _)| *user_id == carol));
+    }
+
+    #[tokio::test]
+    async fn a_merge_carries_scores_over_and_keeps_the_kept_series_own() {
+        let temp = TempDatabase::open();
+        let merged = add_series_row(&temp, "hellboybprd");
+        let kept = add_series_row(&temp, "Hellboy BPRD");
+        add_book_row(&temp, merged, "/books/lower/v10.cbz");
+        let (alice, bob, carol) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let alice = crate::test_support::insert_user(conn, "alice");
+                let bob = crate::test_support::insert_user(conn, "bob");
+                let carol = crate::test_support::insert_user(conn, "carol");
+                for (user_id, series_id, score) in
+                    [(alice, merged, 6), (bob, merged, 2), (bob, kept, 9)]
+                {
+                    conn.execute(
+                        "INSERT INTO series_scores (user_id, series_id, score) \
+                         VALUES (?1, ?2, ?3)",
+                        rusqlite::params![user_id, series_id, score],
+                    )
+                    .unwrap();
+                }
+                Ok((alice, bob, carol))
+            })
+            .unwrap();
+
+        merge_series(temp.db.clone(), kept, merged).await.unwrap();
+
+        let scores: Vec<(i64, i64, i64)> = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT user_id, series_id, score FROM series_scores \
+                         ORDER BY user_id, series_id",
+                    )
+                    .unwrap()
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(
+            scores,
+            [(alice, kept, 6), (bob, kept, 9)],
+            "alice's score moved over; bob's own for the kept series stayed; the merged series' \
+             rows went with it"
+        );
+        assert!(!scores.iter().any(|(user_id, _, _)| *user_id == carol));
     }
 
     #[tokio::test]

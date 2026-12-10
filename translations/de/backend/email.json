@@ -22,5 +22,9 @@
   "email_changed": {
     "subject": "Deine E-Mail-Adresse wurde geändert",
     "body": "Hallo {username},\n\ndie E-Mail-Adresse deines Kontos auf deinem Buchserver ist jetzt {new_email}. Codes und E-Mails gehen ab jetzt dorthin.\n\nWenn du diese Änderung nicht vorgenommen hast, sag sofort dem Admin deines Servers Bescheid.\n"
+  },
+  "two_factor_removed": {
+    "subject": "Die Zwei-Faktor-Authentifizierung wurde ausgeschaltet",
+    "body": "Hallo {username},\n\nein Admin deines Buchservers hat die Zwei-Faktor-Authentifizierung für dein Konto ausgeschaltet und es auf allen Geräten abgemeldet: Du meldest dich jetzt nur noch mit deinem Passwort an.\n\nIn den Einstellungen der App kannst du sie wieder einschalten. Wenn du darum nicht gebeten hast, sag sofort dem Admin deines Servers Bescheid.\n"
   }
 }
