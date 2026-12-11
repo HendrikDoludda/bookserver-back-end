@@ -6,6 +6,8 @@
 | `certbot-mac` | `brew install certbot` |
 | `certbot-linux` | `sudo apt install certbot` |
 | `certificate` | `sudo certbot certonly --standalone -d PASTE_DOMAIN --deploy-hook "install -d -o $USER -m 700 $HOME/bookserver-tls && install -o $USER -m 600 \"\$RENEWED_LINEAGE/fullchain.pem\" $HOME/bookserver-tls/cert.pem && install -o $USER -m 600 \"\$RENEWED_LINEAGE/privkey.pem\" $HOME/bookserver-tls/key.pem"` |
+| `lan-ip-mac` | `ipconfig getifaddr en0` |
+| `lan-ip-linux` | `hostname -I` |
 | `renew-mac` | `sudo sh -c "crontab -l > /var/root/crontab.new 2>/dev/null; echo '17 3 * * * $(command -v certbot) renew --quiet' >> /var/root/crontab.new && crontab /var/root/crontab.new && rm /var/root/crontab.new"` |
 | `run` | `BIND_ADDRESS=0.0.0.0 TLS_CERT_FILE=$HOME/bookserver-tls/cert.pem TLS_KEY_FILE=$HOME/bookserver-tls/key.pem cargo run` |
 
@@ -19,4 +21,5 @@
 7. On Linux, the certbot package renews by itself. On macOS, add the renewal to root's crontab, once — [`renew-mac`](#commands). The server reads the files again once a day.
 8. If Tailscale served the server, turn that off — [`serve-off`](tailscale.md#commands): it forwards plain HTTP, and the server now answers HTTPS only.
 9. Start the server — [`run`](#commands). The downloaded server takes the same settings before `./bookserver`; in Docker, see [`run-https`](docker.md#commands) with `PASTE_CERT_FOLDER` as `~/bookserver-tls`. The log says `Starting server on https://0.0.0.0:8080`. If macOS asks whether to accept incoming connections, allow them.
-10. In the app, the server's address is `https://PASTE_DOMAIN`. At home that works only if the router reaches its own public address (NAT loopback).
+10. Find the server's LAN address, the one step 2 reserved — [`lan-ip-mac`](#commands) (`en0` is the Mac's first network port; try `en1` if it prints nothing) or [`lan-ip-linux`](#commands) (its first address).
+11. In the app, the server address is `https://PASTE_DOMAIN`, and the local address `https://` followed by that LAN address, `:` and the server's `PORT` — such as `https://192.168.1.20:8080`. At home the app connects to the local one, checked against the domain's certificate; without it, home works only if the router reaches its own public address (NAT loopback).

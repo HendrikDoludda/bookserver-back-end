@@ -6,7 +6,7 @@ The app connects to its main server, as today, and to more servers added from it
 with a sign-in of its own.
 
 ## Build
-- [ ] 3 h · One secure-storage record per server — its origin, device id and session tokens — with the main one marked; the one record kept today becomes the main server's on the first start after the update [FE]
+- [ ] 3 h · One secure-storage record per server — its origin, its [local address](103-local-and-remote-addresses.md), device id and session tokens — with the main one marked; the one record kept today becomes the main server's on the first start after the update [FE]
 - [ ] 4 h · One session per server, each with an API client of its own, so one server's tokens never reach another; every screen takes the session of the server it shows [FE]
 - [ ] 3 h · Add a server: its address, checked as the main server's is, then its sign-in [FE]
 - [ ] 3 h · Switch servers, from where the server-list decision puts them; each opens its own library grid [FE]

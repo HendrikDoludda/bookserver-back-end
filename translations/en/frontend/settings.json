@@ -1,12 +1,31 @@
 {
+  "address_changed": "The server address changed. Sign in at the new one.",
+  "@address_changed": "On the login screen after the user changed the server address in Settings, which signed them out.",
+  "change_public": "Sign out and change",
+  "@change_public": "Saves a new server address in Settings; the user is signed out first.",
+  "change_public_downloads": {
+    "one": "Changing it signs you out and deletes the {count} book downloaded from this server, as the app can't read it at another address.",
+    "other": "Changing it signs you out and deletes the {count} books downloaded from this server, as the app can't read them at another address.",
+    "@other": "Above the new server address in Settings while books downloaded from the server are on this device; {count} is how many."
+  },
+  "change_public_explanation": "Changing it signs you out; then you sign in at the new address.",
+  "@change_public_explanation": "Above the new server address in Settings.",
   "device_language": "Device language",
   "device_language_explanation": "Follows your device's language where the server offers it.",
   "@device_language_explanation": "Under \"Device language\" in the language list: the choice of someone who hasn't picked a language.",
   "handedness": "Handedness",
   "@handedness": "Phones and tablets only: the reader's buttons move to the side of the hand holding the device.",
+  "in_use": "In use",
+  "@in_use": "Beside the address the app connects to at the moment; it can't be changed while in use.",
   "language": "Language",
   "left_handed": "Left-handed",
+  "local_address": "Local address",
+  "@local_address": "The server's address on the home network, which the app uses at home.",
+  "no_local_address": "None",
+  "@no_local_address": "Under \"Local address\" while the server has none; tapping it adds one.",
   "reload": "Reload",
   "right_handed": "Right-handed",
+  "server": "Server",
+  "@server": "Heading of the section with the server's addresses.",
   "title": "Settings"
 }

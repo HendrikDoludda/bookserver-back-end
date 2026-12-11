@@ -21,4 +21,4 @@ open internet lives in [54](54-public-hosting.md).
 - [ ] 1.5 h · At start, check that the stored two-factor secrets open with the key derived from `token_signing_key`, and stop with an error naming that setting when one doesn't — a changed key otherwise locks every two-factor user out without a word [BE]
 - [ ] ? h · A way to change `token_signing_key` that first re-encrypts every stored two-factor secret under the new key [BE]
 - [ ] ? h · Check by hand: `ls -l` shows `-rw-------` on the SQLite file, and another local user can't read it
-- [ ] 0.25 h · Check by hand: after the dependency update, a CBZ and an EPUB still open and turn pages, and the test mail arrives
+- [x] 0.25 h · Check by hand: after the dependency update, a CBZ and an EPUB still open and turn pages, and the test mail arrives

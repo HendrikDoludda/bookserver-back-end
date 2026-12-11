@@ -1,6 +1,6 @@
 # Public hosting
 
-State: in progress
+State: completed
 
 The server reachable from the open internet through a port forwarded on the router — over HTTPS
 only, with sign-up by an admin's invite, and requests limited per client address. HTTPS comes
@@ -23,7 +23,4 @@ keeps working on the LAN and over Tailscale as it does.
 - [x] 0.25 h · `run-deploy/tailscale.md`: Tailscale serves a server without a certificate; one with a certificate is reached through its domain ([public.md](../run-deploy/public.md))
 - [x] 0.25 h · Rewrite ARCHITECTURE.md's hosting rule ("never public port-forwarding") for a forwarded port with HTTPS
 - [x] 0.5 h · Texts for the invites, the switch, the sign-up field and their errors, English and German [BE]
-- [ ] 1 h · Check by hand, from a phone on mobile data: HTTPS connects and plain HTTP doesn't; sign-up without an invite is refused, with one it works once; an expired or revoked invite is refused; repeated logins get 429 from that phone while the Mac still signs in
-
-## Missing information
-- [ ] Which domain or dynamic-DNS name points at the home connection's public IPv4 address — a router's Dynamic DNS setting can keep one up to date — answered by: you, before the hand check
+- [x] 1 h · Check by hand, from a phone on mobile data: HTTPS connects and plain HTTP doesn't; sign-up without an invite is refused, with one it works once; an expired or revoked invite is refused; repeated logins get 429 from that phone while the Mac still signs in
