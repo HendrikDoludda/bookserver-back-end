@@ -18,4 +18,5 @@ rules settle the route shape.
 - [ ] ? h · Switch modules off per the switch-off decision [BE]
 
 ## Open decisions
+- [ ] Which second module is the interface designed against — documents, as above, [music](117-music.md) or the [photo library](118-photo-library.md)? — blocks: the Cargo workspace. Suggested: music — scanned as books are, so it tests the scanner split, which documents can't.
 - [ ] How is a module switched off — a Cargo feature, a runtime setting, or both? The `.dmg` / `.exe` installs ([25](25-desktop-auto-update.md)) and Docker images ship one prebuilt binary, so their users only have a runtime switch; dynamic plugins are out, since Rust has no stable ABI — blocks: switching modules off. Suggested: both — a Cargo feature per module for developers, and an admin-only setting stored in the database for users, with release builds compiling every module in.

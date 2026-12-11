@@ -70,12 +70,16 @@
 | Volume descriptions from Hardcover | Phase 2 | not started | [115-hardcover-volumes](features/115-hardcover-volumes.md) |
 | Reading statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
+| Per-library permissions | Phase 2 | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
+| Audiobooks | Phase 2 | not started | [116-audiobooks](features/116-audiobooks.md) |
+| Music | Phase 2 | blocked | [117-music](features/117-music.md) |
+| Photo library | Phase 2 | blocked | [118-photo-library](features/118-photo-library.md) |
+| Music, audiobooks and photos from media servers | Phase 2 | blocked | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |
 | Hide sensitive items from default views | optional | not started | [67-hide-sensitive-items](features/67-hide-sensitive-items.md) |
 | Per-user visibility of sensitive items | optional | not started | [68-sensitive-per-user-visibility](features/68-sensitive-per-user-visibility.md) |
 | Blurred covers for sensitive items | optional | not started | [69-blurred-sensitive-covers](features/69-blurred-sensitive-covers.md) |
 | Thumbnails | optional | not started | [91-thumbnails](features/91-thumbnails.md) |
-| Per-library permissions | optional | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
 | Bugfixes | ongoing | in progress | [99-bugfixes](features/99-bugfixes.md) |
