@@ -25,6 +25,32 @@ pub struct HandedResetCode {
     pub expires_at: i64,
 }
 
+/// `POST /api/v1/invites`' answer: the invite's code, shown this once, and when it stops working,
+/// in unix seconds. No `Debug`: it carries the code.
+#[derive(Serialize)]
+pub struct NewInvite {
+    pub id: i64,
+    pub code: String,
+    pub expires_at: i64,
+}
+
+/// An invite nobody signed up with yet, as `GET /api/v1/invites` lists it — never its code.
+/// `created_by` is the username of the admin who made it; times are unix seconds.
+#[derive(Debug, Serialize)]
+pub struct OpenInvite {
+    pub id: i64,
+    pub created_by: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+/// `GET` and `PUT /api/v1/settings/sign_up`: whether anyone may sign up, or only someone with an
+/// invite.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignUpSettings {
+    pub open: bool,
+}
+
 /// `PATCH /api/v1/users/{id}`: a field that is left out stays as it is.
 #[derive(Debug, Deserialize)]
 pub struct UserChanges {

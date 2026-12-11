@@ -1,6 +1,6 @@
 # Series checkpoints
 
-State: in progress
+State: completed
 
 Admins mark the place in a volume where an arc or a sub-arc of the series starts: a checkpoint
 with a name and a short description. A Checkpoints tab beside the series' volumes lists them in
@@ -19,4 +19,4 @@ story order, sub-arcs beneath their arc, so a series' arcs read as a timeline.
 - [x] 2.5 h · "Add checkpoint" in the reader's controls for admins, not in the contents list: name, description and arc, at the page — or a flowing EPUB's block, with its block count — on screen, as "Add chapter" starts at it ([15](15-book-chapters.md)); the only way to add one to a flowing EPUB [FE]
 - [x] 2 h · Edit and remove a checkpoint in the Checkpoints tab for admins: name, description, arc, and a page-based volume's page; removing an arc asks first and names the sub-arcs that go with it [FE]
 - [x] 0.5 h · Texts for the tabs, the dialogs and their errors, English and German [BE]
-- [ ] 0.5 h · Check by hand: arcs and sub-arcs added in the tab and in the reader, a flowing EPUB's among them, show in story order for another user; a tap opens the right place; removing an arc takes its sub-arcs after the warning; merging the series keeps them; they are gone once their volume leaves the catalog, and its arcs' sub-arcs in other volumes stay as arcs
+- [x] 0.5 h · Check by hand: arcs and sub-arcs added in the tab and in the reader, a flowing EPUB's among them, show in story order for another user; a tap opens the right place; removing an arc takes its sub-arcs after the warning; merging the series keeps them; they are gone once their volume leaves the catalog, and its arcs' sub-arcs in other volumes stay as arcs

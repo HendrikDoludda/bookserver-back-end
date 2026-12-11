@@ -1,6 +1,6 @@
 # Version check
 
-State: in progress
+State: completed
 
 The server says which API versions it serves, so an app that is too new or too old for it says
 "Update the server" or "Update the app" instead of failing with odd errors.
@@ -12,4 +12,4 @@ The server says which API versions it serves, so an app that is too new or too o
 - [x] 0.25 h · Text for that screen's Try again, English and German [BE]
 - [x] 0.25 h · ARCHITECTURE.md: the current API version rises with every change an app relies on — a new route, field or parameter — and the app's version with it; the oldest rises only when the server stops serving an older shape
 - [x] 0.5 h · Texts for both messages, English and German [BE]
-- [ ] 0.5 h · Check by hand: a debug build that claims a newer API version shows "Update the server", one that claims an older version than the oldest shows "Update the app"
+- [x] 0.5 h · Check by hand: a debug build that claims a newer API version shows "Update the server", one that claims an older version than the oldest shows "Update the app"

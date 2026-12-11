@@ -1,6 +1,6 @@
 # Active sessions
 
-State: in progress
+State: completed
 
 A user sees where they are logged in — device, platform, last use — and can end any one of
 those sessions. The `sessions` table already stores these columns.
@@ -11,4 +11,4 @@ those sessions. The `sessions` table already stores these columns.
 - [x] 3 h · "Signed-in devices" in Settings' Account section: each session with its device, platform and last use, and Sign out, asking first, on all but this device's [FE]
 - [x] 1.5 h · The app sends the device's own name as `device_name`, through `device_info_plus` — the computer's name, the phone's name from its settings (Android's maker and model before 7.1, iOS's bare "iPhone"/"iPad"), the browser's on the web page, Linux's host name — else the OS name [FE]
 - [x] 0.5 h · Texts for the screen and its question, English and German [BE]
-- [ ] 0.5 h · Check by hand: the app lists the admin web page's session, which has no Settings of its own; ending one signs it out at its next step; this device has no End
+- [x] 0.5 h · Check by hand: the app lists the admin web page's session, which has no Settings of its own; ending one signs it out at its next step; this device has no End

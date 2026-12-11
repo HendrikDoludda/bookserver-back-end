@@ -612,7 +612,7 @@ mod tests {
             matches!(
                 login(&temp, "bob", "wrong password").await,
                 Err(AppErrors::Authentication(
-                    AuthenticationError::IncorrectCredentials
+                    AuthenticationError::IncorrectCredentials(_)
                 ))
             ),
             "only the right password learns the account is disabled"
@@ -813,6 +813,16 @@ mod tests {
                         conn.execute(sql, [user, other]).unwrap();
                     }
                 }
+                for (code_hash, made_by, used_by) in
+                    [("a", alice, None), ("b", bob, None), ("c", alice, Some(bob))]
+                {
+                    conn.execute(
+                        "INSERT INTO invites (code_hash, created_by, created_at, expires_at, \
+                         used_by) VALUES (?1, ?2, 0, 1, ?3)",
+                        params![code_hash, made_by, used_by],
+                    )
+                    .unwrap();
+                }
                 Ok(())
             })
             .unwrap();
@@ -845,12 +855,13 @@ mod tests {
                     .unwrap())
             })
             .unwrap();
+        let mut listed: BTreeSet<(String, String)> = tables
+            .iter()
+            .map(|table| (table.to_string(), "CASCADE".to_string()))
+            .collect();
+        listed.insert(("invites".to_string(), "CASCADE".to_string()));
         assert_eq!(
-            referencing,
-            tables
-                .iter()
-                .map(|table| (table.to_string(), "CASCADE".to_string()))
-                .collect(),
+            referencing, listed,
             "every table that references users is listed here, and cascades"
         );
 
@@ -860,6 +871,23 @@ mod tests {
             assert_eq!(rows_of(&temp, table, bob), 0, "{table}");
             assert_eq!(rows_of(&temp, table, alice), 1, "{table}");
         }
+        let invites: Vec<String> = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .prepare("SELECT code_hash FROM invites ORDER BY code_hash")
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(
+            invites,
+            ["a"],
+            "bob's invites go, and so does the one he signed up with: it frees no sign-up"
+        );
         let left: Vec<i64> = all_users(Arc::clone(&temp.db))
             .await
             .unwrap()

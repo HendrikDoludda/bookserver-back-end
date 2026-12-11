@@ -1,6 +1,6 @@
 # More sort orders
 
-State: in progress
+State: completed
 
 A library's series sort by release year, number of books and score too, besides name and recently
 added, and every order — a series' books' too — runs either way. Extends
@@ -14,4 +14,4 @@ added, and every order — a series' books' too — runs either way. Extends
 - [x] 0.5 h · The direction toggle in a series' books' sort control, kept on the device too [FE]
 - [x] 0.5 h · The A–Z bar shows while names run Z–A too, its letters in the list's order [FE]
 - [x] 0.5 h · Texts for the new orders and the toggle, English and German [BE]
-- [ ] 0.5 h · Check by hand: each order both ways on a library with series missing a year and a score, and a series' books both ways; the choice survives a restart
+- [x] 0.5 h · Check by hand: each order both ways on a library with series missing a year and a score, and a series' books both ways; the choice survives a restart

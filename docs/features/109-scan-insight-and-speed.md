@@ -13,5 +13,5 @@ made faster from measurements on a real library, not guesses.
 - [x] 0.5 h · A log line as a scan ends: its counts, step times, bytes hashed and books per second [BE]
 - [x] 2.5 h · Manage → Scans shows the running scan's book and time, and the last scan's step times, bytes hashed and slowest books [FE]
 - [x] 0.5 h · Texts for the new fields, English and German [BE]
-- [ ] 1 h · Measure by hand: a release build scans your library — 300 to 400 GB on an SSD — from an empty catalog, then again unchanged; the step times add up to about each scan's total
+- [x] 1 h · Measure by hand: a release build scans your library — 300 to 400 GB on an SSD — from an empty catalog, then again unchanged; the step times add up to about each scan's total
 - [ ] 10 h · Once the measurement shows hashing or the covers of CBZ, EPUB and image-folder books taking most of a first scan: worker threads hash and read the details and covers of new and changed books while one writer stores them, in the order the walk found them, so moved and duplicate files end as they do today; PDF covers stay one at a time, as pdfium-render's lock (`thread_safe`) sequences every PDFium call; the stall watchdog hears every worker [BE]

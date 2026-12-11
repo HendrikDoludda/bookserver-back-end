@@ -1,6 +1,6 @@
 # Account removal and recovery by admins
 
-State: in progress
+State: completed
 
 Admins disable or delete an account, and help a user who forgot their password or lost their
 two-factor phone — in Manage → Users, without email and without hand-run SQL.
@@ -16,4 +16,4 @@ two-factor phone — in Manage → Users, without email and without hand-run SQL
 - [x] 3 h · Manage → Users, per account: disable and enable, and delete, asking first and naming what goes; reset password, showing the code once with a copy button, and turn two-factor off, asking first — none of them on your own account [FE]
 - [x] 1 h · The password reset screen takes a code from an admin: "I have a code" goes straight to the code and the new password, with the address typed there, and asks for no mail [FE]
 - [x] 0.5 h · Texts for the actions, their questions and errors, English and German [BE]
-- [ ] 1 h · Check by hand: a disabled account is signed out on its phone and can't sign in, enabled again it can; a deleted account's progress is gone; a code from an admin resets a password on a server without email; two-factor turned off lets its user sign in with the password alone; Manage offers no disable or delete on your own account
+- [x] 1 h · Check by hand: a disabled account is signed out on its phone and can't sign in, enabled again it can; a deleted account's progress is gone; a code from an admin resets a password on a server without email; two-factor turned off lets its user sign in with the password alone; Manage offers no disable or delete on your own account

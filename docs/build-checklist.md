@@ -3,7 +3,7 @@
 | Feature | Tier | State | Doc |
 |---|---|---|---|
 | Book chapters | F1 | completed | [15-book-chapters](features/15-book-chapters.md) |
-| EPUB reading improvements | F1 | in progress | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
+| EPUB reading improvements | F1 | completed | [16-epub-reading-improvements](features/16-epub-reading-improvements.md) |
 | Sidebar and home shortcuts | F1 | completed | [19-sidebar-and-home-shortcuts](features/19-sidebar-and-home-shortcuts.md) |
 | Offline download | F1 | completed | [39-offline-download](features/39-offline-download.md) |
 | Series page layout | F1 | completed | [44-series-page-layout](features/44-series-page-layout.md) |
@@ -13,8 +13,8 @@
 | Reading mode per library | F1 | completed | [89-reading-mode-per-library](features/89-reading-mode-per-library.md) |
 | Next volume button | F1 | completed | [100-next-volume](features/100-next-volume.md) |
 | Account changes in the app | F1 | completed | [101-account-changes-in-app](features/101-account-changes-in-app.md) |
-| More sort orders | F1 | in progress | [104-more-sort-orders](features/104-more-sort-orders.md) |
-| Own series scores | F1 | in progress | [107-own-series-scores](features/107-own-series-scores.md) |
+| More sort orders | F1 | completed | [104-more-sort-orders](features/104-more-sort-orders.md) |
+| Own series scores | F1 | completed | [107-own-series-scores](features/107-own-series-scores.md) |
 | Read state | 3 | completed | [02-read-state](features/02-read-state.md) |
 | Metadata enrichment | 3 | completed | [09-metadata-enrichment](features/09-metadata-enrichment.md) |
 | Search | 3 | completed | [11-search](features/11-search.md) |
@@ -38,19 +38,19 @@
 | Translation editor | 4 | completed | [56-translation-editor](features/56-translation-editor.md) |
 | Bulk upload | 4 | completed | [60-bulk-upload](features/60-bulk-upload.md) |
 | Folder picker for uploads | 4 | completed | [61-folder-picker](features/61-folder-picker.md) |
-| Packaging & deployment | 5 | not started | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
-| Safe schema upgrades | 5 | in progress | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
+| Packaging & deployment | 5 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
+| Safe schema upgrades | 5 | completed | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |
-| Public hosting | 5 | not started | [54-public-hosting](features/54-public-hosting.md) |
+| Public hosting | 5 | in progress | [54-public-hosting](features/54-public-hosting.md) |
 | Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
-| Series checkpoints | 5 | in progress | [102-series-checkpoints](features/102-series-checkpoints.md) |
-| Account removal and recovery by admins | 5 | in progress | [110-admin-account-controls](features/110-admin-account-controls.md) |
-| Version check | 5 | in progress | [111-version-check](features/111-version-check.md) |
+| Series checkpoints | 5 | completed | [102-series-checkpoints](features/102-series-checkpoints.md) |
+| Account removal and recovery by admins | 5 | completed | [110-admin-account-controls](features/110-admin-account-controls.md) |
+| Version check | 5 | completed | [111-version-check](features/111-version-check.md) |
 | Scan insight & speed | 5 | in progress | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Email & notifications | cross-cutting | completed | [14-email-and-notifications](features/14-email-and-notifications.md) |
-| Active sessions | cross-cutting | in progress | [51-active-sessions](features/51-active-sessions.md) |
-| Security audit log | cross-cutting | not started | [55-security-audit-log](features/55-security-audit-log.md) |
+| Active sessions | cross-cutting | completed | [51-active-sessions](features/51-active-sessions.md) |
+| Security audit log | cross-cutting | in progress | [55-security-audit-log](features/55-security-audit-log.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
 | Collaborative documents | Phase 2 | blocked | [21-documents](features/21-documents.md) |
 | PDF annotations | Phase 2 | not started | [22-pdf-annotations](features/22-pdf-annotations.md) |

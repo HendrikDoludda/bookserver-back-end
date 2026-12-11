@@ -116,11 +116,13 @@ pub(crate) fn archive_pages<R: Read + Seek>(
 ) -> Vec<(String, &'static str)> {
     let mut pages: Vec<(String, &'static str)> = archive
         .file_names()
+        // A name zip can't decode couldn't be opened by name either.
+        .filter_map(Result::ok)
         // macOS adds a `__MACOSX` folder of `._` copies to the archives it makes.
         .filter(|name| !name.ends_with('/') && !name.split('/').any(|part| part == "__MACOSX"))
         .filter_map(|name| {
             let media_type = page_media_type(name.rsplit('/').next().unwrap_or_default())?;
-            Some((name.to_string(), media_type))
+            Some((name.into_owned(), media_type))
         })
         .collect();
     pages.sort_by(|a, b| natural_order(&a.0, &b.0));

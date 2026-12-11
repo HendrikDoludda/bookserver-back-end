@@ -193,6 +193,36 @@ fn listen_address_from(
     Ok(SocketAddr::new(address, port))
 }
 
+/// The certificate the server answers HTTPS with, and its private key, as PEM files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TlsFiles {
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+/// `TLS_CERT_FILE` and `TLS_KEY_FILE`. `Ok(None)` when neither is set, so the server speaks plain
+/// HTTP; only one of them set is an error. Whether the files hold a usable certificate is checked
+/// when they are loaded (`Certificate::load`).
+pub fn get_tls_files() -> Result<Option<TlsFiles>, ApplicationSetUpErrors> {
+    tls_files_from(|name| env::var(name).ok())
+}
+
+/// Reads through `lookup` for the same reason `email_config_from` does: tests pass their own.
+fn tls_files_from(
+    lookup: impl Fn(&'static str) -> Option<String>,
+) -> Result<Option<TlsFiles>, ApplicationSetUpErrors> {
+    let setting = |name: &'static str| {
+        lookup(name)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from)
+    };
+    match (setting("TLS_CERT_FILE"), setting("TLS_KEY_FILE")) {
+        (Some(certificate), Some(key)) => Ok(Some(TlsFiles { certificate, key })),
+        (None, None) => Ok(None),
+        _ => Err(ApplicationSetUpErrors::IncompleteTlsSettings),
+    }
+}
+
 /// Reads the `SMTP_*` settings. `Ok(None)` means email is off because `SMTP_HOST` isn't
 /// set; a half-filled configuration is an error, so a typo can't silently switch email off.
 pub fn get_email_config() -> Result<Option<EmailConfig>, ApplicationSetUpErrors> {
@@ -548,6 +578,54 @@ mod tests {
                     Err(ApplicationSetUpErrors::InvalidSetting("PORT"))
                 ),
                 "{port}"
+            );
+        }
+    }
+
+    fn tls(settings: &[(&'static str, &str)]) -> Result<Option<TlsFiles>, ApplicationSetUpErrors> {
+        let settings: HashMap<&str, String> = settings
+            .iter()
+            .map(|(name, value)| (*name, value.to_string()))
+            .collect();
+        tls_files_from(|name| settings.get(name).cloned())
+    }
+
+    #[test]
+    fn without_certificate_settings_the_server_speaks_plain_http() {
+        for settings in [vec![], vec![("TLS_CERT_FILE", " "), ("TLS_KEY_FILE", "")]] {
+            assert_eq!(tls(&settings).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn both_certificate_settings_name_its_files() {
+        let files = tls(&[
+            ("TLS_CERT_FILE", "/etc/bookserver/fullchain.pem"),
+            ("TLS_KEY_FILE", "/etc/bookserver/privkey.pem"),
+        ])
+        .unwrap();
+        assert_eq!(
+            files,
+            Some(TlsFiles {
+                certificate: PathBuf::from("/etc/bookserver/fullchain.pem"),
+                key: PathBuf::from("/etc/bookserver/privkey.pem"),
+            })
+        );
+    }
+
+    #[test]
+    fn one_certificate_setting_without_the_other_is_refused() {
+        for settings in [
+            vec![("TLS_CERT_FILE", "cert.pem")],
+            vec![("TLS_KEY_FILE", "key.pem")],
+            vec![("TLS_CERT_FILE", "cert.pem"), ("TLS_KEY_FILE", "  ")],
+        ] {
+            assert!(
+                matches!(
+                    tls(&settings),
+                    Err(ApplicationSetUpErrors::IncompleteTlsSettings)
+                ),
+                "{settings:?}"
             );
         }
     }

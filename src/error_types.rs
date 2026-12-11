@@ -235,14 +235,28 @@ pub enum RoutingErrors {
     TcpListenerCreationFailed(#[source] std::io::Error),
 }
 
+/// Why the certificate files can't serve HTTPS; each names the setting to fix.
+#[derive(Error, Debug)]
+pub enum CertificateError {
+    #[error("the file {0} names can't be read: {1}")]
+    Unreadable(&'static str, std::io::Error),
+    #[error("the file TLS_CERT_FILE names holds no certificate in PEM format")]
+    NoCertificate,
+    #[error("the file TLS_KEY_FILE names holds no private key in PEM format")]
+    NoKey,
+    #[error("the key in TLS_KEY_FILE can't serve the certificate in TLS_CERT_FILE: {0}")]
+    Unusable(rustls::Error),
+}
+
 #[derive(Error, Debug)]
 pub enum AuthenticationError {
     #[error("Username already taken")]
     UsernameTaken,
     #[error("Email already taken")]
     EmailTaken,
+    /// With the account the name belongs to, if any, for the audit log; no answer carries it.
     #[error("Wrong email/username or password")]
-    IncorrectCredentials,
+    IncorrectCredentials(Option<i64>),
     #[error("Expired Session and Refresh Token")]
     ExpiredSession,
     #[error("Unauthorized session")]
@@ -299,6 +313,14 @@ pub enum AuthenticationError {
     AccountDisabled,
     #[error("An admin can't do this to their own account")]
     OwnAccount,
+    #[error("The listener passed no client address, so the request can't be counted against its client's limit")]
+    NoClientAddress,
+    #[error("Sign-up is by invite only, and no invite code was given")]
+    InviteRequired,
+    #[error("The invite code is unknown, used up or expired")]
+    InvalidInvite,
+    #[error("There is no unused invite with this id")]
+    InviteNotFound,
 }
 
 impl AuthenticationError {
@@ -306,7 +328,7 @@ impl AuthenticationError {
         match self {
             AuthenticationError::UsernameTaken => (StatusCode::CONFLICT, "username_taken"),
             AuthenticationError::EmailTaken => (StatusCode::CONFLICT, "email_taken"),
-            AuthenticationError::IncorrectCredentials => {
+            AuthenticationError::IncorrectCredentials(_) => {
                 (StatusCode::UNAUTHORIZED, "incorrect_credentials")
             }
             AuthenticationError::ExpiredSession | AuthenticationError::UnauthorizedSession => {
@@ -346,6 +368,9 @@ impl AuthenticationError {
             AuthenticationError::LastAdmin => (StatusCode::CONFLICT, "last_admin"),
             AuthenticationError::AccountDisabled => (StatusCode::FORBIDDEN, "account_disabled"),
             AuthenticationError::OwnAccount => (StatusCode::CONFLICT, "own_account"),
+            AuthenticationError::InviteRequired => (StatusCode::FORBIDDEN, "invite_required"),
+            AuthenticationError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
+            AuthenticationError::InviteNotFound => (StatusCode::NOT_FOUND, "invite_not_found"),
             AuthenticationError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             AuthenticationError::DatabaseSearchFailure
             | AuthenticationError::FailedDataStoring
@@ -353,7 +378,8 @@ impl AuthenticationError {
             | AuthenticationError::ErrorHashingData
             | AuthenticationError::TokenLifetimeCalculationFailed
             | AuthenticationError::StringToPasswordHashConversionFailed
-            | AuthenticationError::TotpFailure => INTERNAL,
+            | AuthenticationError::TotpFailure
+            | AuthenticationError::NoClientAddress => INTERNAL,
         }
     }
 }
@@ -911,6 +937,8 @@ pub enum ApplicationSetUpErrors {
     InvalidSigningKey,
     #[error("secrets.toml could not be restricted to its owner")]
     SecretsPermissionFailure,
+    #[error("TLS_CERT_FILE and TLS_KEY_FILE must be set together")]
+    IncompleteTlsSettings,
 }
 
 #[cfg(test)]
@@ -934,7 +962,7 @@ mod tests {
         use AuthenticationError as Auth;
         vec![
             (
-                Auth::IncorrectCredentials.into(),
+                Auth::IncorrectCredentials(Some(1)).into(),
                 StatusCode::UNAUTHORIZED,
                 "incorrect_credentials",
             ),
@@ -1012,6 +1040,21 @@ mod tests {
                 "account_disabled",
             ),
             (Auth::OwnAccount.into(), StatusCode::CONFLICT, "own_account"),
+            (
+                Auth::InviteRequired.into(),
+                StatusCode::FORBIDDEN,
+                "invite_required",
+            ),
+            (
+                Auth::InvalidInvite.into(),
+                StatusCode::FORBIDDEN,
+                "invalid_invite",
+            ),
+            (
+                Auth::InviteNotFound.into(),
+                StatusCode::NOT_FOUND,
+                "invite_not_found",
+            ),
             (
                 Auth::MismatchingPasswords.into(),
                 StatusCode::BAD_REQUEST,
@@ -1460,6 +1503,7 @@ mod tests {
             Auth::TokenLifetimeCalculationFailed.into(),
             Auth::StringToPasswordHashConversionFailed.into(),
             Auth::TotpFailure.into(),
+            Auth::NoClientAddress.into(),
             EmailErrors::SMTPConnectionFailed.into(),
             EmailErrors::ClientBuilderFailed.into(),
             EmailErrors::SendingFailure.into(),
@@ -1515,7 +1559,7 @@ mod tests {
             }
         }
 
-        let other: AppErrors = AuthenticationError::IncorrectCredentials.into();
+        let other: AppErrors = AuthenticationError::IncorrectCredentials(None).into();
         assert!(
             !other.into_response().headers().contains_key(RETRY_AFTER),
             "only a 429 says when to retry"

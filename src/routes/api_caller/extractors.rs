@@ -3,12 +3,19 @@
 //! another scheme, an unknown or expired token — gets the same 401; a non-admin gets 403. Taken as
 //! `Option<AuthSession>`, by a route that answers everyone, such a failure is no session instead.
 //! `JsonBody`, `PathParams` and `QueryParams` read the body, the path and the query string,
-//! and answer 400 `invalid_request` for what they can't read.
+//! and answer 400 `invalid_request` for what they can't read. `ClientAddress` is the address the
+//! request came from; `AuthPace` counts the request against its client's limit.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    convert::Infallible,
+    fmt::{self, Display, Formatter},
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 use axum::{
-    extract::{FromRef, FromRequest, FromRequestParts, Path, Query, Request},
+    extract::{ConnectInfo, FromRef, FromRequest, FromRequestParts, Path, Query, Request},
     http::{header::AUTHORIZATION, request::Parts, HeaderMap},
     Json,
 };
@@ -24,7 +31,7 @@ use crate::{
     models::{
         LoginChallenge, QuerySeparator, Role, Sessions, SessionsDatabaseColumns, UserMetadata,
     },
-    routes::auth::hash_token,
+    routes::{auth::hash_token, rate_limit::AuthLimits},
 };
 
 /// A JSON request body: axum's `Json`, but malformed JSON, a missing or mistyped field and a
@@ -44,6 +51,57 @@ where
             .await
             .map_err(|_| AppErrors::InvalidRequest)?;
         Ok(JsonBody(body))
+    }
+}
+
+/// The address of the client a request came from, IPv4 written as IPv4 even from an IPv6
+/// listener; `None` when the server wasn't told one, as in the router tests. Never refuses.
+pub struct ClientAddress(pub Option<IpAddr>);
+
+impl<S> FromRequestParts<S> for ClientAddress
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(client_of(parts))
+    }
+}
+
+fn client_of(parts: &Parts) -> ClientAddress {
+    let client = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip().to_canonical());
+    ClientAddress(client)
+}
+
+/// One request counted against its client's pace on the auth routes (`AuthLimits`): 429
+/// `too_many_attempts` with `Retry-After` once the client is over it. The first argument of
+/// its handlers, so a refused request costs no database lookup.
+pub struct AuthPace;
+
+impl<S> FromRequestParts<S> for AuthPace
+where
+    AuthLimits: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = AppErrors;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let ClientAddress(client) = client_of(parts);
+        AuthLimits::from_ref(state).take(client, Instant::now())?;
+        Ok(AuthPace)
+    }
+}
+
+impl Display for ClientAddress {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(address) => address.fmt(formatter),
+            None => formatter.write_str("unknown"),
+        }
     }
 }
 

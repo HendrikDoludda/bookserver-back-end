@@ -32,6 +32,7 @@ use crate::{
     routes::{
         email_helper::{EmailInformation, Mailer},
         email_settings::MailSettings,
+        rate_limit::AuthLimits,
         registration::SetupCode,
         totp_cipher::TotpCipher,
     },
@@ -394,7 +395,8 @@ impl TempDatabase {
     /// Router state on this database, with the given mailer, `TEST_SETUP_CODE`,
     /// `test_cipher()`, [`TempDatabase::covers`] as the cover folder, without PDFium, a scan
     /// worker of its own, no directory watched, and metadata providers at a port nothing listens
-    /// on — a test that looks something up gives its own.
+    /// on — a test that looks something up gives its own — and no limit on the auth routes, whose
+    /// requests here come from no client address.
     pub fn state(&self, mailer: Mailer) -> AppState {
         let covers = Covers::in_folder(self.covers.path(), None).expect("make the cover folder");
         AppState {
@@ -411,6 +413,7 @@ impl TempDatabase {
                 Duration::from_secs(5),
             ),
             metadata_jobs: MetadataJobs::new(),
+            auth_limits: AuthLimits::off(),
         }
     }
 }

@@ -1150,13 +1150,13 @@ mod tests {
         let temp = TempDatabase::open();
         let result: Result<(), AppErrors> = temp.db.setup_new_transaction(|conn| {
             insert_user(conn, "alice");
-            Err(AuthenticationError::IncorrectCredentials.into())
+            Err(AuthenticationError::IncorrectCredentials(None).into())
         });
 
         assert!(matches!(
             result,
             Err(AppErrors::Authentication(
-                AuthenticationError::IncorrectCredentials
+                AuthenticationError::IncorrectCredentials(None)
             ))
         ));
         assert_eq!(count_users(&temp.db), 0);
@@ -1213,13 +1213,13 @@ mod tests {
             .clone()
             .transact(|conn| {
                 insert_user(conn, "bob");
-                Err(AuthenticationError::IncorrectCredentials.into())
+                Err(AuthenticationError::IncorrectCredentials(None).into())
             })
             .await;
         assert!(matches!(
             failed,
             Err(AppErrors::Authentication(
-                AuthenticationError::IncorrectCredentials
+                AuthenticationError::IncorrectCredentials(None)
             ))
         ));
 

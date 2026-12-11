@@ -6,6 +6,7 @@ pub mod directories;
 pub mod email;
 pub mod extractors;
 pub mod helpers;
+pub mod invites;
 pub mod library;
 pub mod locales;
 pub mod metadata;

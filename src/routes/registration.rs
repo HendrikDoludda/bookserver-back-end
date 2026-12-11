@@ -12,7 +12,7 @@ use crate::{
         DeviceInformation, LoginResponse, UserCreationRequest, VerifyEmailRequest,
     },
     database_related_scripts::{
-        db::convert_system_time_to_unix_time, db_email_codes, db_login_throttle, db_users,
+        db::convert_system_time_to_unix_time, db_email_codes, db_invites, db_login_throttle,
     },
     db::Database,
     error_types::{AppErrors, AuthenticationError, DatabaseError},
@@ -27,6 +27,7 @@ use crate::{
             send_code,
         },
         email_helper::{EmailInformation, Mailer},
+        invites::{admission, invite_hash, Admission},
         login::{check_password, device_id_or_new, start_login, CheckedPassword},
         user_settings::check_locale,
     },
@@ -76,9 +77,10 @@ impl SetupCode {
     }
 }
 
-/// Creates an account. The first account must carry the setup code and becomes admin; it, and
-/// every account while email is off, is verified on the spot and logged in. Any other account
-/// gets its code by mail.
+/// Creates an account. The first account must carry the setup code and becomes admin; every
+/// later one needs an open invite, which it uses up, unless an admin opened sign-up. The first,
+/// and every account while email is off, is verified on the spot and logged in; any other gets
+/// its code by mail.
 pub async fn create_account(
     db: Arc<Database>,
     mailer: &Mailer,
@@ -95,12 +97,21 @@ pub async fn create_account(
         device_id,
         platform,
         setup_code: typed_setup_code,
+        invite_code,
         locale,
     } = request;
     check_email(&email)?;
     check_username(&username)?;
     check_new_password(&password, &password_repeat)?;
+    let invite = invite_hash(invite_code.as_deref());
+    let unix_now = convert_system_time_to_unix_time(now);
 
+    // A sign-up that can't get in is refused before the password hash, which costs far more
+    // than this lookup; the transaction checks again.
+    let lookup = invite.clone();
+    Arc::clone(&db)
+        .read(move |conn| admission(conn, lookup.as_deref(), unix_now))
+        .await?;
     let password_hash = hash_secret(password).await?;
     // Hashed before the transaction, which holds only SQL; whether the account is the first,
     // and so needs no code, is only known inside it.
@@ -120,8 +131,9 @@ pub async fn create_account(
             }
             // First, so an address or a name held by an account nobody verified is free again.
             delete_stale_unverified(conn, now)?;
+            let admitted = admission(conn, invite.as_deref(), unix_now)?;
             check_name_and_email_are_free(conn, &email, &username)?;
-            let first = !db_users::any_exists(conn)?;
+            let first = admitted == Admission::First;
             // Required from every address, localhost included: behind `tailscale serve` or
             // another proxy on this machine, every request arrives from 127.0.0.1.
             if first && !setup_code.matches(typed_setup_code.as_deref()) {
@@ -140,6 +152,11 @@ pub async fn create_account(
                 disabled_at: None,
             };
             user.user_id = Database::insert_with_connection(conn, &user)?;
+            if let Admission::Invited(invite_id) = admitted {
+                if !db_invites::use_up(conn, invite_id, user.user_id, unix_now)? {
+                    return Err(AuthenticationError::InvalidInvite.into());
+                }
+            }
             if locale.is_some() {
                 let settings = UserSettings {
                     user_id: user.user_id,
@@ -230,11 +247,12 @@ fn check_name_and_email_are_free(
     Ok(())
 }
 
-/// Deletes an account whose code mail couldn't be sent, so signing up again works. Only
-/// while it is unverified: nobody can have its code yet.
+/// Deletes an account whose code mail couldn't be sent, so signing up again works — with its
+/// invite, opened again. Only while it is unverified: nobody can have its code yet.
 async fn remove_unverified(db: Arc<Database>, user_id: i64) {
     let removed = db
         .transact(move |conn| {
+            db_invites::release_from_unverified(conn, user_id)?;
             Ok(Database::remove_entry_with_connection_based_on_columns::<
                 UserMetadata,
             >(
@@ -320,13 +338,16 @@ mod tests {
 
     use super::*;
     use crate::{
-        data_models::authentication_model::{
-            ConfirmPasswordResetRequest, LoginRequest, SessionTokens,
+        data_models::{
+            authentication_model::{ConfirmPasswordResetRequest, LoginRequest, SessionTokens},
+            users_model::NewInvite,
         },
+        database_related_scripts::db_sign_up_settings,
         error_types::SettingsError,
         routes::{
             auth::hash_token,
             email_codes::CODE_LIFETIME,
+            invites::create_invite,
             login::log_in,
             password_reset::{confirm_reset, send_reset_code},
         },
@@ -353,24 +374,23 @@ mod tests {
             device_id: None,
             platform: "ios".to_string(),
             setup_code: Some(TEST_SETUP_CODE.to_string()),
+            invite_code: None,
             locale: None,
         }
     }
 
+    /// `create_account` on a server whose sign-up is open, as every sign-up was before invites:
+    /// the tests of everything else assume it. The invite tests use `create_as_is`.
     async fn create(
         temp: &TempDatabase,
         mailer: &Mailer,
         request: UserCreationRequest,
         now: SystemTime,
     ) -> Result<SignUpOutcome, AppErrors> {
-        create_account(
-            Arc::clone(&temp.db),
-            mailer,
-            test_setup_code(),
-            request,
-            now,
-        )
-        .await
+        temp.db
+            .setup_new_transaction(|conn| Ok(db_sign_up_settings::set_open(conn, true)?))
+            .unwrap();
+        create_as_is(temp, mailer, request, now).await
     }
 
     /// Signs `username` up with the address `<username>@example.com`.
@@ -451,11 +471,13 @@ mod tests {
                 AuthenticationError::InvalidEmail => "invalid email",
                 AuthenticationError::InvalidUsername => "invalid username",
                 AuthenticationError::PasswordTooShort => "password too short",
-                AuthenticationError::IncorrectCredentials => "incorrect",
+                AuthenticationError::IncorrectCredentials(_) => "incorrect",
                 AuthenticationError::InvalidValidationCode => "invalid code",
                 AuthenticationError::TooManyAttempts { .. } => "too many",
                 AuthenticationError::EmailNotVerified => "unverified",
                 AuthenticationError::InvalidSetupCode => "invalid setup code",
+                AuthenticationError::InviteRequired => "invite required",
+                AuthenticationError::InvalidInvite => "invalid invite",
                 _ => "other auth error",
             },
             Err(AppErrors::Email(_)) => "email error",
@@ -1198,5 +1220,163 @@ mod tests {
             resend(&temp, &mailer, name, now).await;
         }
         assert!(mails(&sent).is_empty());
+    }
+
+    /// `create_account` as the server runs it: once the first account exists, only invites get
+    /// in until an admin opens sign-up.
+    async fn create_as_is(
+        temp: &TempDatabase,
+        mailer: &Mailer,
+        request: UserCreationRequest,
+        now: SystemTime,
+    ) -> Result<SignUpOutcome, AppErrors> {
+        create_account(
+            Arc::clone(&temp.db),
+            mailer,
+            test_setup_code(),
+            request,
+            now,
+        )
+        .await
+    }
+
+    fn invited(username: &str, code: Option<&str>) -> UserCreationRequest {
+        let mut request = request(username, &format!("{username}@example.com"));
+        request.invite_code = code.map(str::to_string);
+        request
+    }
+
+    fn id_of(temp: &TempDatabase, username: &str) -> i64 {
+        temp.db
+            .read_now(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT id FROM users WHERE username = ?1",
+                        [username],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    /// Carol, the first account, and an invite she made.
+    async fn carol_and_an_invite(temp: &TempDatabase) -> NewInvite {
+        let now = SystemTime::now();
+        signed_in(create_as_is(temp, &Mailer::Disabled, invited("carol", None), now).await);
+        create_invite(Arc::clone(&temp.db), id_of(temp, "carol"), now)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_later_sign_up_needs_an_invite_before_its_name_or_address_is_looked_at() {
+        let temp = TempDatabase::open();
+        let now = SystemTime::now();
+        carol_and_an_invite(&temp).await;
+
+        let taken = invited("carol", None);
+        assert_eq!(
+            failure(&create_as_is(&temp, &Mailer::Disabled, taken, now).await),
+            "invite required",
+            "not 'email taken', which would tell a stranger the address has an account"
+        );
+        let wrong = invited("carol", Some("WRONGWRONGWRONG2"));
+        assert_eq!(
+            failure(&create_as_is(&temp, &Mailer::Disabled, wrong, now).await),
+            "invalid invite"
+        );
+        assert_eq!(count(&temp, "SELECT COUNT(*) FROM users"), 1);
+    }
+
+    #[tokio::test]
+    async fn an_invite_signs_one_account_up_and_is_used_up_by_it() {
+        let temp = TempDatabase::open();
+        let now = SystemTime::now();
+        let invite = carol_and_an_invite(&temp).await;
+
+        let bob = invited("bob", Some(&invite.code));
+        signed_in(create_as_is(&temp, &Mailer::Disabled, bob, now).await);
+
+        assert_eq!(account(&temp, "bob"), Some((false, true)));
+        assert_eq!(
+            count(&temp, "SELECT used_by FROM invites"),
+            id_of(&temp, "bob")
+        );
+        let dave = invited("dave", Some(&invite.code));
+        assert_eq!(
+            failure(&create_as_is(&temp, &Mailer::Disabled, dave, now).await),
+            "invalid invite"
+        );
+        assert_eq!(account(&temp, "dave"), None);
+    }
+
+    #[tokio::test]
+    async fn an_invited_sign_up_whose_code_mail_fails_gives_the_invite_back() {
+        let temp = TempDatabase::open();
+        let now = SystemTime::now();
+        let invite = carol_and_an_invite(&temp).await;
+
+        let bob = invited("bob", Some(&invite.code));
+        let failed = create_as_is(&temp, &unreachable_mailer(), bob, now).await;
+
+        assert_eq!(failure(&failed), "email error");
+        assert_eq!(account(&temp, "bob"), None);
+        assert_eq!(
+            count(&temp, "SELECT COUNT(*) FROM invites WHERE used_by IS NULL"),
+            1
+        );
+        let dave = invited("dave", Some(&invite.code));
+        signed_in(create_as_is(&temp, &Mailer::Disabled, dave, now).await);
+    }
+
+    #[tokio::test]
+    async fn of_two_parallel_sign_ups_with_one_invite_one_gets_in_and_the_other_learns_nothing() {
+        let temp = TempDatabase::open();
+        let now = SystemTime::now();
+        let invite = carol_and_an_invite(&temp).await;
+
+        // The same details twice: both pass the check before the password hash, so the
+        // transaction's own order decides what the second one hears.
+        let (first, second) = tokio::join!(
+            create_as_is(
+                &temp,
+                &Mailer::Disabled,
+                invited("bob", Some(&invite.code)),
+                now
+            ),
+            create_as_is(
+                &temp,
+                &Mailer::Disabled,
+                invited("bob", Some(&invite.code)),
+                now
+            ),
+        );
+
+        let mut outcomes = [failure(&first), failure(&second)];
+        outcomes.sort();
+        assert_eq!(
+            outcomes,
+            ["accepted", "invalid invite"],
+            "never 'email taken': the invite is checked first"
+        );
+        assert_eq!(count(&temp, "SELECT COUNT(*) FROM users"), 2);
+    }
+
+    #[tokio::test]
+    async fn while_sign_up_is_open_no_invite_is_needed() {
+        let temp = TempDatabase::open();
+        let now = SystemTime::now();
+        carol_and_an_invite(&temp).await;
+        temp.db
+            .setup_new_transaction(|conn| Ok(db_sign_up_settings::set_open(conn, true)?))
+            .unwrap();
+
+        signed_in(create_as_is(&temp, &Mailer::Disabled, invited("bob", None), now).await);
+        assert_eq!(
+            count(&temp, "SELECT COUNT(*) FROM invites WHERE used_by IS NULL"),
+            1,
+            "the invite is still there for someone else"
+        );
     }
 }

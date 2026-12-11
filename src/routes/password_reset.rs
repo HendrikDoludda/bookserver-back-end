@@ -22,14 +22,14 @@ pub async fn send_reset_code(db: Arc<Database>, mailer: Mailer, email: String, n
     send_code(db, mailer, PURPOSE, email, now).await;
 }
 
-/// Redeems a reset code, mailed or from an admin. On success the account has the new password and
-/// no sessions, and a mailed code verified its email; the user logs in again, so a second factor
-/// still applies.
+/// Redeems a reset code, mailed or from an admin, and answers whose account it was. On success the
+/// account has the new password and no sessions, and a mailed code verified its email; the user
+/// logs in again, so a second factor still applies.
 pub async fn confirm_reset(
     db: Arc<Database>,
     request: ConfirmPasswordResetRequest,
     now: SystemTime,
-) -> Result<(), AppErrors> {
+) -> Result<i64, AppErrors> {
     let ConfirmPasswordResetRequest {
         email,
         code,
@@ -71,7 +71,7 @@ pub async fn confirm_reset(
             )?;
         }
         end_all_sessions(conn, user_id)?;
-        Ok(())
+        Ok(user_id)
     })
     .await
 }
@@ -167,7 +167,7 @@ mod tests {
         }
     }
 
-    async fn confirm(temp: &TempDatabase, code: &str, now: SystemTime) -> Result<(), AppErrors> {
+    async fn confirm(temp: &TempDatabase, code: &str, now: SystemTime) -> Result<i64, AppErrors> {
         confirm_reset(
             Arc::clone(&temp.db),
             confirmation("alice@example.com", code, NEW, NEW),
@@ -176,7 +176,7 @@ mod tests {
         .await
     }
 
-    fn is_invalid_code(result: &Result<(), AppErrors>) -> bool {
+    fn is_invalid_code<T>(result: &Result<T, AppErrors>) -> bool {
         matches!(
             result,
             Err(AppErrors::Authentication(

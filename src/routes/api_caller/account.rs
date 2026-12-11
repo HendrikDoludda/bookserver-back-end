@@ -17,12 +17,12 @@ use crate::{
     models::WithId,
     routes::{
         account_management::{self, ChangeNotice, EmailChangeRequested},
-        account_sessions,
+        account_sessions, audit,
         email_helper::Mailer,
     },
 };
 
-use super::extractors::{AuthSession, JsonBody, PathParams};
+use super::extractors::{AuthSession, ClientAddress, JsonBody, PathParams};
 
 /// `GET /api/v1/account`: the signed-in user's own account, with their role.
 pub async fn get_account(
@@ -49,9 +49,11 @@ pub async fn list_sessions(
 pub async fn end_device_session(
     AuthSession(session): AuthSession,
     State(db): State<Arc<Database>>,
+    client: ClientAddress,
     PathParams(session_id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     account_sessions::end_own_session(db, session.user_id, session_id).await?;
+    audit::device_signed_out(session.user_id, session_id, &client);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -61,6 +63,7 @@ pub async fn change_password(
     session: AuthSession,
     State(db): State<Arc<Database>>,
     State(mailer): State<Mailer>,
+    client: ClientAddress,
     JsonBody(request): JsonBody<ChangePasswordRequest>,
 ) -> Result<StatusCode, AppErrors> {
     let AuthSession(session) = session;
@@ -72,6 +75,7 @@ pub async fn change_password(
         SystemTime::now(),
     )
     .await?;
+    audit::password_changed(session.user_id, &client);
     tokio::spawn(account_management::send_change_notice(
         db,
         mailer,

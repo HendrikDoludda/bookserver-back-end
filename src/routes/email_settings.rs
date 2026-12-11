@@ -21,6 +21,7 @@ use crate::{
         auth::check_email,
         email_codes::mail_text,
         email_helper::{EmailInformation, Mailer},
+        rate_limit::Pace,
     },
     sealed::Sealer,
 };
@@ -33,8 +34,10 @@ const PASSWORD_ASSOCIATED: &str = "email_settings:1";
 
 // The settings can name any host and port, so a test mail is a connection to anywhere; one a
 // minute keeps it from scanning ports. The burst lets a typo be fixed and retried at once.
-const TEST_MAIL_EVERY: Duration = Duration::from_secs(60);
-const TEST_MAIL_BURST: u32 = 3;
+const TEST_MAIL_PACE: Pace = Pace {
+    every: Duration::from_secs(60),
+    burst: 3,
+};
 
 /// The app's settings as the server holds them.
 #[derive(Clone)]
@@ -176,21 +179,17 @@ impl MailSettings {
         })
     }
 
-    /// Counts a test mail at `now`: `TEST_MAIL_BURST` at once, then one every `TEST_MAIL_EVERY`;
-    /// refused with how long is left until the next.
+    /// Counts a test mail at `now`, at `TEST_MAIL_PACE`; refused with how long is left until the
+    /// next.
     fn start_test(&self, now: Instant) -> Result<(), EmailErrors> {
         let mut back_at = self
             .tests_back_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let busy_until = back_at.map_or(now, |at| at.max(now));
-        let allowed_until = now + TEST_MAIL_EVERY * (TEST_MAIL_BURST - 1);
-        if busy_until > allowed_until {
-            return Err(EmailErrors::TestMailTooSoon {
-                retry_after: busy_until.saturating_duration_since(allowed_until),
-            });
-        }
-        *back_at = Some(busy_until + TEST_MAIL_EVERY);
+        let next = TEST_MAIL_PACE
+            .take(*back_at, now)
+            .map_err(|retry_after| EmailErrors::TestMailTooSoon { retry_after })?;
+        *back_at = Some(next);
         Ok(())
     }
 

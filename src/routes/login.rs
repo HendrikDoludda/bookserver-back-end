@@ -105,7 +105,9 @@ pub(crate) async fn check_password(
     let password_is_right = secret_matches(password, stored_hash).await?;
     match user {
         Some(user) if password_is_right => Ok(CheckedPassword { user, throttle_key }),
-        _ => Err(AuthenticationError::IncorrectCredentials.into()),
+        user => {
+            Err(AuthenticationError::IncorrectCredentials(user.map(|user| user.user_id)).into())
+        }
     }
 }
 
@@ -125,7 +127,7 @@ pub(crate) async fn check_current_password(
         .await?;
     let CheckedPassword { user, throttle_key } =
         match check_password(Arc::clone(&db), &username, password, now).await {
-            Err(AppErrors::Authentication(AuthenticationError::IncorrectCredentials)) => {
+            Err(AppErrors::Authentication(AuthenticationError::IncorrectCredentials(_))) => {
                 return Err(AuthenticationError::IncorrectPassword.into());
             }
             checked => checked?,
@@ -191,8 +193,6 @@ pub(crate) fn open_session(
     Ok(session_tokens(tokens, device_id))
 }
 
-/// The device id the client sent back, or a new one: the server hands out device ids, so
-/// anything that isn't a UUID is replaced.
 /// `text`'s first `max` characters; all of a shorter one.
 fn first_chars(text: &str, max: usize) -> &str {
     text.char_indices()
@@ -200,6 +200,8 @@ fn first_chars(text: &str, max: usize) -> &str {
         .map_or(text, |(end, _)| &text[..end])
 }
 
+/// The device id the client sent back, or a new one: the server hands out device ids, so
+/// anything that isn't a UUID is replaced.
 pub(crate) fn device_id_or_new(device_id: Option<String>) -> String {
     device_id
         .filter(|id| Uuid::parse_str(id).is_ok())
@@ -324,14 +326,26 @@ pub async fn refresh(
     .await
 }
 
-/// Ends the session behind `token` — its session or its refresh token, expired or not.
-/// Finding nothing is fine: the client is logged out either way.
-pub async fn end_session(db: Arc<Database>, token: Option<String>) -> Result<(), AppErrors> {
+/// Ends the session behind `token` — its session or its refresh token, expired or not — and
+/// answers whose it was. Finding nothing is fine: the client is logged out either way.
+pub async fn end_session(
+    db: Arc<Database>,
+    token: Option<String>,
+) -> Result<Option<i64>, AppErrors> {
     let Some(token) = token else {
-        return Ok(());
+        return Ok(None);
     };
     let hash = hash_token(&token);
     db.transact(move |conn| {
+        let session = Database::search_for_single_row_with_connection::<Sessions>(
+            conn,
+            &[
+                SessionsDatabaseColumns::SessionToken,
+                SessionsDatabaseColumns::RefreshToken,
+            ],
+            &[&hash, &hash],
+            QuerySeparator::Or,
+        )?;
         Database::remove_entry_with_connection_based_on_columns::<Sessions>(
             conn,
             &[
@@ -341,7 +355,7 @@ pub async fn end_session(db: Arc<Database>, token: Option<String>) -> Result<(),
             &[&hash, &hash],
             QuerySeparator::Or,
         )?;
-        Ok(())
+        Ok(session.map(|session| session.user_id))
     })
     .await
 }
@@ -408,7 +422,7 @@ mod tests {
 
     fn rejected_with(result: &Result<LoginResponse, AppErrors>) -> &'static str {
         match result {
-            Err(AppErrors::Authentication(AuthenticationError::IncorrectCredentials)) => {
+            Err(AppErrors::Authentication(AuthenticationError::IncorrectCredentials(_))) => {
                 "incorrect"
             }
             Err(AppErrors::Authentication(AuthenticationError::TooManyAttempts { .. })) => {

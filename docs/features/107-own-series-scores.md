@@ -1,6 +1,6 @@
 # Own series scores
 
-State: in progress
+State: completed
 
 Each user scores a series from 1 to 10; the series screen shows that score and the average of
 every user's, with how many scored, apart from the one its metadata provider's users give.
@@ -13,4 +13,4 @@ every user's, with how many scored, apart from the one its metadata provider's u
 - [x] 1.5 h · A library's series sort by your own score too — one more order in [104](104-more-sort-orders.md)'s `SeriesOrder`, unscored series last in either direction; built once 104 is [BE]
 - [x] 0.5 h · "Your score" in the sort control [FE]
 - [x] 0.5 h · Texts for the scores and the sort order, English and German [BE]
-- [ ] 1 h · Check by hand: two users score a series, each sees their own score and the average of both with "2 scores"; sorting by your score puts unscored series last both ways; merging keeps the scores
+- [x] 1 h · Check by hand: two users score a series, each sees their own score and the average of both with "2 scores"; sorting by your score puts unscored series last both ways; merging keeps the scores

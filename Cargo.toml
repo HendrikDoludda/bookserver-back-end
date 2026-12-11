@@ -7,6 +7,10 @@ publish = false
 
 [dependencies]
 axum = "0.8.9"
+# `axum::serve` has no TLS, no time limits on a connection and no stop for a signal.
+axum-server = { version = "0.9.0", features = ["tls-rustls"] }
+# aws-lc-rs: the crypto provider axum-server, reqwest and mail-send already build.
+rustls = { version = "0.23.42", default-features = false, features = ["std", "aws-lc-rs"] }
 tokio = { version = "1.53.1", features = ["full"] }
 futures = "0.3.34"
 tracing = "0.1"
@@ -15,8 +19,8 @@ serde = { version = "1.0.229", features = ["derive"]}
 serde_json = "1.0.151"
 walkdir = "2"
 # Compiled in: Windows has no system SQLite, and every platform runs the same version.
-rusqlite = { version = "0.40.2", features = ["bundled"] }
-r2d2_sqlite = "0.35.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+r2d2_sqlite = "0.38.0"
 r2d2 = "0.8.10"
 regex = "1.13.1"
 blake3 = "1.8.7"
@@ -26,7 +30,8 @@ toml = "1.1.5"
 argon2 = "0.6.0"
 rand = "0.10.2"
 hex = "0.4"
-mail-send = "0.6.2"
+# The defaults without `dkim`: its mail-auth brings a DNS resolver and an older zip the server never uses.
+mail-send = { version = "0.6.2", default-features = false, features = ["digest-md5", "cram-md5", "builder", "aws_lc_rs", "tls12"] }
 once_cell = "1.21.4"
 anyhow = "1.0.104"
 thiserror = "2.0.20"
@@ -37,7 +42,7 @@ pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfi
 image = "0.25.10"
 # Only the formats a page can be (`page_media_type`), so no other parser runs on a book's files.
 imagesize = { version = "0.15.0", default-features = false, features = ["jpeg", "png", "webp"] }
-zip = "8.6.0"
+zip = "9.9.0"
 quick-xml = "0.41.0"
 percent-encoding = "2.3.2"
 tower-http = {version = "0.7.1", features = ["full"]}
@@ -61,4 +66,5 @@ opt-level = 3
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["full", "test-util"] }
 flate2 = "1.1.9"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 

@@ -18,8 +18,10 @@ use crate::{
         },
     },
     db::Database,
-    error_types::AppErrors,
+    error_types::{AppErrors, AuthenticationError},
+    models::LoginChallenge,
     routes::{
+        audit::{self, LoginStep},
         totp_cipher::TotpCipher,
         totp_management::{
             begin_setup, confirm_setup, disable, finish_login, renew_recovery_codes, status,
@@ -29,7 +31,7 @@ use crate::{
 };
 
 use super::{
-    extractors::{AuthSession, AuthTOTPLoginSession, JsonBody},
+    extractors::{AuthPace, AuthSession, AuthTOTPLoginSession, ClientAddress, JsonBody},
     helpers::no_store,
 };
 
@@ -97,24 +99,45 @@ pub async fn renew_totp_recovery_codes(
 /// `POST /api/v1/auth/login/recovery_code` with the challenge token as Bearer: answers like
 /// login.
 pub async fn sign_in_totp_with_recovery_code(
+    _pace: AuthPace,
     challenge: AuthTOTPLoginSession,
     State(db): State<Arc<Database>>,
     State(cipher): State<TotpCipher>,
+    client: ClientAddress,
     JsonBody(request): JsonBody<RecoveryCodeSignInRequest>,
 ) -> Result<Response<Body>, AppErrors> {
     let code = TypedCode::Recovery(request.code);
-    let tokens = finish_login(db, &cipher, challenge.0, code, SystemTime::now()).await?;
-    Ok(no_store(Json(LoginResponse::Ok(tokens))))
+    code_step(db, &cipher, challenge.0, code, &client).await
 }
 
 /// `POST /api/v1/auth/login/totp` with the challenge token as Bearer: answers like login.
 pub async fn sign_in_totp(
+    _pace: AuthPace,
     challenge: AuthTOTPLoginSession,
     State(db): State<Arc<Database>>,
     State(cipher): State<TotpCipher>,
+    client: ClientAddress,
     JsonBody(request): JsonBody<TOTPSignInRequest>,
 ) -> Result<Response<Body>, AppErrors> {
     let code = TypedCode::Authenticator(request.code);
-    let tokens = finish_login(db, &cipher, challenge.0, code, SystemTime::now()).await?;
+    code_step(db, &cipher, challenge.0, code, &client).await
+}
+
+/// The login's code step; a wrong code goes into the audit log.
+async fn code_step(
+    db: Arc<Database>,
+    cipher: &TotpCipher,
+    challenge: LoginChallenge,
+    code: TypedCode,
+    client: &ClientAddress,
+) -> Result<Response<Body>, AppErrors> {
+    let user_id = challenge.user_id;
+    let tokens = finish_login(db, cipher, challenge, code, SystemTime::now())
+        .await
+        .inspect_err(|error| {
+            if let AppErrors::Authentication(AuthenticationError::InvalidValidationCode) = error {
+                audit::login_failed(Some(user_id), LoginStep::Code, client);
+            }
+        })?;
     Ok(no_store(Json(LoginResponse::Ok(tokens))))
 }

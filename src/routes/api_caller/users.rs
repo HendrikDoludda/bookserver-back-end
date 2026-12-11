@@ -16,6 +16,7 @@ use crate::{
     models::WithId,
     routes::{
         account_management::{send_change_notice, ChangeNotice},
+        audit,
         email_helper::Mailer,
         user_management::{
             all_users, change_user, delete_user, hand_out_reset_code, remove_two_factor,
@@ -25,7 +26,7 @@ use crate::{
 };
 
 use super::{
-    extractors::{AdminSession, JsonBody, PathParams},
+    extractors::{AdminSession, ClientAddress, JsonBody, PathParams},
     helpers::no_store,
 };
 
@@ -52,11 +53,12 @@ pub async fn update_user(
 pub async fn disable_user(
     AdminSession(admin): AdminSession,
     State(db): State<Arc<Database>>,
+    client: ClientAddress,
     PathParams(user_id): PathParams<i64>,
 ) -> Result<Json<WithId<UserSummary>>, AppErrors> {
-    Ok(Json(
-        set_disabled(db, admin.user_id, user_id, true, SystemTime::now()).await?,
-    ))
+    let user = set_disabled(db, admin.user_id, user_id, true, SystemTime::now()).await?;
+    audit::account_disabled(admin.user_id, user_id, &client);
+    Ok(Json(user))
 }
 
 /// `DELETE /api/v1/users/{id}/disabled`: the account works again; answers it.
@@ -74,9 +76,11 @@ pub async fn enable_user(
 pub async fn remove_user(
     AdminSession(admin): AdminSession,
     State(db): State<Arc<Database>>,
+    client: ClientAddress,
     PathParams(user_id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     delete_user(db, admin.user_id, user_id).await?;
+    audit::account_deleted(admin.user_id, user_id, &client);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -97,9 +101,11 @@ pub async fn turn_off_two_factor(
     AdminSession(admin): AdminSession,
     State(db): State<Arc<Database>>,
     State(mailer): State<Mailer>,
+    client: ClientAddress,
     PathParams(user_id): PathParams<i64>,
 ) -> Result<Json<WithId<UserSummary>>, AppErrors> {
     let (user, was_on) = remove_two_factor(Arc::clone(&db), admin.user_id, user_id).await?;
+    audit::two_factor_removed(admin.user_id, user_id, was_on, &client);
     if was_on {
         tokio::spawn(send_change_notice(
             db,

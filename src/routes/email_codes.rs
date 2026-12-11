@@ -39,8 +39,13 @@ const MAILS_PER_WINDOW: i64 = 5;
 const MAIL_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn generate_code() -> String {
+    code_of_length(CODE_LENGTH)
+}
+
+/// A code of `length` characters from the code alphabet.
+pub fn code_of_length(length: usize) -> String {
     let mut rng = rand::rng();
-    (0..CODE_LENGTH)
+    (0..length)
         .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
         .collect()
 }

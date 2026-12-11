@@ -6,6 +6,7 @@ use bookserver_backend::database_related_scripts::db_email_settings;
 use bookserver_backend::database_related_scripts::db_metadata;
 use bookserver_backend::database_related_scripts::db_users;
 use bookserver_backend::db::Database;
+use bookserver_backend::listener::{plain_http_warning, Certificate};
 use bookserver_backend::metadata::contact::Contact;
 use bookserver_backend::metadata::metadata_jobs::MetadataJobs;
 use bookserver_backend::metadata::provider_keys::ProviderKeyCipher;
@@ -16,6 +17,7 @@ use bookserver_backend::routes::admin_web::PAGE_PATH;
 use bookserver_backend::routes::api_routes::start_server;
 use bookserver_backend::routes::email_helper::Mailer;
 use bookserver_backend::routes::email_settings::MailSettings;
+use bookserver_backend::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERVAL};
 use bookserver_backend::routes::registration::SetupCode;
 use bookserver_backend::routes::totp_cipher::TotpCipher;
 use bookserver_backend::routes::uploads;
@@ -31,6 +33,17 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
     let listen_address = config::get_listen_address().context("The listen settings are invalid")?;
+    let certificate = match config::get_tls_files().context("The TLS settings are incomplete")? {
+        Some(files) => Some(
+            Certificate::load(files)
+                .await
+                .context("The certificate can't serve HTTPS")?,
+        ),
+        None => None,
+    };
+    if let Some(warning) = plain_http_warning(listen_address, certificate.is_some()) {
+        tracing::warn!("{warning}");
+    }
     let data = config::data_folder().context("The data folder can't be used")?;
     tracing::info!(
         "bookserver {}, data folder {}",
@@ -123,6 +136,9 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("Failed to set up the HTTP client for the metadata providers")?;
 
+    let auth_limits = AuthLimits::new(AUTH_PACE);
+    tokio::spawn(auth_limits.clone().sweep_every(SWEEP_INTERVAL));
+
     let state = AppState {
         db,
         mail,
@@ -134,11 +150,19 @@ async fn main() -> anyhow::Result<()> {
         watch,
         metadata,
         metadata_jobs: MetadataJobs::new(),
+        auth_limits,
     };
 
-    start_server(state, listen_address, admin_page.as_deref())
+    let stopped = start_server(state, listen_address, admin_page.as_deref(), certificate)
         .await
-        .context("Server stopped with an error")?;
-
-    Ok(())
+        .context("Server stopped with an error");
+    // Returning would end the runtime, which waits for every blocking task, and one can be stuck
+    // for good on a share that stopped answering (`within`, folder_watch.rs).
+    std::process::exit(match stopped {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            1
+        }
+    })
 }

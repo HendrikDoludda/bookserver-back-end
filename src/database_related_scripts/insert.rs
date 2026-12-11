@@ -1,5 +1,5 @@
 use crate::data_models::models::{
-    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, LibraryMetadata,
+    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, Invite, LibraryMetadata,
     RecoveryCodes, SeriesLibraryConnection, SeriesMatchKey, Sessions, UserMetadata, UserSettings,
     TOTP,
 };
@@ -88,6 +88,26 @@ impl Insert for Checkpoint {
         conn.execute(query, params).map_err(logged(
             "inserting into",
             "checkpoints",
+            DatabaseError::InsertionFailure,
+        ))?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
+impl Insert for Invite {
+    fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
+        let query = "INSERT INTO invites (code_hash, created_by, created_at, expires_at, used_by) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)";
+        let params = params![
+            self.code_hash,
+            self.created_by,
+            convert_system_time_to_unix_time(self.created_at),
+            convert_system_time_to_unix_time(self.expires_at),
+            self.used_by
+        ];
+        conn.execute(query, params).map_err(logged(
+            "inserting into",
+            "invites",
             DatabaseError::InsertionFailure,
         ))?;
         Ok(conn.last_insert_rowid())

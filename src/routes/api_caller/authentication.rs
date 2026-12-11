@@ -14,8 +14,9 @@ use crate::{
         UserCreationRequest, VerificationRequired, VerifyEmailRequest,
     },
     db::Database,
-    error_types::{AppErrors, EmailErrors},
+    error_types::{AppErrors, AuthenticationError, EmailErrors},
     routes::{
+        audit::{self, LoginStep},
         email_helper::Mailer,
         login::{end_session, log_in, refresh},
         password_reset::{confirm_reset, send_reset_code},
@@ -26,13 +27,14 @@ use crate::{
 };
 
 use super::{
-    extractors::{bearer_token, AuthRefreshSession, JsonBody},
+    extractors::{bearer_token, AuthPace, AuthRefreshSession, ClientAddress, JsonBody},
     helpers::no_store,
 };
 
 /// `POST /api/v1/auth/register`: 200 with login's answer for an account verified on the spot,
 /// 202 `{"verification_required": true}` for one that waits for its emailed code.
 pub async fn sign_up(
+    _pace: AuthPace,
     State(db): State<Arc<Database>>,
     State(mailer): State<Mailer>,
     State(setup_code): State<SetupCode>,
@@ -53,15 +55,26 @@ pub async fn sign_up(
 
 /// `POST /api/v1/auth/login`
 pub async fn sign_in(
+    _pace: AuthPace,
     State(db): State<Arc<Database>>,
+    client: ClientAddress,
     JsonBody(request): JsonBody<LoginRequest>,
 ) -> Result<Response<Body>, AppErrors> {
-    let response = log_in(db, request, SystemTime::now()).await?;
+    let response = log_in(db, request, SystemTime::now())
+        .await
+        .inspect_err(|error| {
+            if let AppErrors::Authentication(AuthenticationError::IncorrectCredentials(user_id)) =
+                error
+            {
+                audit::login_failed(*user_id, LoginStep::Password, &client);
+            }
+        })?;
     Ok(no_store(Json(response)))
 }
 
 /// `POST /api/v1/auth/verify_email`: answers like login.
 pub async fn verify_email(
+    _pace: AuthPace,
     State(db): State<Arc<Database>>,
     JsonBody(request): JsonBody<VerifyEmailRequest>,
 ) -> Result<Response<Body>, AppErrors> {
@@ -73,6 +86,7 @@ pub async fn verify_email(
 /// the answer can't tell whether an unverified account exists; the code goes out in the
 /// background.
 pub async fn resend_verification_code(
+    _pace: AuthPace,
     State(db): State<Arc<Database>>,
     State(mailer): State<Mailer>,
     JsonBody(request): JsonBody<ResendVerificationRequest>,
@@ -93,9 +107,12 @@ pub async fn resend_verification_code(
 /// token must still log out, and the answer is 204 whether or not a session was found.
 pub async fn log_out(
     State(db): State<Arc<Database>>,
+    client: ClientAddress,
     headers: HeaderMap,
 ) -> Result<StatusCode, AppErrors> {
-    end_session(db, bearer_token(&headers).map(str::to_string)).await?;
+    if let Some(user_id) = end_session(db, bearer_token(&headers).map(str::to_string)).await? {
+        audit::logged_out(user_id, &client);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -111,6 +128,7 @@ pub async fn refresh_session(
 /// `POST /api/v1/auth/password_reset`: answers 202 before the address is even looked up,
 /// so known and unknown addresses can't be told apart; the code goes out in the background.
 pub async fn request_password_reset(
+    _pace: AuthPace,
     State(db): State<Arc<Database>>,
     State(mailer): State<Mailer>,
     JsonBody(request): JsonBody<PasswordResetRequest>,
@@ -129,9 +147,12 @@ pub async fn request_password_reset(
 
 /// `POST /api/v1/auth/password_reset/confirm`
 pub async fn confirm_password_reset(
+    _pace: AuthPace,
     State(db): State<Arc<Database>>,
+    client: ClientAddress,
     JsonBody(request): JsonBody<ConfirmPasswordResetRequest>,
 ) -> Result<StatusCode, AppErrors> {
-    confirm_reset(db, request, SystemTime::now()).await?;
+    let user_id = confirm_reset(db, request, SystemTime::now()).await?;
+    audit::password_reset(user_id, &client);
     Ok(StatusCode::OK)
 }

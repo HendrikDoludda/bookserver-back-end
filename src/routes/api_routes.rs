@@ -4,12 +4,16 @@ use axum::{
     routing::{delete, get, patch, post, put},
     Router,
 };
+use axum_server::Handle;
 use tokio::net::TcpListener;
 use tracing::info;
 
 use crate::{
     app_state::AppState,
     error_types::RoutingErrors,
+    listener::{
+        serve, stop_on_signal, Certificate, CERTIFICATE_CHECK_INTERVAL, CONNECTION_TIME_LIMIT,
+    },
     routes::admin_web::with_admin_page,
     routes::api_caller::{
         account::{
@@ -23,6 +27,9 @@ use crate::{
         directories::{add_directory, list_directories, remove_directory},
         email::{get_email_settings, remove_email_settings, send_test_mail, set_email_settings},
         helpers::{method_not_allowed, not_found, ping_server, server_info},
+        invites::{
+            add_invite, get_sign_up_settings, list_invites, remove_invite, replace_sign_up_settings,
+        },
         library::{
             add_chapter, add_checkpoint, add_library, add_series_to_library, choose_library_cover,
             choose_series_cover, clear_library_reading_mode, delete_chapter, delete_checkpoint,
@@ -59,24 +66,37 @@ use crate::{
     },
 };
 
-/// Binds to `address` and serves the API, and the admin page in `admin_page` if there is one,
-/// until the process stops.
+/// Binds to `address` and serves the API, and the admin page in `admin_page` if there is one —
+/// over HTTPS only when there is a `certificate`, which is read again once a day — until Ctrl-C
+/// or SIGTERM stops it.
 pub async fn start_server(
     state: AppState,
     address: SocketAddr,
     admin_page: Option<&Path>,
+    certificate: Option<Certificate>,
 ) -> Result<(), RoutingErrors> {
     let app = with_admin_page(set_up_routes(), admin_page).with_state(state);
 
-    info!("Starting server on {address}!");
-
     let listener = TcpListener::bind(address)
         .await
+        .and_then(TcpListener::into_std)
         .map_err(RoutingErrors::TcpListenerCreationFailed)?;
+    let scheme = if certificate.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    info!("Starting server on {scheme}://{address}");
 
-    axum::serve(listener, app)
-        .await
-        .map_err(RoutingErrors::AxumInitializationFailed)?;
+    let tls = certificate.map(|certificate| {
+        let config = certificate.config();
+        tokio::spawn(certificate.reload_every(CERTIFICATE_CHECK_INTERVAL));
+        config
+    });
+    let handle = Handle::new();
+    tokio::spawn(stop_on_signal(handle.clone()));
+    serve(app, listener, tls, handle, CONNECTION_TIME_LIMIT).await?;
+    info!("Server stopped");
     Ok(())
 }
 
@@ -223,6 +243,12 @@ pub fn set_up_routes() -> Router<AppState> {
         )
         .route("/users/{id}/password_reset_code", post(create_reset_code))
         .route("/users/{id}/two_factor", delete(turn_off_two_factor))
+        .route("/invites", get(list_invites).post(add_invite))
+        .route("/invites/{id}", delete(remove_invite))
+        .route(
+            "/settings/sign_up",
+            get(get_sign_up_settings).put(replace_sign_up_settings),
+        )
         .route("/locales", get(list_locales).post(add_locale))
         .route("/locales/managed", get(list_managed_locales))
         .route("/locales/{code}", patch(update_locale))
@@ -257,13 +283,14 @@ mod tests {
 
     use crate::{
         app_state::AppState,
-        database_related_scripts::{db_email_settings, db_metadata},
+        database_related_scripts::{db_email_settings, db_metadata, db_sign_up_settings},
         metadata::{contact::ContactSource, MetadataProvider, MetadataProviders},
         models::{EmailConfig, SmtpTls},
         routes::{
             auth::{hash_secret, hash_token},
             email_helper::Mailer,
             email_settings::MailSettings,
+            rate_limit::{AuthLimits, AUTH_PACE},
         },
         scanner::folder_watch::FolderWatch,
         test_support::{
@@ -5547,6 +5574,13 @@ mod tests {
         serde_json::from_slice(body).unwrap()
     }
 
+    /// Opens sign-up to everyone, as it was before invites.
+    fn open_sign_up(temp: &TempDatabase) {
+        temp.db
+            .setup_new_transaction(|conn| Ok(db_sign_up_settings::set_open(conn, true)?))
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_first_sign_up_without_the_setup_code_answers_403_json() {
         let mut body = sign_up_body("alice", "alice@example.com");
@@ -5606,8 +5640,18 @@ mod tests {
         );
         assert_eq!(headers.get("cache-control").unwrap(), "no-store");
         assert_eq!(json(&body)["status"], "ok");
+        let alice = json(&body)["session_token"].as_str().unwrap().to_string();
 
         let (status, _, body) = call(&app, register("bob")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "invite_required" })
+        );
+        let (_, _, invite) = call(&app, authorized("POST", "/api/v1/invites", &alice, None)).await;
+        let mut invited = sign_up_body("bob", "bob@example.com");
+        invited["invite_code"] = json(&invite)["code"].clone();
+        let (status, _, body) = call(&app, post_json("/api/v1/auth/register", invited)).await;
         assert_eq!(status, StatusCode::ACCEPTED);
         assert_eq!(
             json(&body),
@@ -5642,6 +5686,7 @@ mod tests {
         temp.db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
+        open_sign_up(&temp);
         let (mailer, _sent) = Mailer::capture();
         let app = set_up_routes().with_state(temp.state(mailer));
         let mut body = sign_up_body("bob", "bob@example.com");
@@ -5672,6 +5717,7 @@ mod tests {
         temp.db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
+        open_sign_up(&temp);
         let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
 
         let cases = [
@@ -5856,6 +5902,11 @@ mod tests {
         ("DELETE", "/api/v1/users/1/disabled"),
         ("POST", "/api/v1/users/1/password_reset_code"),
         ("DELETE", "/api/v1/users/1/two_factor"),
+        ("GET", "/api/v1/invites"),
+        ("POST", "/api/v1/invites"),
+        ("DELETE", "/api/v1/invites/1"),
+        ("GET", "/api/v1/settings/sign_up"),
+        ("PUT", "/api/v1/settings/sign_up"),
         ("POST", "/api/v1/locales"),
         ("GET", "/api/v1/locales/managed"),
         ("PATCH", "/api/v1/locales/de"),
@@ -10362,5 +10413,497 @@ mod tests {
                 ("Vinland Saga".to_string(), serde_json::json!(87)),
             ]
         );
+    }
+
+    /// `request` as it reaches the router from the client at `address`, as `serve` tells it.
+    fn from_client(mut request: Request<Body>, address: &str) -> Request<Body> {
+        let address: std::net::SocketAddr = address.parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(address));
+        request
+    }
+
+    /// Sends `request` from 203.0.113.7; answers its status, its body and everything it logged.
+    async fn audited(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>, String) {
+        let ((status, _, body), logged) =
+            capture_logs_of(call(app, from_client(request, "203.0.113.7:50000"))).await;
+        (status, body, logged)
+    }
+
+    /// The one audit line in `logged`, which must hold exactly one.
+    fn audit_line(logged: &str) -> &str {
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("event="))
+            .collect();
+        assert_eq!(lines.len(), 1, "{logged}");
+        lines[0]
+    }
+
+    fn assert_holds(line: &str, parts: &[&str]) {
+        for part in parts {
+            assert!(line.contains(part), "{part:?} missing from {line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_login_logs_the_account_and_the_client_but_nothing_typed() {
+        let temp = TempDatabase::open();
+        add_alice_with_password(&temp).await;
+        let alice = id_of(&temp, "alice");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let login = |name: &str, password: &str| {
+            post_json(
+                "/api/v1/auth/login",
+                serde_json::json!({
+                    "username_or_email": name,
+                    "password": password,
+                    "device_name": "phone",
+                    "platform": "ios",
+                }),
+            )
+        };
+
+        let (status, _, logged) = audited(&app, login("alice", "Tr0ub4dor wrong guess")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let line = audit_line(&logged);
+        assert_holds(
+            line,
+            &[
+                "WARN",
+                r#"event="login_failed""#,
+                &format!("user_id={alice}"),
+                r#"step="password""#,
+                "client=203.0.113.7",
+            ],
+        );
+        assert!(!logged.contains("Tr0ub4dor"), "{logged}");
+        assert!(!logged.contains("alice"), "the typed name: {logged}");
+
+        let (status, _, logged) =
+            audited(&app, login("mallory@example.com", "another guess")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let line = audit_line(&logged);
+        assert_holds(line, &[r#"event="login_failed""#, "client=203.0.113.7"]);
+        assert!(
+            !line.contains("user_id"),
+            "no account has that name: {line}"
+        );
+        assert!(!logged.contains("mallory"), "{logged}");
+
+        let (status, body, logged) = audited(&app, log_in_as_alice()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!logged.contains("event="), "a login that worked: {logged}");
+        let session = json(&body)["session_token"].as_str().unwrap().to_string();
+
+        enroll_over_http(&app, &session).await;
+        let challenge = challenge_token(&app).await;
+        let wrong_code = authorized(
+            "POST",
+            "/api/v1/auth/login/totp",
+            &challenge,
+            Some(serde_json::json!({ "code": "975318" })),
+        );
+        let (status, _, logged) = audited(&app, wrong_code).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let line = audit_line(&logged);
+        assert_holds(
+            line,
+            &[
+                "WARN",
+                r#"event="login_failed""#,
+                &format!("user_id={alice}"),
+                r#"step="code""#,
+                "client=203.0.113.7",
+            ],
+        );
+        assert!(!logged.contains("975318"), "{logged}");
+        assert!(!logged.contains(&challenge), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn ending_sessions_a_new_password_and_an_admins_changes_each_log_one_line() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "carol", "admin");
+        let carol = id_of(&temp, "carol");
+        add_alice_with_password(&temp).await;
+        let alice = id_of(&temp, "alice");
+        add_session(
+            &temp,
+            alice,
+            "d1",
+            "alice-1",
+            "alice-refresh-1",
+            unix_now() + 600,
+        );
+        add_session(
+            &temp,
+            alice,
+            "d2",
+            "alice-2",
+            "alice-refresh-2",
+            unix_now() + 600,
+        );
+        add_session(
+            &temp,
+            alice,
+            "d3",
+            "alice-3",
+            "alice-refresh-3",
+            unix_now() + 600,
+        );
+        let second: i64 = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT session_id FROM sessions WHERE device_id = 'd2'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let mut logs = String::new();
+
+        let end = authorized(
+            "DELETE",
+            &format!("/api/v1/account/sessions/{second}"),
+            "alice-1",
+            None,
+        );
+        let (status, _, logged) = audited(&app, end).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_holds(
+            audit_line(&logged),
+            &[
+                "INFO",
+                r#"event="sessions_ended""#,
+                r#"reason="signed_out_device""#,
+                &format!("user_id={alice}"),
+                &format!("session_id={second}"),
+                "client=203.0.113.7",
+            ],
+        );
+        logs += &logged;
+
+        // An IPv4 client reaching a server that listens on `::` arrives IPv4-mapped.
+        let logout = from_client(
+            post_with_bearer("/api/v1/auth/logout", "alice-refresh-3"),
+            "[::ffff:198.51.100.4]:50000",
+        );
+        let ((status, _, _), logged) = capture_logs_of(call(&app, logout)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let line = audit_line(&logged);
+        assert_holds(
+            line,
+            &[
+                r#"event="sessions_ended""#,
+                r#"reason="logout""#,
+                &format!("user_id={alice}"),
+                "client=198.51.100.4",
+            ],
+        );
+        assert!(!line.contains("ffff"), "{line}");
+        logs += &logged;
+        let (status, _, logged) = audited(
+            &app,
+            post_with_bearer("/api/v1/auth/logout", "no-such-token"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!logged.contains("event="), "no session ended: {logged}");
+
+        let change = serde_json::json!({
+            "current_password": "correct horse battery",
+            "new_password": "Second Secret Password",
+            "new_password_repeat": "Second Secret Password",
+        });
+        let request = authorized("PUT", "/api/v1/account/password", "alice-1", Some(change));
+        let (status, _, logged) = audited(&app, request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_holds(
+            audit_line(&logged),
+            &[
+                r#"event="password_changed""#,
+                &format!("user_id={alice}"),
+                r#"sessions_ended="others""#,
+                "client=203.0.113.7",
+            ],
+        );
+        logs += &logged;
+
+        let request = authorized(
+            "POST",
+            &format!("/api/v1/users/{alice}/password_reset_code"),
+            &admin,
+            None,
+        );
+        let (status, body, logged) = audited(&app, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!logged.contains("event="), "a code handed out: {logged}");
+        logs += &logged;
+        let code = json(&body)["code"].as_str().unwrap().to_string();
+        let reset = post_json(
+            "/api/v1/auth/password_reset/confirm",
+            serde_json::json!({
+                "email": "alice@example.com",
+                "code": code,
+                "new_password": "Third Secret Password",
+                "new_password_repeat": "Third Secret Password",
+            }),
+        );
+        let (status, _, logged) = audited(&app, reset).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_holds(
+            audit_line(&logged),
+            &[
+                r#"event="password_reset""#,
+                &format!("user_id={alice}"),
+                r#"sessions_ended="all""#,
+                "client=203.0.113.7",
+            ],
+        );
+        logs += &logged;
+
+        for (method, uri, event, extra) in [
+            (
+                "PUT",
+                format!("/api/v1/users/{alice}/disabled"),
+                "account_disabled",
+                "",
+            ),
+            (
+                "DELETE",
+                format!("/api/v1/users/{alice}/two_factor"),
+                "two_factor_removed",
+                "was_on=false",
+            ),
+            (
+                "DELETE",
+                format!("/api/v1/users/{alice}"),
+                "account_deleted",
+                "",
+            ),
+        ] {
+            let (status, _, logged) = audited(&app, authorized(method, &uri, &admin, None)).await;
+            assert!(status.is_success(), "{uri}: {status}");
+            assert_holds(
+                audit_line(&logged),
+                &[
+                    "INFO",
+                    &format!(r#"event="{event}""#),
+                    &format!("admin_id={carol}"),
+                    &format!("user_id={alice}"),
+                    r#"sessions_ended="all""#,
+                    extra,
+                    "client=203.0.113.7",
+                ],
+            );
+            logs += &logged;
+        }
+
+        for secret in [
+            "correct horse battery",
+            "Second Secret Password",
+            "Third Secret Password",
+            code.as_str(),
+            "alice-refresh-3",
+            "alice-1",
+            &hash_token("alice-refresh-3"),
+            &hash_token("alice-1"),
+            "carol-session",
+            &hash_token("carol-session"),
+        ] {
+            assert!(!logs.contains(secret), "{secret} logged: {logs}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admin_hands_out_invites_and_opens_or_closes_sign_up() {
+        let temp = TempDatabase::open();
+        let carol = logged_in(&temp, "carol", "admin");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let open = serde_json::json!({ "open": true });
+
+        for (method, uri, body) in [
+            ("POST", "/api/v1/invites", None),
+            ("GET", "/api/v1/invites", None),
+            ("DELETE", "/api/v1/invites/1", None),
+            ("GET", "/api/v1/settings/sign_up", None),
+            ("PUT", "/api/v1/settings/sign_up", Some(open.clone())),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, uri, &bob, body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
+        }
+
+        let (status, headers, answer) =
+            call(&app, authorized("POST", "/api/v1/invites", &carol, None)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+        let invite = json(&answer);
+        let code = invite["code"].as_str().unwrap().to_string();
+        assert_eq!(code.len(), 16);
+        let (status, _, answer) =
+            call(&app, authorized("GET", "/api/v1/invites", &carol, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let listed = json(&answer);
+        assert_eq!(listed[0]["id"], invite["id"]);
+        assert_eq!(listed[0]["created_by"], "carol");
+        assert_eq!(listed[0]["expires_at"], invite["expires_at"]);
+        assert_eq!(
+            listed[0]["expires_at"].as_i64().unwrap() - listed[0]["created_at"].as_i64().unwrap(),
+            7 * 24 * 60 * 60
+        );
+        assert!(
+            !answer.windows(code.len()).any(|w| w == code.as_bytes()),
+            "no code in the list"
+        );
+
+        let mut dave = sign_up_body("dave", "dave@example.com");
+        dave["invite_code"] = code.clone().into();
+        let (status, _, _) = call(&app, post_json("/api/v1/auth/register", dave)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, answer) = call(&app, authorized("GET", "/api/v1/invites", &carol, None)).await;
+        assert_eq!(json(&answer), serde_json::json!([]), "used up");
+        let used = format!("/api/v1/invites/{}", invite["id"]);
+        let (status, _, answer) = call(&app, authorized("DELETE", &used, &carol, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "invite_not_found" })
+        );
+
+        let (_, _, answer) = call(&app, authorized("POST", "/api/v1/invites", &carol, None)).await;
+        let withdrawn = json(&answer);
+        let uri = format!("/api/v1/invites/{}", withdrawn["id"]);
+        let (status, _, _) = call(&app, authorized("DELETE", &uri, &carol, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let mut erin = sign_up_body("erin", "erin@example.com");
+        erin["invite_code"] = withdrawn["code"].clone();
+        let (status, _, answer) = call(&app, post_json("/api/v1/auth/register", erin)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "invalid_invite" })
+        );
+
+        let switch = "/api/v1/settings/sign_up";
+        let (status, _, answer) = call(&app, authorized("GET", switch, &carol, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&answer), serde_json::json!({ "open": false }));
+        let (status, _, answer) = call(&app, authorized("PUT", switch, &carol, Some(open))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&answer), serde_json::json!({ "open": true }));
+        let (status, _, _) = call(
+            &app,
+            post_json(
+                "/api/v1/auth/register",
+                sign_up_body("erin", "erin@example.com"),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "no invite needed while open");
+        let (_, _, answer) = call(&app, authorized("GET", switch, &carol, None)).await;
+        assert_eq!(json(&answer), serde_json::json!({ "open": true }));
+        let unreadable = Some(serde_json::json!({ "open": "yes" }));
+        let (status, _, _) = call(&app, authorized("PUT", switch, &carol, unreadable)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The eight auth routes the pace applies to, each with a body its handler can't read: the
+    /// pace counts the request before anything else is read.
+    const PACED_ROUTES: [&str; 8] = [
+        "/api/v1/auth/register",
+        "/api/v1/auth/verify_email",
+        "/api/v1/auth/verify_email/resend",
+        "/api/v1/auth/login",
+        "/api/v1/auth/login/totp",
+        "/api/v1/auth/login/recovery_code",
+        "/api/v1/auth/password_reset",
+        "/api/v1/auth/password_reset/confirm",
+    ];
+
+    fn paced_app(temp: &TempDatabase) -> Router {
+        set_up_routes().with_state(AppState {
+            auth_limits: AuthLimits::new(AUTH_PACE),
+            ..temp.state(Mailer::Disabled)
+        })
+    }
+
+    async fn from(app: &Router, uri: &str, address: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let request = post_with_bearer(uri, "no-such-token");
+        call(app, from_client(request, address)).await
+    }
+
+    #[tokio::test]
+    async fn each_auth_route_takes_ten_requests_a_minute_from_a_client() {
+        let temp = TempDatabase::open();
+        let app = paced_app(&temp);
+
+        for (host, uri) in PACED_ROUTES.iter().enumerate() {
+            let address = format!("203.0.113.{}:5000", host + 1);
+            for _ in 0..10 {
+                let (status, _, _) = from(&app, uri, &address).await;
+                assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+            }
+            let (status, headers, body) = from(&app, uri, &address).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+            assert_eq!(headers.get("retry-after").unwrap(), "6", "{uri}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "too_many_attempts" })
+            );
+        }
+
+        let (status, _, _) = from(&app, "/api/v1/auth/login", "198.51.100.1:5000").await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "another client is counted apart"
+        );
+        for uri in ["/api/v1/auth/refresh", "/api/v1/auth/logout"] {
+            for _ in 0..20 {
+                let (status, _, _) = from(&app, uri, "203.0.113.1:5000").await;
+                assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{uri} isn't paced");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_shares_its_ten_among_the_auth_routes() {
+        let temp = TempDatabase::open();
+        let app = paced_app(&temp);
+
+        for uri in PACED_ROUTES.iter().chain(&PACED_ROUTES[..2]) {
+            let (status, _, _) = from(&app, uri, "[2001:db8::1]:5000").await;
+            assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+        }
+        let (status, _, _) = from(&app, "/api/v1/auth/login", "[2001:db8::2]:5000").await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the 11th, from another address in the same /64"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_paced_request_without_a_client_address_is_a_logged_server_fault() {
+        let temp = TempDatabase::open();
+        let app = paced_app(&temp);
+
+        let ((status, _, body), logged) =
+            capture_logs_of(call(&app, post_with_bearer("/api/v1/auth/login", "x"))).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "internal_error" })
+        );
+        assert!(logged.contains("no client address"), "{logged}");
     }
 }

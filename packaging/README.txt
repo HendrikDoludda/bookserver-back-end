@@ -92,6 +92,9 @@ Environment variables, set when starting it:
                  implicit or none.
   ADMIN_WEB_DIR  another folder holding the admin page; the admin folder
                  beside the server by default.
+  TLS_CERT_FILE  a certificate and its private key, as PEM files: with both
+  TLS_KEY_FILE   set, the server answers HTTPS only, and reads them again
+                 once a day for a renewed certificate.
 
 A setting the server can't use stops it at start.
 

@@ -1,6 +1,6 @@
 # EPUB reading improvements
 
-State: in progress
+State: completed
 
 A flowing EPUB shows as its book designs it — its stylesheet and fonts, with a switch back to the
 app's plain style.

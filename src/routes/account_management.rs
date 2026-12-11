@@ -535,7 +535,7 @@ mod tests {
         };
         match log_in(Arc::clone(&temp.db), request, now).await {
             Ok(LoginResponse::Ok(_)) => "accepted",
-            Err(AppErrors::Authentication(AuthenticationError::IncorrectCredentials)) => {
+            Err(AppErrors::Authentication(AuthenticationError::IncorrectCredentials(_))) => {
                 "incorrect"
             }
             _ => "other",

@@ -741,6 +741,19 @@ impl AsRef<str> for CheckpointDatabaseColumns {
     }
 }
 
+// === Invite model ============================================================
+/// An admin's invite: one sign-up within its seven days. Only the code's hash is kept, so the
+/// answer that shows the code is the only place it ever appears.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invite {
+    pub code_hash: String,
+    pub created_by: i64,
+    pub created_at: SystemTime,
+    pub expires_at: SystemTime,
+    /// The account that signed up with it.
+    pub used_by: Option<i64>,
+}
+
 // === Series-Library connection model =========================================
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesLibraryConnection {

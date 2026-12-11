@@ -3,6 +3,7 @@
 //! `<Summary>`, and the reading direction, in its `<Manga>` element.
 
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Read, Seek},
     path::{Path, PathBuf},
@@ -36,8 +37,10 @@ pub(crate) fn in_archive<R: Read + Seek>(
 ) -> Result<Option<ComicInfo>, BookFileError> {
     let Some(name) = archive
         .file_names()
+        // A name zip can't decode couldn't be opened by name either.
+        .filter_map(Result::ok)
         .find(|name| name.eq_ignore_ascii_case(FILE_NAME))
-        .map(str::to_string)
+        .map(Cow::into_owned)
     else {
         return Ok(None);
     };
