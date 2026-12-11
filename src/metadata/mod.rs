@@ -3,6 +3,7 @@
 
 mod anilist;
 mod answer;
+mod authors;
 pub mod bulk_pass;
 mod comicvine;
 pub mod contact;
@@ -21,7 +22,7 @@ pub mod volumes;
 mod wikidata;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::Future,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -143,11 +144,6 @@ impl MetadataProvider {
         }
     }
 
-    /// Whether it describes a series' volumes one by one, which `volume_details` asks for.
-    pub fn describes_volumes(self) -> bool {
-        self == MetadataProvider::Wikidata
-    }
-
     /// Whether it answers only with the admin's own key.
     pub fn needs_key(self) -> bool {
         self.key_placement().is_some()
@@ -157,6 +153,32 @@ impl MetadataProvider {
     /// describes books, comics and manga alike, and finds only works of the types asked for.
     fn answers_by_type(self) -> bool {
         self == MetadataProvider::Wikidata
+    }
+
+    /// The Wikidata statement — property and value — that names its entry `external_id`; `None`
+    /// for a provider Wikidata has no property for, or an id that isn't one of its own.
+    fn wikidata_statement(self, external_id: &str) -> Option<(&'static str, String)> {
+        match self {
+            MetadataProvider::AniList => {
+                let number = anilist::entry_number(external_id).ok()?;
+                Some((wikidata::ANILIST_ID, number.to_string()))
+            }
+            MetadataProvider::MangaUpdates => Some((
+                wikidata::MANGAUPDATES_ID,
+                mangaupdates::address_id(external_id)?,
+            )),
+            MetadataProvider::ComicVine => Some((
+                wikidata::COMIC_VINE_ID,
+                format!("4050-{}", comicvine::volume_id(external_id)?),
+            )),
+            MetadataProvider::OpenLibrary => Some((
+                wikidata::OPEN_LIBRARY_ID,
+                openlibrary::work_id(external_id)?.to_string(),
+            )),
+            MetadataProvider::MangaDex | MetadataProvider::Metron | MetadataProvider::Wikidata => {
+                None
+            }
+        }
     }
 }
 
@@ -176,6 +198,17 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::Metron,
             MetadataProvider::ComicVine,
         ],
+        LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
+    }
+}
+
+/// The providers that may describe the volumes of a library type's series besides its match,
+/// whatever the series was matched through.
+pub fn volume_sources_for(library_type: LibraryType) -> &'static [MetadataProvider] {
+    match library_type {
+        LibraryType::Manga | LibraryType::Books | LibraryType::Comics => {
+            &[MetadataProvider::Wikidata, MetadataProvider::OpenLibrary]
+        }
         LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
     }
 }
@@ -217,7 +250,8 @@ fn preferred(providers: impl Iterator<Item = MetadataProvider>) -> Option<Metada
 }
 
 /// A series that may be looked up online, and the provider that describes it. Only
-/// [`clear_with_provider`] makes one, so a lookup that takes it can't skip its checks.
+/// [`clear_with_provider`] and [`clear_for_volumes`] make one, so a lookup that takes it can't
+/// skip their checks.
 #[derive(Debug, Clone)]
 pub struct ClearedSeries {
     series_id: i64,
@@ -286,6 +320,28 @@ pub fn clear_with_provider(
     series_id: i64,
     asked: Option<MetadataProvider>,
 ) -> Result<ClearedSeries, AppErrors> {
+    clear_through(conn, series_id, asked, providers_for)
+}
+
+/// The series `series_id`, cleared for describing its volumes through `provider`, which one of its
+/// libraries' types must have among its [`volume_sources_for`] — whatever describes the series
+/// itself. Refused as [`clear_with_provider`] refuses.
+pub fn clear_for_volumes(
+    conn: &Connection,
+    series_id: i64,
+    provider: MetadataProvider,
+) -> Result<ClearedSeries, AppErrors> {
+    clear_through(conn, series_id, Some(provider), volume_sources_for)
+}
+
+/// [`clear_with_provider`]'s clearing, `asked` and the library types it describes taken from what
+/// `offered` lists for the types of the series' libraries.
+fn clear_through(
+    conn: &Connection,
+    series_id: i64,
+    asked: Option<MetadataProvider>,
+    offered: fn(LibraryType) -> &'static [MetadataProvider],
+) -> Result<ClearedSeries, AppErrors> {
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
     if Database::series_is_sensitive_with_connection(conn, series_id)? {
         return Err(MetadataError::SensitiveItem.into());
@@ -303,15 +359,20 @@ pub fn clear_with_provider(
             providers.push(provider);
         }
     }
+    let is_offered = |provider: MetadataProvider| {
+        libraries
+            .iter()
+            .any(|library| offered(library.library_type).contains(&provider))
+    };
     let provider = match asked {
-        Some(asked) if providers.contains(&asked) => asked,
+        Some(asked) if is_offered(asked) => asked,
         Some(_) => return Err(MetadataError::InvalidProvider.into()),
         None => own.ok_or(MetadataError::NoProvider)?,
     };
     let library_types = LibraryType::ALL
         .into_iter()
         .filter(|library_type| {
-            providers_for(*library_type).contains(&provider)
+            offered(*library_type).contains(&provider)
                 && libraries
                     .iter()
                     .any(|library| library.library_type == *library_type)
@@ -637,40 +698,8 @@ impl MetadataProviders {
     ) -> Result<Vec<VolumeDetails>, AppErrors> {
         match series.provider() {
             MetadataProvider::Wikidata => {
-                let kind = format!("parts.{PARTS_VERSION}");
-                let key = request_key(series, &kind, external_id);
-                let ask = wikidata::parts(&self.wikidata, external_id, caller);
-                let parts = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
-                let wants_name = |part: &wikidata::Part| wanted.names.contains(&part.number);
-                let wants_description =
-                    |part: &wikidata::Part| wanted.descriptions.contains(&part.number);
-                let mut articles: Vec<String> = parts
-                    .iter()
-                    .filter(|part| wants_description(part))
-                    .filter_map(|part| part.article.clone())
-                    .collect();
-                articles.sort();
-                articles.dedup();
-                let leads: HashMap<String, String> = if articles.is_empty() {
-                    HashMap::new()
-                } else {
-                    let key = request_key(series, "leads", &articles.join("|"));
-                    let ask = wikidata::leads(&self.wikipedia, &articles, caller);
-                    cached(db, series.provider(), key, now, Kept::Use, ask).await?
-                };
-                Ok(parts
-                    .iter()
-                    .map(|part| VolumeDetails {
-                        number: part.number,
-                        name: part.name.clone().filter(|_| wants_name(part)),
-                        description: part
-                            .article
-                            .as_ref()
-                            .filter(|_| wants_description(part))
-                            .and_then(|article| leads.get(article).cloned()),
-                    })
-                    .filter(|volume| volume.name.is_some() || volume.description.is_some())
-                    .collect())
+                self.wikidata_volumes(db, series, external_id, wanted, caller, now)
+                    .await
             }
             // Their issues' descriptions wait for a live look at their issue lists (86).
             MetadataProvider::AniList
@@ -680,6 +709,147 @@ impl MetadataProviders {
             | MetadataProvider::ComicVine
             | MetadataProvider::OpenLibrary => Ok(Vec::new()),
         }
+    }
+
+    /// What Wikidata gives the series' volumes `wanted` asks for through the item that holds its
+    /// match — `matched`'s entry `external_id` — as [`Self::volume_details`] gives them for a
+    /// Wikidata match. None when Wikidata has no property for `matched`, or no one item holds the
+    /// id. `series` is cleared for Wikidata; which item holds the id is kept 30 days.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a volume lookup's six, and the match whose id finds the item"
+    )]
+    pub async fn wikidata_volume_details(
+        &self,
+        db: &Arc<Database>,
+        series: &ClearedSeries,
+        matched: MetadataProvider,
+        external_id: &str,
+        wanted: &VolumesWanted,
+        caller: Caller,
+        now: SystemTime,
+    ) -> Result<Vec<VolumeDetails>, AppErrors> {
+        if series.provider() != MetadataProvider::Wikidata {
+            return Err(MetadataError::InvalidProvider.into());
+        }
+        let Some((property, value)) = matched.wikidata_statement(external_id) else {
+            return Ok(Vec::new());
+        };
+        let key = request_key(series, "item", &format!("{property}={value}"));
+        let ask = async {
+            let item = wikidata::item_holding(&self.wikidata, property, &value, caller).await?;
+            match item {
+                // An Open Library work is one book: its volumes are those of the series it is in.
+                Some(work) if matched == MetadataProvider::OpenLibrary => {
+                    wikidata::series_of(&self.wikidata, &work, caller).await
+                }
+                item => Ok(item),
+            }
+        };
+        let item: Option<String> = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
+        match item {
+            Some(item) => {
+                self.wikidata_volumes(db, series, &item, wanted, caller, now)
+                    .await
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// What Open Library gives the series' volumes `wanted` asks a description for: each one's the
+    /// description of the first English work titled as that volume of the series' name by an
+    /// author who holds one of the names `written_by`, when it has one. Each answer is kept 30 days
+    /// like any; nothing is asked without a name. `series` is cleared for Open Library.
+    pub async fn openlibrary_volume_details(
+        &self,
+        db: &Arc<Database>,
+        series: &ClearedSeries,
+        written_by: &[BTreeSet<String>],
+        wanted: &VolumesWanted,
+        caller: Caller,
+        now: SystemTime,
+    ) -> Result<Vec<VolumeDetails>, AppErrors> {
+        if series.provider() != MetadataProvider::OpenLibrary {
+            return Err(MetadataError::InvalidProvider.into());
+        }
+        if written_by.is_empty() || wanted.descriptions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let name = series.name();
+        let key = request_key(series, "volumes", &match_key(name.trim()));
+        let ask = openlibrary::volumes(&self.openlibrary, name, caller);
+        let works = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
+        let mut details = Vec::new();
+        for &number in &wanted.descriptions {
+            let picked = works.iter().find(|work| {
+                openlibrary::volume_number(&work.title, name) == Some(number)
+                    && work.authors.iter().any(|author| {
+                        written_by
+                            .iter()
+                            .any(|written| authors::holds(author, written))
+                    })
+            });
+            let Some(work) = picked else {
+                continue;
+            };
+            let key = request_key(series, "description", &work.id);
+            let ask = openlibrary::description(&self.openlibrary, &work.id, caller);
+            let description = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
+            if description.is_some() {
+                details.push(VolumeDetails {
+                    number,
+                    name: None,
+                    description,
+                });
+            }
+        }
+        Ok(details)
+    }
+
+    /// What the parts of the Wikidata item `series_item` give the volumes `wanted` asks for, the
+    /// parts and their leads kept 30 days like any answer.
+    async fn wikidata_volumes(
+        &self,
+        db: &Arc<Database>,
+        series: &ClearedSeries,
+        series_item: &str,
+        wanted: &VolumesWanted,
+        caller: Caller,
+        now: SystemTime,
+    ) -> Result<Vec<VolumeDetails>, AppErrors> {
+        let kind = format!("parts.{PARTS_VERSION}");
+        let key = request_key(series, &kind, series_item);
+        let ask = wikidata::parts(&self.wikidata, series_item, caller);
+        let parts = cached(db, series.provider(), key, now, Kept::Use, ask).await?;
+        let wants_name = |part: &wikidata::Part| wanted.names.contains(&part.number);
+        let wants_description = |part: &wikidata::Part| wanted.descriptions.contains(&part.number);
+        let mut articles: Vec<String> = parts
+            .iter()
+            .filter(|part| wants_description(part))
+            .filter_map(|part| part.article.clone())
+            .collect();
+        articles.sort();
+        articles.dedup();
+        let leads: HashMap<String, String> = if articles.is_empty() {
+            HashMap::new()
+        } else {
+            let key = request_key(series, "leads", &articles.join("|"));
+            let ask = wikidata::leads(&self.wikipedia, &articles, caller);
+            cached(db, series.provider(), key, now, Kept::Use, ask).await?
+        };
+        Ok(parts
+            .iter()
+            .map(|part| VolumeDetails {
+                number: part.number,
+                name: part.name.clone().filter(|_| wants_name(part)),
+                description: part
+                    .article
+                    .as_ref()
+                    .filter(|_| wants_description(part))
+                    .and_then(|article| leads.get(article).cloned()),
+            })
+            .filter(|volume| volume.name.is_some() || volume.description.is_some())
+            .collect())
     }
 
     /// The cover at `cover_url`, an address an entry of the series' provider gave, fetched from
@@ -792,9 +962,10 @@ impl MetadataProviders {
 /// Raised whenever `Candidate` gains a field, so an answer kept without it is asked again.
 const ANSWER_VERSION: u32 = 2;
 
-/// Raised whenever `wikidata::Part` gains a field, so parts kept without it are asked again, while
-/// every other kept answer stays.
-const PARTS_VERSION: u32 = 2;
+/// Raised whenever `wikidata::Part` gains a field or parts are read otherwise — 3 since a link that
+/// only redirects is no article — so parts kept before are asked again, while every other kept
+/// answer stays.
+const PARTS_VERSION: u32 = 3;
 
 /// Raised whenever Wikidata's search reads its hits otherwise — 2 since it keeps an item titled
 /// for every language alone — so its searches kept before are asked again, while every other
@@ -965,6 +1136,44 @@ mod tests {
     }
 
     #[test]
+    fn a_match_is_named_on_wikidata_by_its_providers_property_in_the_form_wikidata_keeps() {
+        use MetadataProvider::*;
+        let cases = [
+            (AniList, "33807", Some(("P8731", "33807"))),
+            (AniList, "0", None),
+            (AniList, "33807 ", None),
+            (MangaUpdates, "51239621230", Some(("P11149", "njeqwry"))),
+            (MangaUpdates, "0", Some(("P11149", "0"))),
+            (MangaUpdates, "35", Some(("P11149", "z"))),
+            (MangaUpdates, "36", Some(("P11149", "10"))),
+            (
+                MangaUpdates,
+                "18446744073709551615",
+                Some(("P11149", "3w5e11264sgsf")),
+            ),
+            (MangaUpdates, "18446744073709551616", None),
+            (MangaUpdates, "njeqwry", None),
+            (ComicVine, "49901", Some(("P5905", "4050-49901"))),
+            (ComicVine, "4050-49901", None),
+            (OpenLibrary, "OL82563W", Some(("P648", "OL82563W"))),
+            (OpenLibrary, "OL7353617M", None),
+            (MangaDex, "a1c7c817-4e59-43b7-9365-09675a149a6f", None),
+            (Metron, "1", None),
+            (Wikidata, "Q8337", None),
+        ];
+        for (provider, external_id, expected) in cases {
+            let statement = provider.wikidata_statement(external_id);
+            assert_eq!(
+                statement
+                    .as_ref()
+                    .map(|(property, value)| (*property, value.as_str())),
+                expected,
+                "{provider:?} {external_id:?}"
+            );
+        }
+    }
+
+    #[test]
     fn metron_takes_its_key_as_a_bearer_token_comic_vine_as_api_key_and_no_other_one_needs_any() {
         for provider in MetadataProvider::ALL {
             let expected = match provider {
@@ -1113,6 +1322,50 @@ mod tests {
             ),
             "never tells which providers a sensitive series has"
         );
+    }
+
+    #[test]
+    fn a_series_volumes_may_be_described_by_its_types_volume_sources_whatever_it_is_looked_up_by() {
+        let conn = memory_connection();
+        let manga = library(&conn, "manga", false);
+        let documents = library(&conn, "documents", false);
+        let vinland = series(&conn, "Vinland Saga", false, &[manga]);
+        let letters = series(&conn, "Letters", false, &[documents]);
+        let secret = series(&conn, "Secret", true, &[manga]);
+        let invalid = |cleared| {
+            matches!(
+                refusal(cleared),
+                AppErrors::Metadata(MetadataError::InvalidProvider)
+            )
+        };
+
+        let open_library =
+            clear_for_volumes(&conn, vinland, MetadataProvider::OpenLibrary).unwrap();
+        assert_eq!(open_library.provider(), MetadataProvider::OpenLibrary);
+        assert_eq!(open_library.library_types(), [LibraryType::Manga]);
+        assert_eq!(open_library.name(), "Vinland Saga");
+        let wikidata = clear_for_volumes(&conn, vinland, MetadataProvider::Wikidata).unwrap();
+        assert_eq!(wikidata.library_types(), [LibraryType::Manga]);
+
+        assert!(
+            invalid(clear_with_provider(
+                &conn,
+                vinland,
+                Some(MetadataProvider::OpenLibrary)
+            )),
+            "it still doesn't look a manga series up"
+        );
+        assert!(
+            invalid(clear_for_volumes(&conn, vinland, MetadataProvider::AniList)),
+            "a series' own provider describes its volumes through its match"
+        );
+        for provider in [MetadataProvider::Wikidata, MetadataProvider::OpenLibrary] {
+            assert!(invalid(clear_for_volumes(&conn, letters, provider)));
+        }
+        assert!(matches!(
+            refusal(clear_for_volumes(&conn, secret, MetadataProvider::AniList)),
+            AppErrors::Metadata(MetadataError::SensitiveItem)
+        ));
     }
 
     #[test]

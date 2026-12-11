@@ -2,13 +2,19 @@
 //! the name and description each gives a book of that number that has none — never over one it
 //! has, from its file, by hand or before.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::HashSet, sync::Arc, time::SystemTime};
 
 use rusqlite::{params, Connection};
 use tokio::task::JoinHandle;
 
-use super::{Caller, ClearedSeries, MetadataProviders};
-use crate::{db::Database, error_types::AppErrors, error_types::DatabaseError};
+use super::{
+    authors::written_by, clear_for_volumes, Caller, ClearedSeries, MetadataProvider,
+    MetadataProviders,
+};
+use crate::{
+    db::Database,
+    error_types::{AppErrors, DatabaseError, MetadataError},
+};
 
 /// What a series' volumes are asked for, by number, each once, smallest first: the volumes of its
 /// books still without a display title, and of those still without a description.
@@ -34,36 +40,166 @@ pub struct Filled {
     pub described: usize,
 }
 
-/// Describes the series' books from the volumes of its provider's entry `external_id`: each book
-/// still without a display title takes its volume number's name, and each still without a
-/// description its description. Asks the provider nothing when every numbered book has both.
+/// How describing a series' volumes went: what its books took, and the providers that failed as
+/// every lookup through them would.
+#[derive(Debug, Default, PartialEq)]
+pub struct Described {
+    pub filled: Filled,
+    pub failed: Vec<MetadataProvider>,
+}
+
+/// Describes the series' books from three sources in turn: the volumes of its provider's entry
+/// `external_id`, those of the Wikidata item holding that entry's id, and the English works Open
+/// Library titles as its volumes. Each book still without a display title takes its volume
+/// number's name, and each still without a description its description, from the first source
+/// that has it. A source is asked only while a numbered book lacks what it gives, and never when
+/// it is in `given_up`. What each source gave, or how it failed, is logged as it answers; only the
+/// database's failure fails the whole.
 pub async fn describe(
     db: &Arc<Database>,
     providers: &MetadataProviders,
     series: &ClearedSeries,
     external_id: &str,
+    given_up: &HashSet<MetadataProvider>,
     caller: Caller,
     now: SystemTime,
-) -> Result<Filled, AppErrors> {
+) -> Result<Described, AppErrors> {
     let series_id = series.series_id();
-    let wanted = Arc::clone(db)
-        .read(move |conn| Ok(unfilled_volumes(conn, series_id)?))
-        .await?;
+    let matched = series.provider();
+    let mut described = Described::default();
+
+    let wanted = still_wanted(db, series_id).await?;
     if wanted == VolumesWanted::default() {
-        return Ok(Filled::default());
+        return Ok(described);
     }
-    let details = providers
-        .volume_details(db, series, external_id, &wanted, caller, now)
-        .await?;
-    if details.is_empty() {
-        return Ok(Filled::default());
+    if !given_up.contains(&matched) {
+        let asked = providers
+            .volume_details(db, series, external_id, &wanted, caller, now)
+            .await;
+        described.take(db, series_id, matched, asked).await?;
     }
+
+    let wikidata = MetadataProvider::Wikidata;
+    if matched != wikidata && !given_up.contains(&wikidata) {
+        let wanted = still_wanted(db, series_id).await?;
+        if wanted != VolumesWanted::default() {
+            if let Some(cleared) = cleared_for_volumes(db, series_id, wikidata).await? {
+                let asked = providers
+                    .wikidata_volume_details(
+                        db,
+                        &cleared,
+                        matched,
+                        external_id,
+                        &wanted,
+                        caller,
+                        now,
+                    )
+                    .await;
+                described.take(db, series_id, wikidata, asked).await?;
+            }
+        }
+    }
+
+    let open_library = MetadataProvider::OpenLibrary;
+    if !given_up.contains(&open_library) {
+        let wanted = still_wanted(db, series_id).await?;
+        if !wanted.descriptions.is_empty() {
+            let names = Arc::clone(db)
+                .read(move |conn| written_by(conn, series_id))
+                .await?;
+            if !names.is_empty() {
+                if let Some(cleared) = cleared_for_volumes(db, series_id, open_library).await? {
+                    let asked = providers
+                        .openlibrary_volume_details(db, &cleared, &names, &wanted, caller, now)
+                        .await;
+                    described.take(db, series_id, open_library, asked).await?;
+                }
+            }
+        }
+    }
+    Ok(described)
+}
+
+/// The volumes the series' books still want details for.
+async fn still_wanted(db: &Arc<Database>, series_id: i64) -> Result<VolumesWanted, AppErrors> {
     Arc::clone(db)
-        .transact(move |conn| Ok(fill(conn, series_id, &details)?))
+        .read(move |conn| Ok(unfilled_volumes(conn, series_id)?))
         .await
 }
 
-/// [`describe`] in the background, at the provider's pace however long that takes; how it went is
+/// The series cleared for describing its volumes through `provider`; `None` when that is refused,
+/// so the source is skipped.
+async fn cleared_for_volumes(
+    db: &Arc<Database>,
+    series_id: i64,
+    provider: MetadataProvider,
+) -> Result<Option<ClearedSeries>, AppErrors> {
+    let cleared = Arc::clone(db)
+        .read(move |conn| Ok(clear_for_volumes(conn, series_id, provider)))
+        .await?;
+    match cleared {
+        Ok(cleared) => Ok(Some(cleared)),
+        Err(AppErrors::Metadata(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+impl Described {
+    /// Fills the series' books from what `provider` answered. Its failure is logged, and noted
+    /// when it would fail every lookup alike; the database's fails the whole.
+    async fn take(
+        &mut self,
+        db: &Arc<Database>,
+        series_id: i64,
+        provider: MetadataProvider,
+        asked: Result<Vec<VolumeDetails>, AppErrors>,
+    ) -> Result<(), AppErrors> {
+        let name = provider.as_str();
+        let details = match asked {
+            Ok(details) => details,
+            Err(AppErrors::Metadata(err)) => {
+                tracing::warn!(
+                    "The volumes of series {series_id} couldn't be described by {name}: {err}"
+                );
+                if fails_every_lookup(&err) {
+                    self.failed.push(provider);
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        if details.is_empty() {
+            return Ok(());
+        }
+        let filled = Arc::clone(db)
+            .transact(move |conn| Ok(fill(conn, series_id, &details)?))
+            .await?;
+        if filled != Filled::default() {
+            tracing::info!(
+                "Books of series {series_id} took their volume's details from {name}: \
+                 {} a name, {} a description",
+                filled.named,
+                filled.described
+            );
+        }
+        self.filled.named += filled.named;
+        self.filled.described += filled.described;
+        Ok(())
+    }
+}
+
+/// Whether a provider failing with `err` would fail every lookup alike, so a bulk pass asks it no
+/// more.
+fn fails_every_lookup(err: &MetadataError) -> bool {
+    matches!(
+        err,
+        MetadataError::ProviderUnavailable
+            | MetadataError::RateLimited { .. }
+            | MetadataError::ProviderKeyRefused
+    )
+}
+
+/// [`describe`] in the background, at the providers' pace however long that takes; how it went is
 /// logged. The handle lets a caller wait for it.
 pub fn describe_in_background(
     db: Arc<Database>,
@@ -77,6 +213,7 @@ pub fn describe_in_background(
             &providers,
             &series,
             &external_id,
+            &HashSet::new(),
             Caller::BulkPass,
             SystemTime::now(),
         )
@@ -85,21 +222,14 @@ pub fn describe_in_background(
     })
 }
 
-/// Logs how describing the series' volumes went.
-pub fn log_described(series: &ClearedSeries, filled: Result<Filled, AppErrors>) {
-    let (id, provider) = (series.series_id(), series.provider().as_str());
-    match filled {
-        Ok(Filled {
-            named: 0,
-            described: 0,
-        }) => {}
-        Ok(Filled { named, described }) => tracing::info!(
-            "Books of series {id} took their volume's details from {provider}: \
-             {named} a name, {described} a description"
-        ),
-        Err(err) => {
-            tracing::warn!("The volumes of series {id} couldn't be described by {provider}: {err}")
-        }
+/// Logs that describing the series' volumes failed, if it did; what each provider gave, or how it
+/// failed, was logged as it answered.
+pub fn log_described(series: &ClearedSeries, described: Result<Described, AppErrors>) {
+    if let Err(err) = described {
+        tracing::warn!(
+            "The volumes of series {} couldn't be described: {err}",
+            series.series_id()
+        );
     }
 }
 
@@ -196,7 +326,9 @@ mod tests {
         database_related_scripts::db_metadata,
         db::convert_system_time_to_unix_time,
         metadata::{clear_with_provider, request_key, MetadataProvider},
-        test_support::{ProviderStub, TempDatabase},
+        models::UNKNOWN_AUTHOR,
+        scanner::folder_scanner::match_key,
+        test_support::{capture_logs_of, ProviderStub, TempDatabase},
     };
 
     fn parameter(uri: &str, name: &str) -> Option<String> {
@@ -212,40 +344,50 @@ mod tests {
     }
 
     /// Wikidata's and Wikipedia's stand-in for Harry Potter (Q8337): its parts 1 to 3, each with
-    /// its English name and article, and each article's lead.
+    /// its English name and article, and each article's lead. The series' item holds AniList's id
+    /// 33807 and MangaUpdates' 51239621230, its first book's item Open Library's work OL82563W,
+    /// and two items hold AniList's 2.
     async fn harry_potter() -> ProviderStub {
-        ProviderStub::routing(|uri| {
-            if uri.starts_with("/wikipedia/") {
-                let titles = parameter(uri, "titles").unwrap_or_default();
-                let pages: Vec<Value> = titles
-                    .split('|')
-                    .map(|title| json!({ "title": title, "extract": format!("The lead of {title}.") }))
-                    .collect();
-                return json_answer(json!({ "query": { "pages": pages } }));
-            }
-            if parameter(uri, "list").as_deref() == Some("search") {
-                return json_answer(json!({ "query": { "search": [
-                    { "title": "Q43361" }, { "title": "Q47209" }, { "title": "Q47598" },
-                ] } }));
-            }
-            let part = |number: &str, article: &str| {
-                json!({
-                    "labels": { "en": { "language": "en", "value": format!("Harry Potter and the {article}") } },
-                    "claims": { "P179": [{
-                        "mainsnak": { "datavalue": { "value": { "id": "Q8337" } } },
-                        "rank": "normal",
-                        "qualifiers": { "P1545": [{ "datavalue": { "value": number } }] },
-                    }] },
-                    "sitelinks": { "enwiki": { "title": article } },
-                })
+        ProviderStub::routing(harry_potter_answer).await
+    }
+
+    /// [`harry_potter`]'s answer to the request `uri`.
+    fn harry_potter_answer(uri: &str) -> Response {
+        if uri.starts_with("/wikipedia/") {
+            let titles = parameter(uri, "titles").unwrap_or_default();
+            let pages: Vec<Value> = titles
+                .split('|')
+                .map(|title| json!({ "title": title, "extract": format!("The lead of {title}.") }))
+                .collect();
+            return json_answer(json!({ "query": { "pages": pages } }));
+        }
+        if parameter(uri, "list").as_deref() == Some("search") {
+            let hits: &[&str] = match parameter(uri, "srsearch").as_deref() {
+                Some("haswbstatement:P179=Q8337") => &["Q43361", "Q47209", "Q47598"],
+                Some("haswbstatement:P8731=33807" | "haswbstatement:P11149=njeqwry") => &["Q8337"],
+                Some("haswbstatement:P648=OL82563W") => &["Q43361"],
+                Some("haswbstatement:P8731=2") => &["Q1", "Q2"],
+                _ => &[],
             };
-            json_answer(json!({ "entities": {
-                "Q43361": part("1", "Philosopher's Stone"),
-                "Q47209": part("2", "Chamber of Secrets"),
-                "Q47598": part("3", "Prisoner of Azkaban"),
-            } }))
-        })
-        .await
+            let hits: Vec<Value> = hits.iter().map(|id| json!({ "title": id })).collect();
+            return json_answer(json!({ "query": { "search": hits } }));
+        }
+        let part = |number: &str, article: &str| {
+            json!({
+                "labels": { "en": { "language": "en", "value": format!("Harry Potter and the {article}") } },
+                "claims": { "P179": [{
+                    "mainsnak": { "datavalue": { "value": { "id": "Q8337" } } },
+                    "rank": "normal",
+                    "qualifiers": { "P1545": [{ "datavalue": { "value": number } }] },
+                }] },
+                "sitelinks": { "enwiki": { "title": article } },
+            })
+        };
+        json_answer(json!({ "entities": {
+            "Q43361": part("1", "Philosopher's Stone"),
+            "Q47209": part("2", "Chamber of Secrets"),
+            "Q47598": part("3", "Prisoner of Azkaban"),
+        } }))
     }
 
     /// A book of a series: its volume number, its description and its display title.
@@ -253,6 +395,33 @@ mod tests {
 
     /// A series of `temp` in a books library, holding `books`, cleared for Wikidata.
     fn series_with(temp: &TempDatabase, books: &[Book]) -> ClearedSeries {
+        series_in(temp, "books", MetadataProvider::Wikidata, books)
+    }
+
+    /// A series of `temp` in a library of `library_type`, holding `books`, cleared for `provider`.
+    fn series_in(
+        temp: &TempDatabase,
+        library_type: &'static str,
+        provider: MetadataProvider,
+        books: &[Book],
+    ) -> ClearedSeries {
+        named_series_in(
+            temp,
+            library_type,
+            provider,
+            ("Harry Potter", "J. K. Rowling"),
+            books,
+        )
+    }
+
+    /// As [`series_in`], the series named and its books written as `(name, author)` says.
+    fn named_series_in(
+        temp: &TempDatabase,
+        library_type: &'static str,
+        provider: MetadataProvider,
+        (name, author): (&'static str, &'static str),
+        books: &[Book],
+    ) -> ClearedSeries {
         let books: Vec<(Option<i64>, Option<String>, Option<String>)> = books
             .iter()
             .map(|(volume, description, title)| {
@@ -266,38 +435,40 @@ mod tests {
         temp.db
             .setup_new_transaction(move |conn| {
                 conn.execute(
-                    "INSERT INTO library (library_name, library_type) VALUES ('Books', 'books')",
-                    [],
+                    "INSERT INTO library (library_name, library_type) VALUES ('Shelf', ?1)",
+                    [library_type],
                 )
                 .unwrap();
+                let library = conn.last_insert_rowid();
                 conn.execute(
-                    "INSERT INTO series (name, match_key) VALUES ('Harry Potter', 'harry potter')",
-                    [],
+                    "INSERT INTO series (name, match_key) VALUES (?1, ?2)",
+                    [name, &match_key(name)],
                 )
                 .unwrap();
                 let series = conn.last_insert_rowid();
                 conn.execute(
-                    "INSERT INTO library_elements (library_id, series_id) VALUES (1, ?1)",
-                    [series],
+                    "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                    [library, series],
                 )
                 .unwrap();
                 for (index, (volume, description, title)) in books.iter().enumerate() {
                     conn.execute(
                         "INSERT INTO books (title, author, format, language, tags, file_path, \
                          series, volume_number, description, display_title) \
-                         VALUES ('Harry Potter', 'J. K. Rowling', 'epub', 'en', '', ?1, ?2, ?3, \
-                         ?4, ?5)",
+                         VALUES (?6, ?7, 'epub', 'en', '', ?1, ?2, ?3, ?4, ?5)",
                         params![
-                            format!("/books/hp{index}.epub"),
+                            format!("/books/{series}/{index}.epub"),
                             series,
                             volume,
                             description,
-                            title
+                            title,
+                            name,
+                            author
                         ],
                     )
                     .unwrap();
                 }
-                clear_with_provider(conn, series, Some(MetadataProvider::Wikidata))
+                clear_with_provider(conn, series, Some(provider))
             })
             .unwrap()
     }
@@ -328,16 +499,48 @@ mod tests {
         stub: &ProviderStub,
         series: &ClearedSeries,
     ) -> Filled {
+        described(temp, stub, series, "Q8337", &HashSet::new())
+            .await
+            .unwrap()
+            .filled
+    }
+
+    /// How describing the series through its entry `external_id` went, no provider in `given_up`
+    /// asked.
+    async fn described(
+        temp: &TempDatabase,
+        stub: &ProviderStub,
+        series: &ClearedSeries,
+        external_id: &str,
+        given_up: &HashSet<MetadataProvider>,
+    ) -> Result<Described, AppErrors> {
         describe(
             &temp.db,
             &providers_at(stub),
             series,
-            "Q8337",
+            external_id,
+            given_up,
             Caller::BulkPass,
             SystemTime::now(),
         )
         .await
-        .unwrap()
+    }
+
+    /// The requests Wikidata and Wikipedia got, of all the stub got.
+    fn wikimedia_seen(stub: &ProviderStub) -> Vec<String> {
+        stub.seen()
+            .into_iter()
+            .map(|request| request.uri)
+            .filter(|uri| uri.starts_with("/w/api.php") || uri.starts_with("/wikipedia/"))
+            .collect()
+    }
+
+    /// What each search Wikidata got looked for.
+    fn searches(stub: &ProviderStub) -> Vec<String> {
+        stub.seen()
+            .into_iter()
+            .filter_map(|request| parameter(&request.uri, "srsearch"))
+            .collect()
     }
 
     /// The titles of the Wikipedia articles each lead request asked for.
@@ -599,5 +802,545 @@ mod tests {
 
         assert_eq!(filled, Filled::default());
         assert_eq!(books(&temp), [(Some(1), some("By hand"), some("By hand"))]);
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_fails_as_every_lookup_would_is_noted_and_the_books_stay_as_they_are() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(StatusCode::SERVICE_UNAVAILABLE, &[], "").await;
+        let series = series_with(&temp, &[(Some(1), None, None)]);
+
+        let (described, logs) =
+            capture_logs_of(described(&temp, &stub, &series, "Q8337", &HashSet::new())).await;
+
+        assert_eq!(
+            described.unwrap(),
+            Described {
+                filled: Filled::default(),
+                failed: vec![MetadataProvider::Wikidata, MetadataProvider::OpenLibrary],
+            },
+            "a source that fails leaves the next to run"
+        );
+        assert!(logs.contains("couldn't be described by wikidata"), "{logs}");
+        assert!(
+            logs.contains("couldn't be described by openlibrary"),
+            "{logs}"
+        );
+        assert_eq!(books(&temp), [(Some(1), None, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_failure_of_this_series_alone_is_logged_but_not_noted() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_with(&temp, &[(Some(1), None, None)]);
+
+        let (described, logs) = capture_logs_of(described(
+            &temp,
+            &stub,
+            &series,
+            "not an item",
+            &HashSet::new(),
+        ))
+        .await;
+
+        assert_eq!(described.unwrap(), Described::default());
+        assert!(logs.contains("couldn't be described by wikidata"), "{logs}");
+        assert!(
+            wikimedia_seen(&stub).is_empty(),
+            "an id that isn't an item is never sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_series_matched_elsewhere_is_described_through_the_wikidata_item_holding_its_id() {
+        use MetadataProvider::{AniList, MangaUpdates};
+        for (provider, external_id, searched) in [
+            (AniList, "33807", "haswbstatement:P8731=33807"),
+            (MangaUpdates, "51239621230", "haswbstatement:P11149=njeqwry"),
+        ] {
+            let temp = TempDatabase::open();
+            let stub = harry_potter().await;
+            let series = series_in(
+                &temp,
+                "manga",
+                provider,
+                &[
+                    (Some(1), None, None),
+                    (Some(2), Some("From the file"), Some("From the file")),
+                ],
+            );
+
+            let described = described(&temp, &stub, &series, external_id, &HashSet::new()).await;
+
+            assert_eq!(
+                described.unwrap(),
+                Described {
+                    filled: Filled {
+                        named: 1,
+                        described: 1
+                    },
+                    failed: Vec::new(),
+                },
+                "{provider:?}"
+            );
+            assert_eq!(
+                books(&temp),
+                [
+                    (
+                        Some(1),
+                        some("The lead of Philosopher's Stone."),
+                        some("Harry Potter and the Philosopher's Stone")
+                    ),
+                    (Some(2), some("From the file"), some("From the file")),
+                ]
+            );
+            assert_eq!(
+                searches(&stub),
+                [searched, "haswbstatement:P179=Q8337"],
+                "{provider:?}"
+            );
+            assert_eq!(
+                stub.seen().len(),
+                4,
+                "the item, its parts, the parts' items and one lead; {provider:?} itself was \
+                 asked nothing, as it describes no volumes"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_library_work_leads_through_its_item_to_the_series_it_is_part_of() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_in(
+            &temp,
+            "books",
+            MetadataProvider::OpenLibrary,
+            &[(Some(3), None, None)],
+        );
+
+        let described = described(&temp, &stub, &series, "OL82563W", &HashSet::new()).await;
+
+        assert_eq!(described.unwrap().filled.described, 1);
+        assert_eq!(
+            books(&temp),
+            [(
+                Some(3),
+                some("The lead of Prisoner of Azkaban."),
+                some("Harry Potter and the Prisoner of Azkaban")
+            )]
+        );
+        assert_eq!(
+            searches(&stub),
+            ["haswbstatement:P648=OL82563W", "haswbstatement:P179=Q8337"]
+        );
+        let hop = &stub.seen()[1].uri;
+        assert_eq!(parameter(hop, "ids").as_deref(), Some("Q43361"));
+        assert_eq!(parameter(hop, "props").as_deref(), Some("claims"));
+    }
+
+    #[tokio::test]
+    async fn an_id_no_item_holds_or_two_items_hold_asks_wikidata_nothing_more() {
+        for external_id in ["1", "2"] {
+            let temp = TempDatabase::open();
+            let stub = harry_potter().await;
+            let series = series_in(
+                &temp,
+                "manga",
+                MetadataProvider::AniList,
+                &[(Some(1), None, None)],
+            );
+
+            let described = described(&temp, &stub, &series, external_id, &HashSet::new()).await;
+
+            assert_eq!(described.unwrap(), Described::default());
+            assert_eq!(
+                searches(&stub),
+                [format!("haswbstatement:P8731={external_id}")]
+            );
+            assert_eq!(wikimedia_seen(&stub).len(), 1);
+            assert_eq!(books(&temp), [(Some(1), None, None)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_match_wikidata_has_no_property_for_asks_wikidata_nothing() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_in(
+            &temp,
+            "manga",
+            MetadataProvider::MangaDex,
+            &[(Some(1), None, None)],
+        );
+
+        let described = described(
+            &temp,
+            &stub,
+            &series,
+            "a1c7c817-4e59-43b7-9365-09675a149a6f",
+            &HashSet::new(),
+        )
+        .await;
+
+        assert_eq!(described.unwrap(), Described::default());
+        assert!(wikimedia_seen(&stub).is_empty(), "{:?}", stub.seen());
+    }
+
+    #[tokio::test]
+    async fn which_item_holds_an_id_is_kept_with_its_parts() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_in(
+            &temp,
+            "manga",
+            MetadataProvider::AniList,
+            &[(Some(9), None, None)],
+        );
+        let none_held = series_in(
+            &temp,
+            "manga",
+            MetadataProvider::AniList,
+            &[(Some(1), None, None)],
+        );
+
+        described(&temp, &stub, &series, "33807", &HashSet::new())
+            .await
+            .unwrap();
+        described(&temp, &stub, &none_held, "1", &HashSet::new())
+            .await
+            .unwrap();
+        let asked = stub.seen().len();
+        described(&temp, &stub, &series, "33807", &HashSet::new())
+            .await
+            .unwrap();
+        described(&temp, &stub, &none_held, "1", &HashSet::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            asked,
+            5,
+            "the item, its parts and their items, one Open Library search for both series' name, \
+             and the search for 1: {:?}",
+            stub.seen()
+        );
+        assert_eq!(
+            stub.seen().len(),
+            asked,
+            "volume 9 is looked for in the parts kept, and that no item holds 1 is kept too"
+        );
+    }
+
+    #[tokio::test]
+    async fn wikidata_failing_as_every_lookup_would_is_noted_and_given_up_on_is_not_asked() {
+        let temp = TempDatabase::open();
+        let down = ProviderStub::answering(StatusCode::SERVICE_UNAVAILABLE, &[], "").await;
+        let series = series_in(
+            &temp,
+            "manga",
+            MetadataProvider::AniList,
+            &[(Some(1), None, None)],
+        );
+
+        let failed = described(&temp, &down, &series, "33807", &HashSet::new()).await;
+
+        assert_eq!(
+            failed.unwrap(),
+            Described {
+                filled: Filled::default(),
+                failed: vec![MetadataProvider::Wikidata, MetadataProvider::OpenLibrary],
+            }
+        );
+
+        let stub = harry_potter().await;
+        let given_up = HashSet::from([MetadataProvider::Wikidata]);
+        let skipped = described(&temp, &stub, &series, "33807", &given_up).await;
+        assert_eq!(skipped.unwrap(), Described::default());
+        assert!(wikimedia_seen(&stub).is_empty(), "{:?}", stub.seen());
+
+        let only_its_match = HashSet::from([MetadataProvider::AniList]);
+        let asked = described(&temp, &stub, &series, "33807", &only_its_match).await;
+        assert_eq!(
+            asked.unwrap().filled.described,
+            1,
+            "Wikidata is still asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_series_made_sensitive_after_it_was_cleared_asks_wikidata_nothing() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_in(
+            &temp,
+            "manga",
+            MetadataProvider::AniList,
+            &[(Some(1), None, None)],
+        );
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute("UPDATE series SET is_sensitive = 1", [])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+
+        let described = described(&temp, &stub, &series, "33807", &HashSet::new()).await;
+
+        assert_eq!(described.unwrap(), Described::default());
+        assert!(
+            stub.seen().is_empty(),
+            "nor Open Library: {:?}",
+            stub.seen()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_given_up_on_is_not_asked() {
+        let temp = TempDatabase::open();
+        let stub = harry_potter().await;
+        let series = series_with(&temp, &[(Some(1), None, None)]);
+
+        let described = described(
+            &temp,
+            &stub,
+            &series,
+            "Q8337",
+            &HashSet::from([MetadataProvider::Wikidata]),
+        )
+        .await;
+
+        assert_eq!(described.unwrap(), Described::default());
+        assert!(wikimedia_seen(&stub).is_empty(), "{:?}", stub.seen());
+        assert_eq!(books(&temp), [(Some(1), None, None)]);
+    }
+
+    /// Open Library's stand-in for the English works titled like Vinland Saga and B.P.R.D., with
+    /// the traps an English search for Vinland Saga showed on 2026-12-11; each work's page
+    /// describes it, but OL18W's. Wikidata holds none of their series' ids.
+    async fn open_library() -> ProviderStub {
+        ProviderStub::routing(|uri| {
+            if let Some(page) = uri.strip_prefix("/works/") {
+                let id = page.trim_end_matches(".json");
+                if id == "OL18W" {
+                    return json_answer(json!({ "key": format!("/works/{id}") }));
+                }
+                return json_answer(json!({ "description": format!("The description of {id}.") }));
+            }
+            if uri.starts_with("/search.json") {
+                let yukimura = "幸村誠 (Makoto Yukimura)";
+                let work = |id: &str, title: &str, author: &str, language: &str| {
+                    json!({
+                        "key": format!("/works/{id}"),
+                        "title": title,
+                        "author_name": [author],
+                        "language": [language],
+                    })
+                };
+                let docs = match parameter(uri, "title").as_deref() {
+                    Some("Vinland Saga") => vec![
+                        work("OL11W", "Vinland Saga Vol. 4", yukimura, "spa"),
+                        work("OL12W", "Vinland Saga Tome 8", yukimura, "eng"),
+                        work("OL13W", "The Vinland Sagas", "Keneva Kunz", "eng"),
+                        work("OL14W", "Vinland Saga Vol. 11", "Notebook Press", "eng"),
+                        work("OL15W", "Vinland Saga Deluxe, Book 7", yukimura, "eng"),
+                        work("OL16W", "Vinland Saga, Vol. 4: Thorfinn", yukimura, "eng"),
+                        work("OL17W", "Vinland Saga, Vol. 1", yukimura, "eng"),
+                        work("OL18W", "Vinland Saga 2", yukimura, "eng"),
+                        work("OL19W", "Vinland Saga, Vol. 4", yukimura, "eng"),
+                    ],
+                    Some("B.P.R.D.") => {
+                        vec![work("OL21W", "B.P.R.D. Volume 1", "Mike Mignola", "eng")]
+                    }
+                    _ => Vec::new(),
+                };
+                return json_answer(json!({ "docs": docs }));
+            }
+            json_answer(json!({ "query": { "search": [] } }))
+        })
+        .await
+    }
+
+    /// The paths of the work pages Open Library was asked for.
+    fn pages_asked(stub: &ProviderStub) -> Vec<String> {
+        stub.seen()
+            .into_iter()
+            .map(|request| request.uri)
+            .filter(|uri| uri.starts_with("/works/"))
+            .collect()
+    }
+
+    /// The series' books' searches Open Library got.
+    fn open_library_searches(stub: &ProviderStub) -> usize {
+        stub.seen()
+            .iter()
+            .filter(|request| request.uri.starts_with("/search.json"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_volume_takes_the_description_of_the_first_english_work_titled_as_it_by_its_author() {
+        let temp = TempDatabase::open();
+        let stub = open_library().await;
+        let series = named_series_in(
+            &temp,
+            "manga",
+            MetadataProvider::AniList,
+            ("Vinland Saga", "Makoto Yukimura"),
+            &[
+                (Some(1), Some("From the file"), None),
+                (Some(2), None, None),
+                (Some(4), None, None),
+                (Some(7), None, None),
+                (Some(8), None, None),
+                (Some(11), None, None),
+            ],
+        );
+
+        let first = described(&temp, &stub, &series, "1", &HashSet::new()).await;
+
+        assert_eq!(
+            first.unwrap(),
+            Described {
+                filled: Filled {
+                    named: 0,
+                    described: 1
+                },
+                failed: Vec::new(),
+            }
+        );
+        assert_eq!(
+            books(&temp),
+            [
+                (Some(1), some("From the file"), None),
+                (Some(2), None, None),
+                (Some(4), some("The description of OL16W."), None),
+                (Some(7), None, None),
+                (Some(8), None, None),
+                (Some(11), None, None),
+            ],
+            "not the Spanish 4, the French tome 8, the Norse sagas, someone else's 11 nor the \
+             omnibus's book 7; 2's work describes nothing, and Open Library names no volume"
+        );
+        assert_eq!(
+            pages_asked(&stub),
+            ["/works/OL18W.json", "/works/OL16W.json"],
+            "smallest volume first, only those without a description, each its number's first work"
+        );
+        assert_eq!(
+            open_library_searches(&stub),
+            1,
+            "one search for the whole series"
+        );
+
+        let asked = stub.seen().len();
+        described(&temp, &stub, &series, "1", &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            stub.seen().len(),
+            asked,
+            "the search and the pages are kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_comics_volume_takes_its_description_from_a_work_by_one_of_its_writers() {
+        let temp = TempDatabase::open();
+        let stub = open_library().await;
+        let series = named_series_in(
+            &temp,
+            "comics",
+            MetadataProvider::Wikidata,
+            ("B.P.R.D.", "Mike Mignola, John Arcudi"),
+            &[(Some(1), None, None)],
+        );
+
+        let described = described(&temp, &stub, &series, "Q1", &HashSet::new()).await;
+
+        assert_eq!(described.unwrap().filled.described, 1);
+        assert_eq!(
+            books(&temp),
+            [(Some(1), some("The description of OL21W."), None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn open_library_is_asked_nothing_without_an_author_or_once_given_up_on() {
+        for (author, given_up) in [
+            (UNKNOWN_AUTHOR, HashSet::new()),
+            (
+                "Makoto Yukimura",
+                HashSet::from([MetadataProvider::OpenLibrary]),
+            ),
+        ] {
+            let temp = TempDatabase::open();
+            let stub = open_library().await;
+            let series = named_series_in(
+                &temp,
+                "manga",
+                MetadataProvider::AniList,
+                ("Vinland Saga", author),
+                &[(Some(4), None, None)],
+            );
+
+            let described = described(&temp, &stub, &series, "1", &given_up).await;
+
+            assert_eq!(described.unwrap(), Described::default());
+            assert_eq!(open_library_searches(&stub), 0, "{author} {given_up:?}");
+            assert!(pages_asked(&stub).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_volume_wikidata_described_is_not_asked_of_open_library() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::routing(|uri| {
+            if uri.starts_with("/search.json") {
+                let work = |id: &str, title: &str| {
+                    json!({
+                        "key": format!("/works/{id}"),
+                        "title": title,
+                        "author_name": ["J. K. Rowling"],
+                        "language": ["eng"],
+                    })
+                };
+                return json_answer(json!({ "docs": [
+                    work("OL1W", "Harry Potter 1"),
+                    work("OL9W", "Harry Potter 9"),
+                ] }));
+            }
+            if let Some(page) = uri.strip_prefix("/works/") {
+                let id = page.trim_end_matches(".json");
+                return json_answer(json!({ "description": format!("Open Library's {id}.") }));
+            }
+            harry_potter_answer(uri)
+        })
+        .await;
+        let series = series_in(
+            &temp,
+            "manga",
+            MetadataProvider::AniList,
+            &[(Some(1), None, None), (Some(9), None, None)],
+        );
+
+        described(&temp, &stub, &series, "33807", &HashSet::new())
+            .await
+            .unwrap();
+
+        let descriptions: Vec<Option<String>> = books(&temp)
+            .into_iter()
+            .map(|(_, description, _)| description)
+            .collect();
+        assert_eq!(
+            descriptions,
+            [
+                some("The lead of Philosopher's Stone."),
+                some("Open Library's OL9W.")
+            ]
+        );
+        assert_eq!(pages_asked(&stub), ["/works/OL9W.json"]);
     }
 }

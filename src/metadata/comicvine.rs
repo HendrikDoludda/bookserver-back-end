@@ -96,7 +96,7 @@ pub async fn fetch(
 }
 
 /// A volume's id as Comic Vine writes it after its `4050-`: digits.
-fn volume_id(external_id: &str) -> Option<&str> {
+pub(super) fn volume_id(external_id: &str) -> Option<&str> {
     (!external_id.is_empty() && external_id.len() <= 20)
         .then_some(external_id)
         .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))

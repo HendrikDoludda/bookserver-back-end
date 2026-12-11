@@ -184,10 +184,9 @@ fn series_without_a_match(
     rows.collect::<Result<_, _>>().map_err(failed())
 }
 
-/// The series of `library_id`, or of any library when `None`, matched to an entry of a provider
-/// that describes volumes and holding a numbered book still without a description or a display
-/// title — each with its match's provider and entry, by id. A match under a name no provider has
-/// any more is left out.
+/// The series of `library_id`, or of any library when `None`, that are matched and hold a
+/// numbered book still without a description or a display title — each with its match's provider
+/// and entry, by id. A match under a name no provider has any more is left out.
 pub fn matched_with_unfilled_volumes(
     conn: &Connection,
     library_id: Option<i64>,
@@ -225,10 +224,11 @@ pub fn matched_with_unfilled_volumes(
     Ok(rows
         .into_iter()
         .filter_map(|(series_id, provider, external_id)| {
-            let provider = MetadataProvider::from_name(&provider)?;
-            provider
-                .describes_volumes()
-                .then_some((series_id, provider, external_id))
+            Some((
+                series_id,
+                MetadataProvider::from_name(&provider)?,
+                external_id,
+            ))
         })
         .collect())
 }
@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn the_matched_series_with_unfilled_volumes_are_those_a_volume_describing_provider_matched() {
+    fn the_matched_series_with_unfilled_volumes_are_listed_whatever_their_match() {
         let conn = memory_connection();
         conn.execute_batch(
             "INSERT INTO library (id, library_name, library_type) VALUES (1, 'Comics', 'comics'), \
@@ -730,11 +730,12 @@ mod tests {
             all,
             [
                 (1, MetadataProvider::Wikidata, "Q3790673".to_string()),
+                (4, MetadataProvider::AniList, "30002".to_string()),
                 (5, MetadataProvider::Wikidata, "Q5".to_string()),
                 (7, MetadataProvider::Wikidata, "Q7".to_string()),
             ],
-            "each once, a book without a description or a display title; filled, unnumbered, \
-             AniList's and unmatched series left out"
+            "each once, a book without a description or a display title, whatever its match; \
+             filled, unnumbered and unmatched series left out"
         );
         assert_eq!(
             matched_with_unfilled_volumes(&conn, Some(1)).unwrap(),

@@ -1,6 +1,6 @@
 # Scan insight & speed
 
-State: in progress
+State: completed
 
 A scan reports where its time goes — per step, per byte, its slowest books — so the scanner is
 made faster from measurements on a real library, not guesses.
@@ -14,4 +14,4 @@ made faster from measurements on a real library, not guesses.
 - [x] 2.5 h · Manage → Scans shows the running scan's book and time, and the last scan's step times, bytes hashed and slowest books [FE]
 - [x] 0.5 h · Texts for the new fields, English and German [BE]
 - [x] 1 h · Measure by hand: a release build scans your library — 300 to 400 GB on an SSD — from an empty catalog, then again unchanged; the step times add up to about each scan's total
-- [ ] 10 h · Once the measurement shows hashing or the covers of CBZ, EPUB and image-folder books taking most of a first scan: worker threads hash and read the details and covers of new and changed books while one writer stores them, in the order the walk found them, so moved and duplicate files end as they do today; PDF covers stay one at a time, as pdfium-render's lock (`thread_safe`) sequences every PDFium call; the stall watchdog hears every worker [BE]
+- [x] 1 h · Measure, outside the repo, where a scanned PDF's details-and-covers time goes — opening, counting pages, rendering page 1, converting, encoding — and how page 1's picture is stored [BE]

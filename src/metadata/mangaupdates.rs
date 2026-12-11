@@ -99,10 +99,25 @@ pub async fn fetch(
 }
 
 /// A series' id as MangaUpdates writes it: digits.
-fn series_id(external_id: &str) -> Option<&str> {
+pub(super) fn series_id(external_id: &str) -> Option<&str> {
     (!external_id.is_empty() && external_id.len() <= 20)
         .then_some(external_id)
         .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// A series' id as MangaUpdates' addresses write it — and Wikidata keeps it: the same number in
+/// lowercase base 36.
+pub(super) fn address_id(external_id: &str) -> Option<String> {
+    let mut number: u64 = series_id(external_id)?.parse().ok()?;
+    let mut digits = Vec::new();
+    loop {
+        digits.extend(char::from_digit((number % 36) as u32, 36));
+        number /= 36;
+        if number == 0 {
+            break;
+        }
+    }
+    Some(digits.into_iter().rev().collect())
 }
 
 /// An answer that isn't JSON of the expected shape is MangaUpdates' failure.

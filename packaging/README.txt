@@ -110,6 +110,10 @@ Tailscale (https://tailscale.com) gives them an HTTPS address for the server:
      connects to.
 To stop it:  tailscale serve --https=443 off
 
+With a domain or dynamic-DNS name of your own, the server can answer HTTPS
+itself on a port your router forwards, with TLS_CERT_FILE and TLS_KEY_FILE:
+https://github.com/HendrikDoludda/bookserver-back-end/blob/master/docs/run-deploy/public.md
+
 
 LICENCE
 -------

@@ -15,3 +15,4 @@
 4. Let Tailscale answer HTTPS on the machine's tailnet name and forward to the server — [`serve`](#commands). It prints the `https://<machine>.<tailnet>.ts.net` URL every tailnet device reaches the server at, keeps serving in the background, and renews the certificate itself; with another `PORT`, serve that port.
 5. The admin web page is at that URL's `/admin/`.
 6. To stop serving — [`serve-off`](#commands).
+7. Tailscale serves a server without a certificate. One with a certificate answers HTTPS only, which `serve` can't forward to: turn serving off, and tailnet devices reach it through its public name like every other device — [public.md](public.md).

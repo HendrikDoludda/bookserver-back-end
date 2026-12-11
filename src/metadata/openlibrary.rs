@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
@@ -14,7 +14,7 @@ use super::{
     plain_text::markdown_text,
     Caller, Candidate,
 };
-use crate::error_types::MetadataError;
+use crate::{error_types::MetadataError, scanner::folder_scanner::match_key};
 
 pub const URL: &str = "https://openlibrary.org";
 
@@ -96,8 +96,105 @@ pub async fn fetch(
     Ok(candidate)
 }
 
+/// What a search for a series' volumes answers of each work.
+const VOLUME_FIELDS: &str = "key,title,author_name,language";
+
+/// A series' volumes are found among this many works titled like it; past the first hundred,
+/// Open Library's order has long left the series.
+const MOST_VOLUMES: &str = "100";
+
+/// A work a search for a series' volumes found: its id, its title and its authors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TitledWork {
+    pub id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+}
+
+/// The English works Open Library finds for the title `name`, in its order: where a series'
+/// volumes are looked for.
+pub async fn volumes(
+    endpoint: &Endpoint,
+    name: &str,
+    caller: Caller,
+) -> Result<Vec<TitledWork>, MetadataError> {
+    let search = [
+        ("title", name),
+        ("language", "eng"),
+        ("fields", VOLUME_FIELDS),
+        ("limit", MOST_VOLUMES),
+    ];
+    let (status, body) = endpoint.get_json("/search.json", &search, caller).await?;
+    if status != StatusCode::OK {
+        return Err(endpoint.unavailable(format_args!("it answered a search with {status}")));
+    }
+    let found: Found = read(endpoint, &body)?;
+    Ok(found
+        .docs
+        .into_iter()
+        .filter(|doc| doc.language.iter().any(|language| language == "eng"))
+        .filter_map(|doc| {
+            Some(TitledWork {
+                id: work_id(doc.key?.strip_prefix("/works/")?)?.to_string(),
+                title: trimmed(doc.title?)?,
+                authors: doc.author_name.into_iter().filter_map(trimmed).collect(),
+            })
+        })
+        .collect())
+}
+
+/// The description on the page of the work `external_id`; `None` when it has none, or there is no
+/// such work.
+pub async fn description(
+    endpoint: &Endpoint,
+    external_id: &str,
+    caller: Caller,
+) -> Result<Option<String>, MetadataError> {
+    // Checked before anything is sent: it becomes part of the page's path.
+    let id = work_id(external_id).ok_or(MetadataError::InvalidExternalId)?;
+    let (status, body) = endpoint
+        .get_json(&format!("/works/{id}.json"), &[], caller)
+        .await?;
+    match status {
+        StatusCode::OK => {}
+        StatusCode::NOT_FOUND => return Ok(None),
+        other => return Err(endpoint.unavailable(format_args!("it answered a work with {other}"))),
+    }
+    let work: Work = read(endpoint, &body)?;
+    Ok(work.description.as_ref().and_then(description_text))
+}
+
+/// The volume of the series `name` a work titled `title` is: the name, then a whole number —
+/// after a comma, `Vol.`, `Vol`, `Volume` or `#`, if any — then nothing or a `:` subtitle. `None`
+/// for any other title, compared as match keys.
+pub fn volume_number(title: &str, name: &str) -> Option<i64> {
+    let name = match_key(name.trim());
+    if name.is_empty() {
+        return None;
+    }
+    let title = match_key(title.trim());
+    let rest = title.strip_prefix(&name)?;
+    if !rest.starts_with([',', ' ']) {
+        return None;
+    }
+    let rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    // English omnibuses number their books past the original volumes ("Deluxe, Book 7" holds
+    // volumes 13 and 14), and `Tome` is French, so neither counts as a volume.
+    let rest = ["volume", "vol.", "vol", "#"]
+        .into_iter()
+        .find_map(|marker| rest.strip_prefix(marker))
+        .unwrap_or(rest)
+        .trim_start();
+    let digits = rest
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let number = rest[..digits].parse().ok()?;
+    let after = rest[digits..].trim_start();
+    (after.is_empty() || after.starts_with(':')).then_some(number)
+}
+
 /// A work's id as Open Library writes it: `OL`, digits, `W`.
-fn work_id(external_id: &str) -> Option<&str> {
+pub(super) fn work_id(external_id: &str) -> Option<&str> {
     let digits = external_id.strip_prefix("OL")?.strip_suffix('W')?;
     (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(external_id)
 }
@@ -157,6 +254,8 @@ struct Doc {
     subject: Vec<String>,
     ratings_average: Option<f64>,
     ratings_count: Option<i64>,
+    #[serde(default, deserialize_with = "items")]
+    language: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -484,6 +583,135 @@ mod tests {
                 "{status} {body}"
             );
         }
+    }
+
+    /// Shaped after Open Library's answer to an English search for the title "Vinland Saga" on
+    /// 2026-12-11: a Spanish edition, a Norse saga, and works without a key, a title or English.
+    const VOLUMES_ANSWER: &str = r#"{"numFound":35,"start":0,"docs":[
+      {"key":"/works/OL1W","title":"Vinland Saga Vol. 4","author_name":["Makoto Yukimura"],"language":["spa"]},
+      {"key":"/works/OL2W","title":" Vinland Saga, Vol. 4 ","author_name":["幸村誠 (Makoto Yukimura)",null,"  "],"language":["eng","jpn"]},
+      {"key":"/works/OL3W","title":"The Vinland Sagas","author_name":["Keneva Kunz"],"language":["eng"]},
+      {"key":"/works/OL4W","title":"Vinland Saga 1","language":["eng"]},
+      {"key":"/works/OL5W","title":"Vinland Saga 2"},
+      {"key":"/authors/OL6A","title":"Vinland Saga 3","language":["eng"]},
+      {"key":"/works/OL7W","language":["eng"]}
+    ]}"#;
+
+    #[tokio::test]
+    async fn a_series_volumes_are_looked_for_among_the_english_works_titled_like_it() {
+        let stub = ProviderStub::answering(Status::OK, &[], VOLUMES_ANSWER).await;
+
+        let found = volumes(&endpoint(&stub), "Vinland Saga", Caller::Admin)
+            .await
+            .unwrap();
+
+        let work = |id: &str, title: &str, authors: &[&str]| TitledWork {
+            id: id.to_string(),
+            title: title.to_string(),
+            authors: authors.iter().map(|author| author.to_string()).collect(),
+        };
+        assert_eq!(
+            found,
+            [
+                work(
+                    "OL2W",
+                    "Vinland Saga, Vol. 4",
+                    &["幸村誠 (Makoto Yukimura)"]
+                ),
+                work("OL3W", "The Vinland Sagas", &["Keneva Kunz"]),
+                work("OL4W", "Vinland Saga 1", &[]),
+            ],
+            "in Open Library's order; none without English, a work's key or a title"
+        );
+        let uri = &stub.seen()[0].uri;
+        let url = reqwest::Url::parse(&format!("http://stub{uri}")).unwrap();
+        assert_eq!(url.path(), "/search.json");
+        let parameters: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        let expected = [
+            ("title", "Vinland Saga"),
+            ("language", "eng"),
+            ("fields", "key,title,author_name,language"),
+            ("limit", "100"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(parameters, expected);
+    }
+
+    #[tokio::test]
+    async fn a_volume_search_that_fails_or_cannot_be_read_makes_open_library_unavailable() {
+        for (status, body) in [
+            (Status::SERVICE_UNAVAILABLE, "{}"),
+            (Status::OK, "<html>maintenance</html>"),
+        ] {
+            let stub = ProviderStub::answering(status, &[], body).await;
+            assert!(
+                matches!(
+                    volumes(&endpoint(&stub), "Vinland Saga", Caller::Admin).await,
+                    Err(MetadataError::ProviderUnavailable)
+                ),
+                "{status} {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_names_a_volume_only_as_the_series_name_and_a_whole_number() {
+        let name = "Vinland Saga";
+        for (title, expected) in [
+            ("Vinland Saga 4", Some(4)),
+            ("Vinland Saga, 4", Some(4)),
+            ("Vinland Saga, Vol. 4", Some(4)),
+            ("Vinland Saga, Vol. 4: The Lost Saga", Some(4)),
+            ("vinland saga vol 04", Some(4)),
+            ("VINLAND SAGA Volume 12", Some(12)),
+            ("Vinland Saga #3 : Subtitle", Some(3)),
+            ("Vinland Saga Vol.4", Some(4)),
+            ("Vinland Saga", None),
+            ("Vinland Saga Deluxe, Book 7", None),
+            ("Vinland Saga, Book 7", None),
+            ("Vinland Saga Tome 8", None),
+            ("Vinland Saga Vol. 4.5", None),
+            ("Vinland Saga Vol. 4 - The Lost Saga", None),
+            ("Vinland Saga (Vol. 4)", None),
+            ("Vinland Sagas 2", None),
+            ("Vinland Saga2", None),
+            ("The Vinland Saga 2", None),
+            ("Vinland Saga Vol.", None),
+            ("Vinland Saga 99999999999999999999", None),
+        ] {
+            assert_eq!(volume_number(title, name), expected, "{title:?}");
+        }
+        assert_eq!(volume_number("B.P.R.D. Volume 1", "B.P.R.D."), Some(1));
+        assert_eq!(volume_number("Ärger 2", "ÄRGER"), Some(2));
+        assert_eq!(volume_number("4", ""), None, "an empty name names nothing");
+    }
+
+    #[tokio::test]
+    async fn a_volumes_description_is_its_works_page_and_none_when_it_has_none_or_is_gone() {
+        let stub = ProviderStub::routing(|uri| match uri {
+            "/works/OL468431W.json" => json(WORK_ANSWER),
+            "/works/OL2W.json" => json(r#"{"key":"/works/OL2W","title":"Untold"}"#),
+            "/works/OL3W.json" => (Status::NOT_FOUND, r#"{"error":"notfound"}"#).into_response(),
+            _ => (Status::INTERNAL_SERVER_ERROR, "{}").into_response(),
+        })
+        .await;
+        let endpoint = endpoint(&stub);
+
+        let described = description(&endpoint, "OL468431W", Caller::Admin).await;
+        assert!(described
+            .unwrap()
+            .is_some_and(|text| text.starts_with("Here is a novel, glamorous, ironical.")));
+        let untold = description(&endpoint, "OL2W", Caller::Admin).await;
+        assert_eq!(untold.unwrap(), None);
+        let gone = description(&endpoint, "OL3W", Caller::Admin).await;
+        assert_eq!(gone.unwrap(), None);
+        let failed = description(&endpoint, "OL4W", Caller::Admin).await;
+        assert!(matches!(failed, Err(MetadataError::ProviderUnavailable)));
+
+        let asked = stub.seen().len();
+        let refused = description(&endpoint, "OL4W/../OL5", Caller::Admin).await;
+        assert!(matches!(refused, Err(MetadataError::InvalidExternalId)));
+        assert_eq!(stub.seen().len(), asked, "nothing is sent for it");
     }
 
     #[test]

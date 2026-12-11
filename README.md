@@ -37,7 +37,8 @@ cargo run
    up as they happen.
 
 Port, network address and mail: [local.md](docs/run-deploy/local.md). Phones and other devices:
-[tailscale.md](docs/run-deploy/tailscale.md).
+[tailscale.md](docs/run-deploy/tailscale.md), or with a domain of your own,
+[public.md](docs/run-deploy/public.md).
 
 ### Talking to the API
 
@@ -78,7 +79,7 @@ Errors answer `{"error": "<key>"}` with a matching status code. Every route is l
 - **Two-factor login:** TOTP secrets encrypted at rest with XChaCha20-Poly1305, single-use
   recovery codes, replay protection, and a lock on wrong codes that doubles up to 24 hours.
 - **Private by default:** listens on `127.0.0.1` only; other devices reach it over HTTPS through
-  `tailscale serve`.
+  `tailscale serve`, or through a forwarded port with its own certificate.
 
 **Under the hood**
 

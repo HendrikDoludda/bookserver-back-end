@@ -108,7 +108,7 @@ pub async fn fetch(
 
 /// An AniList id as it sends one: a positive whole number in plain digits that fits GraphQL's
 /// 32-bit `Int`.
-fn entry_number(external_id: &str) -> Result<i32, MetadataError> {
+pub(super) fn entry_number(external_id: &str) -> Result<i32, MetadataError> {
     external_id
         .bytes()
         .all(|byte| byte.is_ascii_digit())

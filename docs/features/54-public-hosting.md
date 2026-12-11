@@ -16,14 +16,14 @@ keeps working on the LAN and over Tailscale as it does.
 - [x] 2.5 h · Sign-up takes an invite code: one sign-up per invite, within its 7 days; an unknown, used or expired code is refused with `invalid_invite`, and the code is used up in the same transaction that creates the account — and released again when that account goes because its code mail failed. With the open-sign-up switch off — the default, on the LAN too — a sign-up without an invite is refused with `invite_required`, checked before the username and the address, so a stranger learns nothing about taken ones; the first account still needs only the setup code [BE]
 - [x] 1.5 h · `GET` and `PUT /api/v1/settings/sign_up` for admins: the open-sign-up switch [BE]
 - [x] 0.5 h · A warning at start when `BIND_ADDRESS` isn't a loopback address and there is no certificate — plain HTTP reaches the network; in a container, publish the port on `127.0.0.1` or set a certificate — as `SMTP_TLS=none` warns [BE]
-- [ ] 3 h · Invites in Manage → Users: create one — its code shown once, with a copy button — list the open ones with their expiry, revoke one [FE]
-- [ ] 1.5 h · An invite code field in the sign-up form, shown once the server answers `invite_required`, as the setup code field is; with the errors for an unknown, used or expired invite [FE]
-- [ ] 1 h · The open-sign-up switch in Manage → Users [FE]
-- [ ] 1.5 h · `run-deploy/public.md`: turn `tailscale serve` off, forward the port on the router, point the domain or dynamic-DNS name at it, get a certificate (certbot, with a deploy hook that copies the key where the server's user can read it — certbot keeps it readable by root only) and set the certificate settings — per [52](52-packaging-and-deployment.md)
-- [ ] 0.25 h · `run-deploy/tailscale.md`: Tailscale serves a server without a certificate; one with a certificate is reached through its domain ([public.md](../run-deploy/public.md))
-- [ ] 0.25 h · Rewrite ARCHITECTURE.md's hosting rule ("never public port-forwarding") for a forwarded port with HTTPS
-- [ ] 0.5 h · Texts for the invites, the switch, the sign-up field and their errors, English and German [BE]
+- [x] 3 h · Invites in Manage → Users: create one — its code shown once, with a copy button — list the open ones with their expiry, revoke one [FE]
+- [x] 1.5 h · An invite code field in the sign-up form, shown once the server answers `invite_required`, as the setup code field is; with the errors for an unknown, used or expired invite [FE]
+- [x] 1 h · The open-sign-up switch in Manage → Users [FE]
+- [x] 1.5 h · `run-deploy/public.md`: turn `tailscale serve` off, forward the port on the router, point the domain or dynamic-DNS name at it, get a certificate (certbot, with a deploy hook that copies the key where the server's user can read it — certbot keeps it readable by root only) and set the certificate settings — per [52](52-packaging-and-deployment.md)
+- [x] 0.25 h · `run-deploy/tailscale.md`: Tailscale serves a server without a certificate; one with a certificate is reached through its domain ([public.md](../run-deploy/public.md))
+- [x] 0.25 h · Rewrite ARCHITECTURE.md's hosting rule ("never public port-forwarding") for a forwarded port with HTTPS
+- [x] 0.5 h · Texts for the invites, the switch, the sign-up field and their errors, English and German [BE]
 - [ ] 1 h · Check by hand, from a phone on mobile data: HTTPS connects and plain HTTP doesn't; sign-up without an invite is refused, with one it works once; an expired or revoked invite is refused; repeated logins get 429 from that phone while the Mac still signs in
 
 ## Missing information
-- [ ] Does the home connection have its own public IPv4 address (no CGNAT or DS-Lite), and which domain or dynamic-DNS name points at it? Compare the router's WAN address with a "what is my IP" site — answered by: you, before `run-deploy/public.md` and the hand check
+- [ ] Which domain or dynamic-DNS name points at the home connection's public IPv4 address — a router's Dynamic DNS setting can keep one up to date — answered by: you, before the hand check

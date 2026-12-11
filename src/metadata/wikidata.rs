@@ -46,6 +46,10 @@ const START_TIME: &str = "P580";
 const END_TIME: &str = "P582";
 const TITLE: &str = "P1476";
 const PART_OF_THE_SERIES: &str = "P179";
+pub const ANILIST_ID: &str = "P8731";
+pub const MANGAUPDATES_ID: &str = "P11149";
+pub const COMIC_VINE_ID: &str = "P5905";
+pub const OPEN_LIBRARY_ID: &str = "P648";
 /// A qualifier of `PART_OF_THE_SERIES`: the item's number in the series.
 const SERIES_ORDINAL: &str = "P1545";
 
@@ -78,6 +82,8 @@ const WEBTOON: &str = "Q7978994";
 /// The genre Wikidata marks pornographic works with.
 const HENTAI: &str = "Q172067";
 const ADULT_GENRES: [&str; 1] = [HENTAI];
+/// The badges of a sitelink that is only a redirect, plain or intentional.
+const REDIRECT_BADGES: [&str; 2] = ["Q70893996", "Q70894304"];
 
 /// A time's precision when it names its year — or its month or day — and not only its decade or
 /// century.
@@ -472,13 +478,110 @@ pub async fn parts(
     Ok(parts)
 }
 
+/// The item whose statement `property` holds `value`: the only one; `None` when no item holds it,
+/// or several do, so it names no one work.
+pub async fn item_holding(
+    endpoint: &Endpoint,
+    property: &str,
+    value: &str,
+    caller: Caller,
+) -> Result<Option<String>, MetadataError> {
+    // The value lands in a search's text, where a space or a quote would add terms of its own.
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    if value.is_empty() || !value.bytes().all(plain) {
+        return Err(MetadataError::InvalidExternalId);
+    }
+    let search = format!("haswbstatement:{property}={value}");
+    let request = [
+        ("action", "query"),
+        ("list", "search"),
+        ("srsearch", search.as_str()),
+        ("srnamespace", "0"),
+        ("srlimit", "2"),
+        ("srprop", ""),
+        ("format", "json"),
+        ("formatversion", "2"),
+    ];
+    let found: Listed = ask(endpoint, &request, caller, "a search for an id").await?;
+    let hits = found.query.map(|query| query.search).unwrap_or_default();
+    Ok(match hits.as_slice() {
+        [hit] => hit.title.as_deref().and_then(item_id).map(str::to_string),
+        _ => None,
+    })
+}
+
+/// The series the work `work_item` is part of: the one item its part-of-the-series (P179)
+/// statements of the best rank name; `None` when they name none or several.
+pub async fn series_of(
+    endpoint: &Endpoint,
+    work_item: &str,
+    caller: Caller,
+) -> Result<Option<String>, MetadataError> {
+    let work_item = item_id(work_item).ok_or(MetadataError::InvalidExternalId)?;
+    let request = [
+        ("action", "wbgetentities"),
+        ("ids", work_item),
+        ("props", "claims"),
+        ("format", "json"),
+    ];
+    let answer: Entities = ask(endpoint, &request, caller, "a work's series").await?;
+    let statements: Vec<&Value> = answer
+        .entities
+        .get(work_item)
+        .and_then(|entity| entity.pointer(&format!("/claims/{PART_OF_THE_SERIES}")))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    fn rank(statement: &Value) -> &str {
+        statement.get("rank").and_then(Value::as_str).unwrap_or("")
+    }
+    let best = if statements
+        .iter()
+        .any(|statement| rank(statement) == "preferred")
+    {
+        "preferred"
+    } else {
+        "normal"
+    };
+    let mut series: Vec<&str> = statements
+        .into_iter()
+        .filter(|statement| rank(statement) == best)
+        .filter_map(|statement| {
+            statement
+                .pointer("/mainsnak/datavalue/value/id")
+                .and_then(Value::as_str)
+                .and_then(item_id)
+        })
+        .collect();
+    series.sort_unstable();
+    series.dedup();
+    Ok(match series.as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    })
+}
+
 /// `entity` as a part of the series `series_item`: the whole number its part-of-the-series
-/// statement for that series gives, and its English name and Wikipedia article; `None` without a
-/// number, or without both of them.
+/// statement for that series gives, and its English name and Wikipedia article — not one its link
+/// only redirects to; `None` without a number, or without both of them.
 fn part_of(entity: &Value, series_item: &str) -> Option<Part> {
     let name = english_label(entity);
-    let article = entity
-        .pointer("/sitelinks/enwiki/title")
+    let sitelink = entity.pointer("/sitelinks/enwiki");
+    let redirects = sitelink
+        .and_then(|sitelink| sitelink.get("badges"))
+        .and_then(Value::as_array)
+        .is_some_and(|badges| {
+            badges.iter().any(|badge| {
+                badge
+                    .as_str()
+                    .is_some_and(|id| REDIRECT_BADGES.contains(&id))
+            })
+        });
+    // A redirect leads to another article, often the series' own, whose lead isn't the volume's.
+    let article = sitelink
+        .filter(|_| !redirects)
+        .and_then(|sitelink| sitelink.get("title"))
         .and_then(Value::as_str)
         .and_then(|title| trimmed(title.to_string()));
     if name.is_none() && article.is_none() {
@@ -1695,6 +1798,52 @@ mod tests {
         );
     }
 
+    /// `item` whose English article link carries `badges`.
+    fn badged(mut item: Value, badges: &[&str]) -> Value {
+        item["sitelinks"]["enwiki"]["badges"] = json!(badges);
+        item
+    }
+
+    #[tokio::test]
+    async fn a_link_that_only_redirects_is_no_article_of_the_part() {
+        let redirect = "The Twelve Kingdoms: The Vast Spread of the Seas";
+        let stub = parts_stub(vec![
+            named(
+                badged(
+                    part_item("Q1", "Q696965", "5", "normal", Some(redirect)),
+                    &["Q70893996"],
+                ),
+                "Sea God in the East, Vast Sea in the West",
+            ),
+            badged(
+                part_item("Q2", "Q696965", "6", "normal", Some("Intentional")),
+                &["Q17437798", "Q70894304"],
+            ),
+            badged(
+                part_item("Q3", "Q696965", "7", "normal", Some("A good article")),
+                &["Q17437798"],
+            ),
+        ])
+        .await;
+
+        let parts = parts(&endpoint_at(&stub), "Q696965", Caller::Admin)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            parts,
+            [
+                Part {
+                    number: 5,
+                    name: Some("Sea God in the East, Vast Sea in the West".to_string()),
+                    article: None,
+                },
+                part(7, "A good article"),
+            ],
+            "a redirect, plain or intentional, leaves the name alone; another badge changes nothing"
+        );
+    }
+
     #[tokio::test]
     async fn the_parts_of_a_series_id_not_in_wikidata_form_are_not_asked_for() {
         let stub = parts_stub(vec![]).await;
@@ -1703,6 +1852,126 @@ mod tests {
 
         assert!(matches!(result, Err(MetadataError::InvalidExternalId)));
         assert!(stub.seen().is_empty());
+    }
+
+    /// Wikidata's stand-in for a search by a statement: it finds `hits`, in their order.
+    async fn hits_stub(hits: &'static [&'static str]) -> ProviderStub {
+        ProviderStub::routing(move |_| {
+            let hits: Vec<Value> = hits
+                .iter()
+                .map(|title| json!({ "ns": 0, "title": title }))
+                .collect();
+            json_answer(&json!({ "query": { "search": hits } }).to_string())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_item_holding_an_id_is_the_only_item_a_search_for_its_statement_finds() {
+        let cases: [(&'static [&'static str], Option<&str>); 4] = [
+            (&["Q8337"], Some("Q8337")),
+            (&[], None),
+            (&["Q1", "Q2"], None),
+            (&["Property:P31"], None),
+        ];
+        for (hits, expected) in cases {
+            let stub = hits_stub(hits).await;
+
+            let item = item_holding(&endpoint_at(&stub), ANILIST_ID, "33807", Caller::Admin)
+                .await
+                .unwrap();
+
+            assert_eq!(item.as_deref(), expected, "{hits:?}");
+            let uris = uris(&stub);
+            assert_eq!(uris.len(), 1);
+            assert_eq!(
+                parameter(&uris[0], "srsearch").as_deref(),
+                Some("haswbstatement:P8731=33807")
+            );
+            assert_eq!(parameter(&uris[0], "srlimit").as_deref(), Some("2"));
+            assert_eq!(parameter(&uris[0], "srnamespace").as_deref(), Some("0"));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_that_would_add_terms_to_the_search_is_never_sent() {
+        let stub = hits_stub(&["Q8337"]).await;
+        for value in ["", "1 haswbstatement:P31=Q5", "\"1\"", "1|2", "ü"] {
+            let result = item_holding(&endpoint_at(&stub), ANILIST_ID, value, Caller::Admin).await;
+
+            assert!(
+                matches!(result, Err(MetadataError::InvalidExternalId)),
+                "{value:?}"
+            );
+        }
+        assert!(stub.seen().is_empty());
+        let hyphened = item_holding(
+            &endpoint_at(&stub),
+            COMIC_VINE_ID,
+            "4050-49901",
+            Caller::Admin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            hyphened.as_deref(),
+            Some("Q8337"),
+            "Comic Vine's form passes"
+        );
+    }
+
+    /// Part-of-the-series statements: each one's series and rank.
+    type Statements = &'static [(&'static str, &'static str)];
+
+    /// The item `id`, part of each series of `statements` at the rank given with it.
+    fn work(id: &str, statements: Statements) -> Value {
+        let statements: Vec<Value> = statements
+            .iter()
+            .map(|(series, rank)| {
+                json!({
+                    "mainsnak": { "datavalue": { "value": { "id": series } } },
+                    "rank": rank,
+                })
+            })
+            .collect();
+        json!({ "id": id, "claims": { "P179": statements } })
+    }
+
+    #[tokio::test]
+    async fn a_works_series_is_the_one_item_its_best_ranked_part_of_the_series_statements_name() {
+        let cases: [(Statements, Option<&str>); 7] = [
+            (&[("Q8337", "normal")], Some("Q8337")),
+            (&[("Q8337", "normal"), ("Q8337", "normal")], Some("Q8337")),
+            (&[("Q1", "normal"), ("Q8337", "normal")], None),
+            (&[("Q1", "normal"), ("Q8337", "preferred")], Some("Q8337")),
+            (&[("Q1", "deprecated"), ("Q8337", "normal")], Some("Q8337")),
+            (&[("Q1", "deprecated")], None),
+            (&[], None),
+        ];
+        for (statements, expected) in cases {
+            let stub = parts_stub(vec![work("Q43361", statements)]).await;
+
+            let series = series_of(&endpoint_at(&stub), "Q43361", Caller::Admin)
+                .await
+                .unwrap();
+
+            assert_eq!(series.as_deref(), expected, "{statements:?}");
+            let uris = uris(&stub);
+            assert_eq!(parameter(&uris[0], "ids").as_deref(), Some("Q43361"));
+            assert_eq!(parameter(&uris[0], "props").as_deref(), Some("claims"));
+        }
+
+        let missing = parts_stub(vec![]).await;
+        let series = series_of(&endpoint_at(&missing), "Q43361", Caller::Admin).await;
+        assert_eq!(series.unwrap(), None, "an item Wikidata doesn't answer");
+
+        let result = series_of(&endpoint_at(&missing), "Q43 361", Caller::Admin).await;
+        assert!(matches!(result, Err(MetadataError::InvalidExternalId)));
+        assert_eq!(
+            missing.seen().len(),
+            1,
+            "an id not in Wikidata's form is never sent"
+        );
     }
 
     #[tokio::test]

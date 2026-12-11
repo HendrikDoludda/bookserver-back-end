@@ -40,13 +40,13 @@
 | Folder picker for uploads | 4 | completed | [61-folder-picker](features/61-folder-picker.md) |
 | Packaging & deployment | 5 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Safe schema upgrades | 5 | completed | [78-safe-schema-upgrades](features/78-safe-schema-upgrades.md) |
-| Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |
+| Volume descriptions from more sources | 5 | blocked | [87-more-volume-sources](features/87-more-volume-sources.md) |
 | Public hosting | 5 | in progress | [54-public-hosting](features/54-public-hosting.md) |
 | Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
 | Series checkpoints | 5 | completed | [102-series-checkpoints](features/102-series-checkpoints.md) |
 | Account removal and recovery by admins | 5 | completed | [110-admin-account-controls](features/110-admin-account-controls.md) |
 | Version check | 5 | completed | [111-version-check](features/111-version-check.md) |
-| Scan insight & speed | 5 | in progress | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
+| Scan insight & speed | 5 | completed | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Email & notifications | cross-cutting | completed | [14-email-and-notifications](features/14-email-and-notifications.md) |
 | Active sessions | cross-cutting | completed | [51-active-sessions](features/51-active-sessions.md) |
@@ -65,6 +65,9 @@
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
 | Video from Plex, Jellyfin and Emby | Phase 2 | not started | [108-media-server-video](features/108-media-server-video.md) |
 | Desktop installers | Phase 2 | not started | [112-desktop-installers](features/112-desktop-installers.md) |
+| Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |
+| PDF covers in helper processes | Phase 2 | not started | [114-pdf-helper-processes](features/114-pdf-helper-processes.md) |
+| Volume descriptions from Hardcover | Phase 2 | not started | [115-hardcover-volumes](features/115-hardcover-volumes.md) |
 | Reading statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |

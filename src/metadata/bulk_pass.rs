@@ -4,7 +4,7 @@
 //! re-match looks up every series an admin didn't match, asks afresh, and replaces their details.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     future::Future,
     sync::Arc,
     time::SystemTime,
@@ -13,6 +13,7 @@ use std::{
 use rusqlite::Connection;
 
 use super::{
+    authors::{words, written_by},
     clear, clear_with_provider,
     merge::{merge, MatchedBy, MergeMode},
     metadata_jobs::{MetadataJobs, ProgressReporter},
@@ -26,9 +27,9 @@ use crate::{
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, MetadataError},
-    models::{BookMetadata, LibraryMetadata, UNKNOWN_AUTHOR},
+    models::LibraryMetadata,
     routes::covers::series_cover,
-    scanner::{cover_image_retriever::Covers, folder_scanner::match_key},
+    scanner::cover_image_retriever::Covers,
 };
 
 /// A provider that failed this many lookups in a row is taken to be down: the pass asks it no more
@@ -213,7 +214,8 @@ async fn look_up(
     if given_up.contains(&provider) {
         return (SeriesOutcome::ProviderGivenUp, Some(provider));
     }
-    let outcome = match look_up_and_merge(db, providers, covers, series, mode, now).await {
+    let outcome = match look_up_and_merge(db, providers, covers, series, mode, given_up, now).await
+    {
         Ok(outcome) => outcome,
         Err(err) => outcome_of(err),
     };
@@ -260,6 +262,7 @@ async fn look_up_and_merge(
     covers: &Covers,
     series: ClearedSeries,
     mode: BulkPassMode,
+    given_up: &HashSet<MetadataProvider>,
     now: SystemTime,
 ) -> Result<SeriesOutcome, AppErrors> {
     let series_id = series.series_id();
@@ -339,6 +342,7 @@ async fn look_up_and_merge(
         providers,
         &cleared,
         &external_id,
+        given_up,
         Caller::BulkPass,
         asked_at,
     )
@@ -347,8 +351,9 @@ async fn look_up_and_merge(
     Ok(SeriesOutcome::Matched)
 }
 
-/// Describes the volumes of `listed`, series matched before the pass, each through its match. A
-/// provider in `given_up`, or one that fails here, is asked for no further series, which is logged.
+/// Describes the volumes of `listed`, series matched before the pass, each through its match and
+/// the volume sources after it. A provider in `given_up`, or one that fails here, is asked for no
+/// further series, which is logged.
 async fn describe_matched(
     db: &Arc<Database>,
     providers: &MetadataProviders,
@@ -357,9 +362,6 @@ async fn describe_matched(
 ) {
     let mut failed = given_up.clone();
     for (series_id, provider, external_id) in listed {
-        if failed.contains(&provider) {
-            continue;
-        }
         let cleared = Arc::clone(db)
             .read(move |conn| clear_with_provider(conn, series_id, Some(provider)))
             .await;
@@ -373,25 +375,22 @@ async fn describe_matched(
             providers,
             &cleared,
             &external_id,
+            &failed,
             Caller::BulkPass,
             SystemTime::now(),
         )
         .await;
-        let provider_failed = matches!(
-            described,
-            Err(AppErrors::Metadata(
-                MetadataError::ProviderUnavailable
-                    | MetadataError::RateLimited { .. }
-                    | MetadataError::ProviderKeyRefused
-            ))
-        );
-        volumes::log_described(&cleared, described);
-        if provider_failed && failed.insert(provider) {
-            tracing::warn!(
-                "The bulk pass describes no more volumes through {}: it failed",
-                provider.as_str()
-            );
+        if let Ok(described) = &described {
+            for provider in &described.failed {
+                if failed.insert(*provider) {
+                    tracing::warn!(
+                        "The bulk pass describes no more volumes through {}: it failed",
+                        provider.as_str()
+                    );
+                }
+            }
         }
+        volumes::log_described(&cleared, described);
     }
 }
 
@@ -411,36 +410,6 @@ fn best_matches(found: Vec<Candidate>, name: &str) -> Vec<Candidate> {
         .into_iter()
         .filter(|(grade, _)| *grade == best && best != TitleMatch::None)
         .map(|(_, candidate)| candidate)
-        .collect()
-}
-
-/// The names the series' books are written by, each as the set of its words: a book's whole author
-/// and each of its comma-separated parts, without `Unknown Author`.
-fn written_by(conn: &Connection, series_id: i64) -> Result<Vec<BTreeSet<String>>, AppErrors> {
-    let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
-    let mut names = Vec::new();
-    for book in Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)? {
-        let author = book.data.author;
-        if author == UNKNOWN_AUTHOR {
-            continue;
-        }
-        for name in std::iter::once(author.as_str()).chain(author.split(',')) {
-            let name = words(name);
-            if !name.is_empty() && !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    Ok(names)
-}
-
-/// A name as the set of its words — lowercased and composed as a match key, split at whatever
-/// isn't a letter or a digit — so "Scott F. Fitzgerald" and "Fitzgerald, F. Scott" are one.
-fn words(name: &str) -> BTreeSet<String> {
-    match_key(name)
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
         .collect()
 }
 
@@ -1716,26 +1685,6 @@ mod tests {
             asked,
             ["/search.json", "/search.json", "/works/OL468431W.json"]
         );
-    }
-
-    #[test]
-    fn a_name_is_the_same_in_any_order_case_or_punctuation_and_another_name_is_not() {
-        let fitzgerald = words("F. Scott Fitzgerald");
-        for same in [
-            "Scott F. Fitzgerald",
-            "Fitzgerald, F. Scott",
-            "  f scott FITZGERALD ",
-        ] {
-            assert_eq!(words(same), fitzgerald, "{same:?}");
-        }
-        for other in [
-            "Zelda Fitzgerald",
-            "Scott Fitzgerald",
-            "F. Scott Fitzgerald Jr.",
-        ] {
-            assert_ne!(words(other), fitzgerald, "{other:?}");
-        }
-        assert!(words(" , . ").is_empty());
     }
 
     /// Open Library's stand-in answering a search with `works` — each a key, a title and its

@@ -192,7 +192,7 @@
 - Format-specific behaviour — filename parsing, cover extraction, reading positions — is chosen by `LibraryType` / `BookFormat` in one place, never spread through core.
 
 ## Hosting
-- A home server on the LAN, reached remotely only through Tailscale — never public port-forwarding. Hardening that only matters on the open internet lives in [54](features/54-public-hosting.md).
+- A home server on the LAN, reached remotely through Tailscale, or through a forwarded port only with its own certificate ([run-deploy](run-deploy/public.md)) — never plain HTTP on a forwarded port. Hardening that only matters on the open internet lives in [54](features/54-public-hosting.md).
 - Besides mail to its SMTP server, the server connects out only to metadata providers and their image hosts, over HTTPS (AniList: `graphql.anilist.co`, `s4.anilist.co`; MangaDex: `api.mangadex.org`, `uploads.mangadex.org`; MangaUpdates: `api.mangaupdates.com`, `cdn.mangaupdates.com`; Open Library: `openlibrary.org`; Wikidata: `www.wikidata.org`, with `en.wikipedia.org` for its descriptions; Metron: `metron.cloud`; Comic Vine: `comicvine.gamespot.com`), checked against the system's certificate store.
 - HTTPS: with `TLS_CERT_FILE` and `TLS_KEY_FILE` set, the server answers HTTPS only, with that certificate, read again once a day for a renewed one; without them it speaks plain HTTP on `BIND_ADDRESS`, by default `127.0.0.1`, behind `tailscale serve` ([run-deploy](run-deploy/tailscale.md)), so the LAN gets no plain connection.
 - The Docker image (`packaging/Dockerfile`) is a release's `linux-x64` download on `debian:bookworm-slim`, run as UID 1000 with its data in the `/data` volume; publishing the release pushes it to `ghcr.io` ([docker.md](run-deploy/docker.md)).

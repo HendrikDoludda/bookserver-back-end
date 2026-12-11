@@ -1,5 +1,6 @@
 {
   "email": "E-Mail-Adresse",
+  "invite_code": "Einladungscode",
   "password": "Passwort",
   "password_repeat": "Passwort wiederholen",
   "password_rule": "Mindestens 12 Zeichen.",
