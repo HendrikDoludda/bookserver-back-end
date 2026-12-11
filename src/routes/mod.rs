@@ -1,4 +1,5 @@
 pub mod account_management;
+pub mod account_sessions;
 pub mod admin_web;
 pub mod api_caller;
 pub mod api_routes;
@@ -6,6 +7,7 @@ pub mod auth;
 pub mod book_chapters;
 pub mod book_management;
 pub mod browse;
+pub mod checkpoints;
 pub mod covers;
 pub mod directory_management;
 pub mod email_codes;

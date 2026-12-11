@@ -1,8 +1,9 @@
 use crate::data_models::models::{
     BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
-    LibraryDatabaseColumns, LibraryMetadata, RecoveryCodes, RecoveryCodesColumns,
-    SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
-    UserDatabaseColumns, UserMetadata, UserSettings, UserSettingsDatabaseColumns, TOTP,
+    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata, RecoveryCodes,
+    RecoveryCodesColumns, SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns,
+    TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
+    UserSettingsDatabaseColumns, TOTP,
 };
 use crate::database_related_scripts::db::logged;
 use crate::error_types::DatabaseError;
@@ -79,6 +80,12 @@ impl Update for BookMetadata {
 impl Update for BookChapter {
     type Column = BookChapterDatabaseColumns;
     const TABLE: &'static str = "book_chapters";
+    const KEY: &'static str = "id";
+}
+
+impl Update for Checkpoint {
+    type Column = CheckpointDatabaseColumns;
+    const TABLE: &'static str = "checkpoints";
     const KEY: &'static str = "id";
 }
 

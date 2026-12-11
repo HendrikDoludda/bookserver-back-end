@@ -15,14 +15,23 @@ use crate::{
     routes::library_management::checked_name,
 };
 
-/// `page` as a chapter of `book` starts on it: from 0, and below the book's `page_count` when it
-/// has one. A flowing EPUB — an EPUB without one — has no pages for a chapter to start on.
-fn checked_page(book: &BookMetadata, page: i64) -> Result<i64, LibraryError> {
-    let fits = match book.page_count {
+/// Whether `book` has the page `page`: from 0, and below the book's `page_count` when it has one.
+/// A flowing EPUB — an EPUB without one — has no pages.
+pub(crate) fn has_page(book: &BookMetadata, page: i64) -> bool {
+    match book.page_count {
         Some(count) => (0..i64::from(count)).contains(&page),
-        None => !matches!(book.format, BookFormat::Epub) && page >= 0,
-    };
-    if fits {
+        None => !is_flowing(book) && page >= 0,
+    }
+}
+
+/// Whether `book` is a flowing EPUB, whose places are blocks rather than pages.
+pub(crate) fn is_flowing(book: &BookMetadata) -> bool {
+    matches!(book.format, BookFormat::Epub) && book.page_count.is_none()
+}
+
+/// `page` as a chapter of `book` starts on it: one the book has ([`has_page`]).
+fn checked_page(book: &BookMetadata, page: i64) -> Result<i64, LibraryError> {
+    if has_page(book, page) {
         Ok(page)
     } else {
         Err(LibraryError::InvalidChapterPage)

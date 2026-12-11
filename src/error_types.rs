@@ -490,6 +490,18 @@ pub enum LibraryError {
     InvalidDescription,
     #[error("A chapter's page lies outside its book, or the book is a flowing EPUB")]
     InvalidChapterPage,
+    #[error("A checkpoint's description is longer than 300 characters")]
+    InvalidCheckpointDescription,
+    #[error(
+        "A checkpoint's place lies outside its book, or a flowing EPUB's comes without its block \
+         count, or another book's with one"
+    )]
+    InvalidCheckpointPosition,
+    #[error(
+        "A checkpoint's arc doesn't exist, lies in another series, is a sub-arc itself, or is the \
+         checkpoint; or the checkpoint has sub-arcs of its own"
+    )]
+    InvalidCheckpointParent,
 }
 
 impl LibraryError {
@@ -501,6 +513,15 @@ impl LibraryError {
             LibraryError::InvalidBookDetails => (StatusCode::BAD_REQUEST, "invalid_book_details"),
             LibraryError::InvalidDescription => (StatusCode::BAD_REQUEST, "invalid_description"),
             LibraryError::InvalidChapterPage => (StatusCode::BAD_REQUEST, "invalid_chapter_page"),
+            LibraryError::InvalidCheckpointDescription => {
+                (StatusCode::BAD_REQUEST, "invalid_checkpoint_description")
+            }
+            LibraryError::InvalidCheckpointPosition => {
+                (StatusCode::BAD_REQUEST, "invalid_checkpoint_position")
+            }
+            LibraryError::InvalidCheckpointParent => {
+                (StatusCode::BAD_REQUEST, "invalid_checkpoint_parent")
+            }
         }
     }
 }
@@ -1136,6 +1157,21 @@ mod tests {
                 LibraryError::InvalidChapterPage.into(),
                 StatusCode::BAD_REQUEST,
                 "invalid_chapter_page",
+            ),
+            (
+                LibraryError::InvalidCheckpointDescription.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_checkpoint_description",
+            ),
+            (
+                LibraryError::InvalidCheckpointPosition.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_checkpoint_position",
+            ),
+            (
+                LibraryError::InvalidCheckpointParent.into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_checkpoint_parent",
             ),
             (
                 DirectoryError::NotFound.into(),

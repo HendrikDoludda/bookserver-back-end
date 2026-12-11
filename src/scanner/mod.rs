@@ -8,6 +8,7 @@ pub mod folder_scanner;
 pub mod folder_watch;
 pub mod heartbeat;
 pub mod lengths;
+pub(crate) mod measure;
 pub mod scan_jobs;
 pub mod titles;
 

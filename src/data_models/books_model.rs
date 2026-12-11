@@ -137,6 +137,34 @@ pub struct ChapterChanges {
     pub page: Option<i64>,
 }
 
+/// `POST /api/v1/books/{id}/checkpoints`: a checkpoint's name, its description and the arc it is a
+/// sub-arc of — both optional — and its place, counted from 0: a page, or a flowing EPUB's block
+/// with the book's block count it is out of in `total`.
+#[derive(Debug, Deserialize)]
+pub struct NewCheckpoint {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub position: i64,
+    #[serde(default)]
+    pub total: Option<i64>,
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+}
+
+/// `PATCH /api/v1/checkpoints/{id}`: a field left out stays as it is, and `null` clears the
+/// description or the arc. `total` comes with `position`, as when it was added.
+#[derive(Debug, Default, Deserialize)]
+pub struct CheckpointChanges {
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub description: Option<Option<String>>,
+    pub position: Option<i64>,
+    pub total: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    pub parent_id: Option<Option<i64>>,
+}
+
 /// `PATCH /api/v1/books/{id}`: a field left out stays as it is, a value sets it by hand, and `null`
 /// clears it.
 #[derive(Debug, Default, Deserialize)]

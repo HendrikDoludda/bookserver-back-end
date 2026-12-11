@@ -15,22 +15,22 @@ use axum::{
 use crate::{
     book_pages::{self, PageContent},
     data_models::books_model::{
-        BookChanges, BookDetails, BookListQuery, BookSummary, ChapterChanges, FoundSeries,
-        LibraryChanges, LibraryCoverChoice, LibraryOverview, LibrarySeries, LibrarySummary,
-        NewChapter, NewLibrary, PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting,
-        ScoreChange, SearchQuery, SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice,
-        SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary,
-        StartedBook,
+        BookChanges, BookDetails, BookListQuery, BookSummary, ChapterChanges, CheckpointChanges,
+        FoundSeries, LibraryChanges, LibraryCoverChoice, LibraryOverview, LibrarySeries,
+        LibrarySummary, NewChapter, NewCheckpoint, NewLibrary, PageSummary, ProgressChange,
+        ReadingModeChange, ReadingModeSetting, ScoreChange, SearchQuery, SearchResults, SeriesBook,
+        SeriesChanges, SeriesCoverChoice, SeriesDetails, SeriesListQuery, SeriesListing,
+        SeriesMerge, SeriesScores, SeriesSummary, StartedBook,
     },
     database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError},
     models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, DatabaseTypes, LibraryMetadata,
+        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, DatabaseTypes, LibraryMetadata,
         ReadingProgress, WithId,
     },
     routes::{
-        book_chapters, book_management, browse, covers::CoverKind, library_management,
+        book_chapters, book_management, browse, checkpoints, covers::CoverKind, library_management,
         plan_to_read, reading_modes, reading_progress, search, series_scores, served_files,
     },
     scanner::cover_image_retriever::Covers,
@@ -275,6 +275,57 @@ pub async fn delete_chapter(
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     book_chapters::remove_chapter(db, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/series/{id}/checkpoints`: the checkpoints in the series' volumes, in the order
+/// `GET /api/v1/series/{id}/books` lists the volumes, each volume's by place, each with its id and
+/// its arc's. 404 for an unknown series.
+pub async fn list_checkpoints(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<Vec<WithId<Checkpoint>>>, AppErrors> {
+    Ok(Json(
+        checkpoints::checkpoints_of_series(db, session.0.user_id, id).await?,
+    ))
+}
+
+/// `POST /api/v1/books/{id}/checkpoints` with `{"name", "description"?, "position", "total"?,
+/// "parent_id"?}`: answers 201 with the checkpoint. 400 `invalid_name`,
+/// `invalid_checkpoint_description`, `invalid_checkpoint_position` or `invalid_checkpoint_parent`;
+/// 404 for an unknown book.
+pub async fn add_checkpoint(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(new): JsonBody<NewCheckpoint>,
+) -> Result<(StatusCode, Json<WithId<Checkpoint>>), AppErrors> {
+    let checkpoint = checkpoints::add_checkpoint(db, id, new).await?;
+    Ok((StatusCode::CREATED, Json(checkpoint)))
+}
+
+/// `PATCH /api/v1/checkpoints/{id}` with `{"name"?, "description"?, "position"?, "total"?,
+/// "parent_id"?}`, `null` clearing the description or the arc: answers the changed checkpoint. 400
+/// `invalid_request` for no field or a `total` without `position`, else as the `POST` refuses
+/// them; 404 for an unknown checkpoint.
+pub async fn update_checkpoint(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(changes): JsonBody<CheckpointChanges>,
+) -> Result<Json<WithId<Checkpoint>>, AppErrors> {
+    Ok(Json(checkpoints::change_checkpoint(db, id, changes).await?))
+}
+
+/// `DELETE /api/v1/checkpoints/{id}`: 204, the sub-arcs of an arc removed with it; 404 for an
+/// unknown checkpoint.
+pub async fn delete_checkpoint(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    checkpoints::remove_checkpoint(db, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

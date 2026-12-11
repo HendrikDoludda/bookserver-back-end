@@ -1,8 +1,8 @@
 use crate::data_models::models::{
     BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
-    LibraryDatabaseColumns, LibraryMetadata, QuerySeparator, RecoveryCodes, RecoveryCodesColumns,
-    SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
-    UserDatabaseColumns, UserMetadata, WithId, TOTP,
+    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata, QuerySeparator,
+    RecoveryCodes, RecoveryCodesColumns, SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns,
+    TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, WithId, TOTP,
 };
 use crate::database_related_scripts::{
     db::{each_equal, logged, where_conditions},
@@ -127,6 +127,11 @@ pub trait Search: FromRow {
 impl Search for BookChapter {
     type Column = BookChapterDatabaseColumns;
     const TABLE: &'static str = "book_chapters";
+}
+
+impl Search for Checkpoint {
+    type Column = CheckpointDatabaseColumns;
+    const TABLE: &'static str = "checkpoints";
 }
 
 impl Search for BookMetadata {

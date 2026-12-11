@@ -10,7 +10,7 @@ use crate::{
     metadata::MetadataProvider,
     models::{
         BookChapter, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer,
-        Directory, EmailCode, HandEdited, LibraryMetadata, LibraryType, LoginChallenge,
+        Checkpoint, Directory, EmailCode, HandEdited, LibraryMetadata, LibraryType, LoginChallenge,
         RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
     },
 };
@@ -78,6 +78,19 @@ impl FromRow for BookChapter {
             book_id: row.get("book_id")?,
             name: row.get("name")?,
             page: row.get("page")?,
+        })
+    }
+}
+
+impl FromRow for Checkpoint {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            book_id: row.get("book_id")?,
+            position: row.get("position")?,
+            total: row.get("total")?,
+            name: row.get("name")?,
+            description: row.get("description")?,
+            parent_id: row.get("parent_id")?,
         })
     }
 }

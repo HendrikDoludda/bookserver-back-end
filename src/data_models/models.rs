@@ -37,6 +37,7 @@ pub enum DatabaseTypes {
     SeriesMetadataSources,
     MetadataCache,
     BookChapters,
+    Checkpoints,
 }
 
 impl DatabaseTypes {
@@ -62,6 +63,7 @@ impl DatabaseTypes {
             DatabaseTypes::SeriesMetadataSources => "series_metadata_sources",
             DatabaseTypes::MetadataCache => "metadata_cache",
             DatabaseTypes::BookChapters => "book_chapters",
+            DatabaseTypes::Checkpoints => "checkpoints",
         }
     }
 
@@ -76,7 +78,8 @@ impl DatabaseTypes {
             | DatabaseTypes::Users
             | DatabaseTypes::TranslationKeys
             | DatabaseTypes::Directories
-            | DatabaseTypes::BookChapters => Some("id"),
+            | DatabaseTypes::BookChapters
+            | DatabaseTypes::Checkpoints => Some("id"),
             DatabaseTypes::LibraryElements
             | DatabaseTypes::Translations
             | DatabaseTypes::ReadingModes
@@ -697,6 +700,43 @@ impl AsRef<str> for BookChapterDatabaseColumns {
             BookChapterDatabaseColumns::BookId => "book_id",
             BookChapterDatabaseColumns::Name => "name",
             BookChapterDatabaseColumns::Page => "page",
+        }
+    }
+}
+
+// === Checkpoint model ========================================================
+/// A place an admin marked in a book where an arc of its series, or a sub-arc of one, starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub book_id: i64,
+    /// Counted from 0, as read state counts a place: a page, or a flowing EPUB's block.
+    pub position: i64,
+    /// A flowing EPUB's block count when the place was set; `None` for a book with pages.
+    pub total: Option<i64>,
+    pub name: String,
+    pub description: Option<String>,
+    /// The arc it is a sub-arc of.
+    pub parent_id: Option<i64>,
+}
+
+pub enum CheckpointDatabaseColumns {
+    BookId,
+    Position,
+    Total,
+    Name,
+    Description,
+    ParentId,
+}
+
+impl AsRef<str> for CheckpointDatabaseColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            CheckpointDatabaseColumns::BookId => "book_id",
+            CheckpointDatabaseColumns::Position => "position",
+            CheckpointDatabaseColumns::Total => "total",
+            CheckpointDatabaseColumns::Name => "name",
+            CheckpointDatabaseColumns::Description => "description",
+            CheckpointDatabaseColumns::ParentId => "parent_id",
         }
     }
 }

@@ -43,13 +43,13 @@
 | Volume descriptions from more sources | 5 | not started | [87-more-volume-sources](features/87-more-volume-sources.md) |
 | Public hosting | 5 | not started | [54-public-hosting](features/54-public-hosting.md) |
 | Local and remote addresses | 5 | blocked | [103-local-and-remote-addresses](features/103-local-and-remote-addresses.md) |
-| Series checkpoints | 5 | not started | [102-series-checkpoints](features/102-series-checkpoints.md) |
+| Series checkpoints | 5 | in progress | [102-series-checkpoints](features/102-series-checkpoints.md) |
 | Account removal and recovery by admins | 5 | in progress | [110-admin-account-controls](features/110-admin-account-controls.md) |
 | Version check | 5 | in progress | [111-version-check](features/111-version-check.md) |
-| Scan insight & speed | 5 | not started | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
+| Scan insight & speed | 5 | in progress | [109-scan-insight-and-speed](features/109-scan-insight-and-speed.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Email & notifications | cross-cutting | completed | [14-email-and-notifications](features/14-email-and-notifications.md) |
-| Active sessions | cross-cutting | not started | [51-active-sessions](features/51-active-sessions.md) |
+| Active sessions | cross-cutting | in progress | [51-active-sessions](features/51-active-sessions.md) |
 | Security audit log | cross-cutting | not started | [55-security-audit-log](features/55-security-audit-log.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
 | Collaborative documents | Phase 2 | blocked | [21-documents](features/21-documents.md) |

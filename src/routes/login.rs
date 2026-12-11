@@ -141,15 +141,26 @@ pub(crate) async fn check_current_password(
     Ok(user)
 }
 
+/// More than any device's or browser's name, and little enough that the sessions table and the
+/// devices list stay small whatever an app sends.
+const MAX_DEVICE_NAME_CHARS: usize = 100;
+const MAX_PLATFORM_CHARS: usize = 30;
+
 /// What a proven identity leads to — a correct password, or a redeemed verification code:
 /// a session, or for a TOTP user a challenge that the code step turns into one; 403
-/// `account_disabled` for an account an admin disabled.
+/// `account_disabled` for an account an admin disabled. The device's name and platform are cut
+/// to `MAX_DEVICE_NAME_CHARS` and `MAX_PLATFORM_CHARS`.
 pub(crate) fn start_login(
     conn: &Connection,
     user_id: i64,
     device: DeviceInformation,
     now: SystemTime,
 ) -> Result<LoginResponse, AppErrors> {
+    let device = DeviceInformation {
+        device_name: first_chars(device.device_name, MAX_DEVICE_NAME_CHARS),
+        platform: first_chars(device.platform, MAX_PLATFORM_CHARS),
+        ..device
+    };
     // Read in the transaction that writes the session, so a disable that commits first is seen.
     let user = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
     if user.disabled_at.is_some() {
@@ -182,6 +193,13 @@ pub(crate) fn open_session(
 
 /// The device id the client sent back, or a new one: the server hands out device ids, so
 /// anything that isn't a UUID is replaced.
+/// `text`'s first `max` characters; all of a shorter one.
+fn first_chars(text: &str, max: usize) -> &str {
+    text.char_indices()
+        .nth(max)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
 pub(crate) fn device_id_or_new(device_id: Option<String>) -> String {
     device_id
         .filter(|id| Uuid::parse_str(id).is_ok())
@@ -668,6 +686,89 @@ mod tests {
         );
         assert_eq!(stored, 1);
         assert_eq!(sessions_of(&temp, alice), 0, "no session before the code");
+    }
+
+    #[tokio::test]
+    async fn a_login_keeps_the_first_100_characters_of_a_device_name_and_30_of_a_platform() {
+        let temp = TempDatabase::open();
+        let alice = alice(&temp).await;
+        let now = SystemTime::now();
+        let login_from = |device_name: String, platform: String| LoginRequest {
+            username_or_email: "alice".to_string(),
+            password: PASSWORD.to_string(),
+            device_name,
+            device_id: None,
+            platform,
+        };
+        let stored = |device_id: String| -> (String, String) {
+            temp.db
+                .setup_new_transaction(move |conn| {
+                    Ok(conn
+                        .query_row(
+                            "SELECT device_name, platform FROM sessions WHERE device_id = ?1",
+                            [device_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .unwrap())
+                })
+                .unwrap()
+        };
+
+        // Two bytes a character: a cut at a byte count would split one.
+        let long = tokens(
+            log_in(
+                Arc::clone(&temp.db),
+                login_from("é".repeat(5000), "x".repeat(1000)),
+                now,
+            )
+            .await,
+        );
+        assert_eq!(stored(long.device_id), ("é".repeat(100), "x".repeat(30)));
+
+        let short = tokens(
+            log_in(
+                Arc::clone(&temp.db),
+                login_from("é".repeat(100), "macos".to_string()),
+                now,
+            )
+            .await,
+        );
+        assert_eq!(
+            stored(short.device_id),
+            ("é".repeat(100), "macos".to_string()),
+            "a name that fits is kept whole"
+        );
+
+        add_totp(&temp, alice, true);
+        let Ok(LoginResponse::TotpRequired {
+            challenge_token, ..
+        }) = log_in(
+            Arc::clone(&temp.db),
+            login_from("p".repeat(101), "q".repeat(31)),
+            now,
+        )
+        .await
+        else {
+            panic!("expected a TOTP challenge");
+        };
+        let challenge: (String, String) = temp
+            .db
+            .setup_new_transaction(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT device_name, platform FROM login_challenges \
+                         WHERE token_hashed = ?1",
+                        [hash_token(&challenge_token)],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(
+            challenge,
+            ("p".repeat(100), "q".repeat(30)),
+            "the code step's session takes them from here"
+        );
     }
 
     #[tokio::test]

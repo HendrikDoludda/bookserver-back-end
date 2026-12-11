@@ -1,6 +1,7 @@
 use crate::data_models::models::{
-    BookChapter, BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, RecoveryCodes,
-    SeriesLibraryConnection, SeriesMatchKey, Sessions, UserMetadata, UserSettings, TOTP,
+    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, LibraryMetadata,
+    RecoveryCodes, SeriesLibraryConnection, SeriesMatchKey, Sessions, UserMetadata, UserSettings,
+    TOTP,
 };
 use crate::database_related_scripts::db::{
     checked_unix_time, convert_system_time_to_unix_time, logged,
@@ -68,6 +69,27 @@ impl Insert for BookChapter {
                 "book_chapters",
                 DatabaseError::InsertionFailure,
             ))?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
+impl Insert for Checkpoint {
+    fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
+        let query = "INSERT INTO checkpoints (book_id, position, total, name, description, \
+                     parent_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+        let params = params![
+            self.book_id,
+            self.position,
+            self.total,
+            self.name,
+            self.description,
+            self.parent_id
+        ];
+        conn.execute(query, params).map_err(logged(
+            "inserting into",
+            "checkpoints",
+            DatabaseError::InsertionFailure,
+        ))?;
         Ok(conn.last_insert_rowid())
     }
 }

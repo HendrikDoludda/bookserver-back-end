@@ -8,9 +8,9 @@ use crate::{
     error_types::DatabaseError,
     models::{
         BookDatabaseColumns, BookMetadata, BookSeriesMetadata, CachedAnswer, CachedAnswerColumns,
-        Comparison, LibraryDatabaseColumns, LibraryMetadata, QuerySeparator, RecoveryCodes,
-        RecoveryCodesColumns, SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns,
-        TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, TOTP,
+        Checkpoint, CheckpointDatabaseColumns, Comparison, LibraryDatabaseColumns, LibraryMetadata,
+        QuerySeparator, RecoveryCodes, RecoveryCodesColumns, SeriesDatabaseColumns, Sessions,
+        SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, TOTP,
     },
 };
 
@@ -58,6 +58,11 @@ fn delete_rows(
 impl Delete for BookMetadata {
     type Column = BookDatabaseColumns;
     const TABLE: &'static str = "books";
+}
+
+impl Delete for Checkpoint {
+    type Column = CheckpointDatabaseColumns;
+    const TABLE: &'static str = "checkpoints";
 }
 
 impl Delete for BookSeriesMetadata {

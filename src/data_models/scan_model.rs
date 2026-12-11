@@ -23,6 +23,40 @@ pub struct ScanReport {
     /// What couldn't be read or stored: per directory, the folders the walk couldn't read, then
     /// the books.
     pub failures: Vec<ScanFailure>,
+    pub measures: ScanMeasures,
+}
+
+/// Where a scan's time went. Each step is summed over the whole scan, in milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ScanMeasures {
+    /// Listing the folders for books.
+    pub walk_ms: u64,
+    /// Reading files whole to hash them.
+    pub hash_ms: u64,
+    /// Reading details and covers out of files, and writing the covers.
+    pub details_ms: u64,
+    /// Looking books up in the catalog and writing it.
+    pub store_ms: u64,
+    pub bytes_hashed: u64,
+    /// The books that took longest, slowest first; at most [`ScanMeasures::SLOWEST`].
+    pub slowest: Vec<SlowBook>,
+}
+
+impl ScanMeasures {
+    pub const SLOWEST: usize = 10;
+}
+
+/// A book among a scan's slowest.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SlowBook {
+    pub directory_id: i64,
+    pub relative_path: String,
+    /// As a book's `format` is spelled.
+    pub format: String,
+    /// Bytes; `None` when neither its file nor its row told.
+    pub size: Option<u64>,
+    /// Every step of it, in milliseconds.
+    pub ms: u64,
 }
 
 /// A folder or a book a scan couldn't read or store.
@@ -39,14 +73,18 @@ impl ScanFailure {
     pub fn at(directory_id: i64, root: &Path, path: &Path, error_key: ScanProblem) -> ScanFailure {
         ScanFailure {
             directory_id,
-            relative_path: path
-                .strip_prefix(root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned(),
+            relative_path: relative_path(root, path),
             error_key,
         }
     }
+}
+
+/// `path` relative to the directory at `root`, as a scan answers it; empty for `root` itself.
+pub fn relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Why a scan skipped a whole directory, a folder in it, or a book.
@@ -150,6 +188,10 @@ pub struct RunningScan {
     pub phase: ScanPhase,
     #[serde(flatten)]
     pub progress: ScanProgress,
+    /// The book it reads now, relative to its directory; `None` while it walks.
+    pub book: Option<String>,
+    /// How long it has run, in seconds.
+    pub elapsed_seconds: i64,
 }
 
 /// How a scan ended.
@@ -181,6 +223,8 @@ pub struct FinishedScan {
     /// Every failure; `failures` lists the first 100.
     pub failure_count: usize,
     pub failures: Vec<ScanFailure>,
+    /// `None` for a scan that stopped early.
+    pub measures: Option<ScanMeasures>,
 }
 
 /// Whether a scan runs.

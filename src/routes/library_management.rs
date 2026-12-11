@@ -1594,6 +1594,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_merge_keeps_every_checkpoint_and_the_arc_each_falls_under() {
+        let temp = TempDatabase::open();
+        let merged = add_series_row(&temp, "Berserk Deluxe");
+        let kept = add_series_row(&temp, "Berserk");
+        add_book_row(&temp, merged, "/books/deluxe/v01.cbz");
+        add_book_row(&temp, merged, "/books/deluxe/v02.cbz");
+        let (arc, sub_arc) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let add = |file_path: &str, parent_id: Option<i64>| {
+                    conn.execute(
+                        "INSERT INTO checkpoints (book_id, position, name, parent_id) \
+                         VALUES ((SELECT id FROM books WHERE file_path = ?1), 0, 'Arc', ?2)",
+                        rusqlite::params![file_path, parent_id],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                let arc = add("/books/deluxe/v01.cbz", None);
+                Ok((arc, add("/books/deluxe/v02.cbz", Some(arc))))
+            })
+            .unwrap();
+
+        merge_series(temp.db.clone(), kept, merged).await.unwrap();
+
+        let timeline = crate::routes::checkpoints::checkpoints_of_series(temp.db.clone(), 1, kept)
+            .await
+            .unwrap();
+        assert_eq!(
+            timeline
+                .iter()
+                .map(|checkpoint| (checkpoint.id, checkpoint.data.parent_id))
+                .collect::<Vec<_>>(),
+            [(arc, None), (sub_arc, Some(arc))]
+        );
+    }
+
+    #[tokio::test]
     async fn a_merge_keeps_the_kept_series_fields_and_fills_only_its_empty_ones() {
         let temp = TempDatabase::open();
         let without_years = add_full_series(&temp, None, Some("kept.png"), (None, None));

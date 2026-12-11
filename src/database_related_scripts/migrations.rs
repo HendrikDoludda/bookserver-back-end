@@ -200,6 +200,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0029_admin_account_controls.sql"),
         step: None,
     },
+    Migration {
+        version: 30,
+        name: "checkpoints",
+        sql: include_str!("../../migrations/0030_checkpoints.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -1074,6 +1080,59 @@ mod tests {
             add_chapter(&conn, book + 1, 3).is_err(),
             "only a book that exists"
         );
+    }
+
+    fn add_checkpoint(
+        conn: &Connection,
+        book_id: i64,
+        position: i64,
+        total: Option<i64>,
+        parent_id: Option<i64>,
+    ) -> rusqlite::Result<i64> {
+        conn.execute(
+            "INSERT INTO checkpoints (book_id, position, total, name, parent_id) \
+             VALUES (?1, ?2, ?3, 'Arc', ?4)",
+            params![book_id, position, total, parent_id],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    #[test]
+    fn a_checkpoint_lies_inside_a_book_that_exists_and_a_flowing_epubs_inside_its_block_count() {
+        let conn = memory_connection();
+        let book = add_book(&conn, "/books/scan.pdf");
+
+        assert!(add_checkpoint(&conn, book, -1, None, None).is_err());
+        assert!(add_checkpoint(&conn, book, 0, None, None).is_ok());
+        assert!(add_checkpoint(&conn, book, 499, Some(500), None).is_ok());
+        assert!(add_checkpoint(&conn, book, 500, Some(500), None).is_err());
+        assert!(add_checkpoint(&conn, book + 1, 0, None, None).is_err());
+        assert!(
+            add_checkpoint(&conn, book, 0, None, Some(999)).is_err(),
+            "only a parent that exists"
+        );
+    }
+
+    #[test]
+    fn deleting_a_book_deletes_its_checkpoints_and_turns_their_sub_arcs_elsewhere_into_arcs() {
+        let conn = memory_connection();
+        let first = add_book(&conn, "/books/first.pdf");
+        let second = add_book(&conn, "/books/second.pdf");
+        let arc = add_checkpoint(&conn, first, 3, None, None).unwrap();
+        add_checkpoint(&conn, first, 5, None, Some(arc)).unwrap();
+        let elsewhere = add_checkpoint(&conn, second, 1, None, Some(arc)).unwrap();
+
+        conn.execute("DELETE FROM books WHERE id = ?1", [first])
+            .unwrap();
+
+        let left: Vec<(i64, i64, Option<i64>)> = conn
+            .prepare("SELECT id, book_id, parent_id FROM checkpoints")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, [(elsewhere, second, None)]);
     }
 
     #[test]

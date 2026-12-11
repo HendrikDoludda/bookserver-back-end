@@ -5,7 +5,7 @@
 
 use std::{
     collections::BTreeSet,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -25,6 +25,7 @@ use crate::{
         cover_image_retriever::Covers,
         folder_scanner,
         heartbeat::{Heartbeat, Spot},
+        lock,
     },
 };
 
@@ -39,6 +40,9 @@ pub const STALL_LIMIT: Duration = Duration::from_secs(2 * 60);
 #[derive(Clone)]
 pub struct ScanJobs {
     status: Arc<watch::Sender<ScanStatus>>,
+    /// The running scan's heartbeat, which knows the book it reads. Set and cleared under the
+    /// status's lock, so it always belongs to the scan the status shows.
+    running: Arc<Mutex<Option<Arc<Heartbeat>>>>,
 }
 
 impl ScanJobs {
@@ -74,12 +78,25 @@ impl ScanJobs {
         let (status, _) = watch::channel(ScanStatus::default());
         ScanJobs {
             status: Arc::new(status),
+            running: Arc::default(),
         }
     }
 
-    /// The status now.
+    /// The status now, with the running scan's book and time.
     pub fn status(&self) -> ScanStatus {
-        self.status.borrow().clone()
+        let published = self.status.borrow();
+        let mut status = published.clone();
+        if let Some(current) = &mut status.current {
+            current.elapsed_seconds = (now() - current.started_at).max(0);
+            if current.phase == ScanPhase::Reading {
+                current.book = lock(&self.running)
+                    .as_ref()
+                    .and_then(|heartbeat| heartbeat.spot())
+                    .map(|spot| spot.relative_path())
+                    .filter(|path| !path.is_empty());
+            }
+        }
+        status
     }
 
     /// An admin's scan of `scope`: queued, and answered with the status that shows it waiting —
@@ -131,6 +148,7 @@ impl ScanJobs {
             + 'static,
     {
         let mut scope = None;
+        let heartbeat = Arc::new(Heartbeat::default());
         self.status.send_modify(|status| {
             if let Some(pending) = status.pending.take() {
                 scope = Some(pending.scope.clone());
@@ -141,13 +159,15 @@ impl ScanJobs {
                     started_at: now(),
                     phase: ScanPhase::Walking,
                     progress: ScanProgress::default(),
+                    book: None,
+                    elapsed_seconds: 0,
                 });
+                *lock(&self.running) = Some(Arc::clone(&heartbeat));
             }
         });
         let Some(scope) = scope else {
             return;
         };
-        let heartbeat = Arc::new(Heartbeat::default());
         let (sender, mut result) = oneshot::channel();
         let publisher = Arc::clone(&self.status);
         let beating = Arc::clone(&heartbeat);
@@ -215,6 +235,7 @@ impl ScanJobs {
                 status.state = ScanState::Idle;
                 status.last = Some(finished(running, ending));
             }
+            *lock(&self.running) = None;
         });
     }
 
@@ -268,7 +289,7 @@ enum Ending {
 
 /// The record of `running` once it ended.
 fn finished(running: RunningScan, ending: Ending) -> FinishedScan {
-    let (outcome, progress, removed, mut failures) = match ending {
+    let (outcome, progress, removed, mut failures, measures) = match ending {
         Ending::Report(report) => (
             ScanOutcome::Completed,
             ScanProgress {
@@ -281,9 +302,10 @@ fn finished(running: RunningScan, ending: Ending) -> FinishedScan {
             },
             report.removed,
             report.failures,
+            Some(report.measures),
         ),
         // Removals come after every book was read, so a scan stopped early made none.
-        Ending::Failed => (ScanOutcome::Failed, running.progress, 0, Vec::new()),
+        Ending::Failed => (ScanOutcome::Failed, running.progress, 0, Vec::new(), None),
         Ending::Stalled(spot) => {
             let stuck: Vec<_> = spot
                 .iter()
@@ -293,7 +315,7 @@ fn finished(running: RunningScan, ending: Ending) -> FinishedScan {
                 failed: running.progress.failed + stuck.len(),
                 ..running.progress
             };
-            (ScanOutcome::Failed, progress, 0, stuck)
+            (ScanOutcome::Failed, progress, 0, stuck, None)
         }
     };
     failures.truncate(LISTED_FAILURES);
@@ -310,6 +332,7 @@ fn finished(running: RunningScan, ending: Ending) -> FinishedScan {
         removed,
         failure_count: progress.failed,
         failures,
+        measures,
     }
 }
 
@@ -322,7 +345,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::data_models::scan_model::{ScanFailure, ScanProblem};
+    use crate::data_models::scan_model::{ScanFailure, ScanMeasures, ScanProblem};
     use crate::error_types::DatabaseError;
     use crate::test_support::{TempDatabase, TempDir};
 
@@ -341,6 +364,11 @@ mod tests {
                     error_key: ScanProblem::FileUnreadable,
                 })
                 .collect(),
+            measures: ScanMeasures {
+                hash_ms: 1_500,
+                bytes_hashed: 42,
+                ..ScanMeasures::default()
+            },
         }
     }
 
@@ -428,21 +456,43 @@ mod tests {
             failed: 1,
         };
 
-        jobs.run_next(STALL_LIMIT, move |scope, _, progress| {
+        jobs.run_next(STALL_LIMIT, move |scope, heartbeat, progress| {
             assert_eq!(scope, &ScanScope::All);
+            heartbeat.in_directory(1, Path::new("/books"));
+            heartbeat.at(Path::new("/books/Manga"));
             let running = inside.status();
             assert_eq!(running.state, ScanState::Running);
             assert!(running.pending.is_none());
-            assert_eq!(running.current.unwrap().phase, ScanPhase::Walking);
+            let walking = running.current.unwrap();
+            assert_eq!(
+                (walking.phase, walking.book, walking.elapsed_seconds),
+                (ScanPhase::Walking, None, 0),
+                "the walk is on a folder, not a book"
+            );
             assert!(matches!(
                 inside.request(ScanScope::All),
                 Err(ScanError::InProgress)
             ));
             progress(progress_so_far);
+            heartbeat.in_directory(1, Path::new("/books"));
+            assert_eq!(inside.status().current.unwrap().book, None, "no book yet");
+            heartbeat.at(Path::new("/books/Manga/Berserk v01.cbz"));
+            inside.status.send_modify(|status| {
+                status.current.as_mut().unwrap().started_at -= 90;
+            });
             let current = inside.status().current.unwrap();
             assert_eq!(
                 (current.phase, current.progress),
                 (ScanPhase::Reading, progress_so_far)
+            );
+            assert_eq!(current.book.as_deref(), Some("Manga/Berserk v01.cbz"));
+            let answered = serde_json::to_value(&current).unwrap();
+            assert_eq!(answered["book"], "Manga/Berserk v01.cbz");
+            assert_eq!(answered["elapsed_seconds"], current.elapsed_seconds);
+            assert!(
+                (90..=92).contains(&current.elapsed_seconds),
+                "{}",
+                current.elapsed_seconds
             );
             Ok(report(2, 0, 1))
         })
@@ -455,6 +505,7 @@ mod tests {
             (last.outcome, last.added, last.unchanged, last.failure_count),
             (ScanOutcome::Completed, 2, 0, 1)
         );
+        assert_eq!(last.measures, Some(report(2, 0, 1).measures));
         assert_eq!(last.failures, report(2, 0, 1).failures);
         assert!(last.finished_at >= last.started_at);
     }
@@ -592,6 +643,8 @@ mod tests {
                 failed: 2,
                 ..ScanProgress::default()
             },
+            book: Some("Manga/Berserk v02.cbz".to_string()),
+            elapsed_seconds: 300,
         };
         let spot = Spot {
             directory_id: 4,
@@ -601,7 +654,7 @@ mod tests {
 
         let ended = finished(running, Ending::Stalled(Some(spot)));
 
-        assert_eq!(ended.outcome, ScanOutcome::Failed);
+        assert_eq!((ended.outcome, ended.measures), (ScanOutcome::Failed, None));
         assert_eq!((ended.added, ended.removed, ended.failure_count), (1, 0, 3));
         assert_eq!(
             ended.failures,
@@ -645,6 +698,7 @@ mod tests {
             (last.outcome, last.added, last.failure_count),
             (ScanOutcome::Failed, 1, 1)
         );
+        assert_eq!(last.measures, None, "the scan left behind keeps them");
         assert_eq!(
             last.failures,
             [ScanFailure {
@@ -675,6 +729,8 @@ mod tests {
             Duration::from_millis(100),
             move |_, heartbeat, progress| {
                 let _ = first_held.recv();
+                heartbeat.in_directory(1, Path::new("/books"));
+                heartbeat.at(Path::new("/books/Left behind.cbz"));
                 progress(ScanProgress {
                     found: 999,
                     ..ScanProgress::default()
@@ -712,9 +768,10 @@ mod tests {
         release_first.send(()).unwrap();
         assert!(first_given_up.await.unwrap());
 
+        let current = jobs.status().current.unwrap();
         assert_eq!(
-            jobs.status().current.unwrap().progress.found,
-            2,
+            (current.progress.found, current.book),
+            (2, None),
             "untouched by the scan left behind"
         );
         release_second.send(()).unwrap();

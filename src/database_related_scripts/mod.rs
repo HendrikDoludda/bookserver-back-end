@@ -1,4 +1,5 @@
 pub mod db;
+pub mod db_checkpoints;
 pub mod db_delete;
 pub mod db_email_codes;
 pub mod db_email_settings;

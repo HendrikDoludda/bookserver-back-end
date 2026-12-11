@@ -8,7 +8,7 @@ use crate::{
     data_models::{
         authentication_model::{
             ChangeEmailRequest, ChangePasswordRequest, ChangeUserNameRequest,
-            ConfirmEmailChangeRequest,
+            ConfirmEmailChangeRequest, DeviceSession,
         },
         users_model::UserSummary,
     },
@@ -17,11 +17,12 @@ use crate::{
     models::WithId,
     routes::{
         account_management::{self, ChangeNotice, EmailChangeRequested},
+        account_sessions,
         email_helper::Mailer,
     },
 };
 
-use super::extractors::{AuthSession, JsonBody};
+use super::extractors::{AuthSession, JsonBody, PathParams};
 
 /// `GET /api/v1/account`: the signed-in user's own account, with their role.
 pub async fn get_account(
@@ -31,6 +32,27 @@ pub async fn get_account(
     Ok(Json(
         account_management::own_account(db, session.user_id).await?,
     ))
+}
+
+/// `GET /api/v1/account/sessions`: the devices the user is signed in on, this one marked.
+pub async fn list_sessions(
+    AuthSession(session): AuthSession,
+    State(db): State<Arc<Database>>,
+) -> Result<Json<Vec<WithId<DeviceSession>>>, AppErrors> {
+    Ok(Json(
+        account_sessions::own_sessions(db, session.user_id, session.session_id, SystemTime::now())
+            .await?,
+    ))
+}
+
+/// `DELETE /api/v1/account/sessions/{id}`: signs one of the user's devices out.
+pub async fn end_device_session(
+    AuthSession(session): AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(session_id): PathParams<i64>,
+) -> Result<StatusCode, AppErrors> {
+    account_sessions::end_own_session(db, session.user_id, session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PUT /api/v1/account/password`: ends the user's other sessions; this one stays. A notice goes

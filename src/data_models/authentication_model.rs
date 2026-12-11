@@ -117,6 +117,19 @@ pub struct SessionTokens {
     pub device_id: String,
 }
 
+/// One of the user's sessions as `GET /api/v1/account/sessions` lists it — never its tokens.
+/// Times are unix seconds.
+#[derive(Debug, Serialize)]
+pub struct DeviceSession {
+    pub device_name: String,
+    pub platform: String,
+    pub created_at: i64,
+    /// Its last login or refresh.
+    pub last_used_at: i64,
+    /// Whether it is the session asking.
+    pub current: bool,
+}
+
 /// The answer to a correct password: `{"status": "ok", …tokens}`, or
 /// `{"status": "totp_required", challenge_token, challenge_expires_at}`.
 #[derive(Serialize)]

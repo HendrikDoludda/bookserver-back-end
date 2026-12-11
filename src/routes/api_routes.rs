@@ -13,7 +13,8 @@ use crate::{
     routes::admin_web::with_admin_page,
     routes::api_caller::{
         account::{
-            change_email, change_password, change_username, confirm_email_change, get_account,
+            change_email, change_password, change_username, confirm_email_change,
+            end_device_session, get_account, list_sessions,
         },
         authentication::{
             confirm_password_reset, log_out, refresh_session, request_password_reset,
@@ -23,16 +24,16 @@ use crate::{
         email::{get_email_settings, remove_email_settings, send_test_mail, set_email_settings},
         helpers::{method_not_allowed, not_found, ping_server, server_info},
         library::{
-            add_chapter, add_library, add_series_to_library, choose_library_cover,
-            choose_series_cover, clear_library_reading_mode, delete_chapter, delete_library,
-            delete_series, get_cover, get_libraries, get_library_authors, get_library_tags,
-            get_next_book, get_page, get_pages, get_progress, get_series, get_series_children,
-            get_series_in_library, list_chapters, list_series, merge_series, plan_series,
-            planned_series, remove_series_from_library, remove_series_score, request_file,
-            reset_library_cover, reset_series_cover, retrieve_metadata, save_progress,
-            search_catalog, set_library_reading_mode, set_reading_mode, set_series_score,
-            started_books, unplan_series, update_book, update_chapter, update_library,
-            update_series,
+            add_chapter, add_checkpoint, add_library, add_series_to_library, choose_library_cover,
+            choose_series_cover, clear_library_reading_mode, delete_chapter, delete_checkpoint,
+            delete_library, delete_series, get_cover, get_libraries, get_library_authors,
+            get_library_tags, get_next_book, get_page, get_pages, get_progress, get_series,
+            get_series_children, get_series_in_library, list_chapters, list_checkpoints,
+            list_series, merge_series, plan_series, planned_series, remove_series_from_library,
+            remove_series_score, request_file, reset_library_cover, reset_series_cover,
+            retrieve_metadata, save_progress, search_catalog, set_library_reading_mode,
+            set_reading_mode, set_series_score, started_books, unplan_series, update_book,
+            update_chapter, update_checkpoint, update_library, update_series,
         },
         locales::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
@@ -115,6 +116,7 @@ pub fn set_up_routes() -> Router<AppState> {
             get(get_series).patch(update_series).delete(delete_series),
         )
         .route("/series/{id}/books", get(get_series_children))
+        .route("/series/{id}/checkpoints", get(list_checkpoints))
         .route("/series/{id}/merges", post(merge_series))
         .route(
             "/series/{id}/cover",
@@ -148,6 +150,11 @@ pub fn set_up_routes() -> Router<AppState> {
         .route(
             "/chapters/{id}",
             patch(update_chapter).delete(delete_chapter),
+        )
+        .route("/books/{id}/checkpoints", post(add_checkpoint))
+        .route(
+            "/checkpoints/{id}",
+            patch(update_checkpoint).delete(delete_checkpoint),
         )
         .route("/covers/{kind}/{id}", get(get_cover))
         .route("/scan", post(scan_all_directories))
@@ -195,6 +202,8 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/auth/password_reset/confirm", post(confirm_password_reset))
         .route("/account", get(get_account))
         .route("/account/password", put(change_password))
+        .route("/account/sessions", get(list_sessions))
+        .route("/account/sessions/{id}", delete(end_device_session))
         .route("/account/username", put(change_username))
         .route("/account/email", put(change_email))
         .route("/account/email/confirm", post(confirm_email_change))
@@ -5796,6 +5805,10 @@ mod tests {
         ("POST", "/api/v1/books/1/chapters"),
         ("PATCH", "/api/v1/chapters/1"),
         ("DELETE", "/api/v1/chapters/1"),
+        ("GET", "/api/v1/series/1/checkpoints"),
+        ("POST", "/api/v1/books/1/checkpoints"),
+        ("PATCH", "/api/v1/checkpoints/1"),
+        ("DELETE", "/api/v1/checkpoints/1"),
         ("GET", "/api/v1/covers/book/1"),
         ("POST", "/api/v1/scan"),
         ("GET", "/api/v1/scan/status"),
@@ -5824,6 +5837,8 @@ mod tests {
         ("GET", "/api/v1/search"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
+        ("GET", "/api/v1/account/sessions"),
+        ("DELETE", "/api/v1/account/sessions/1"),
         ("PUT", "/api/v1/account/username"),
         ("PUT", "/api/v1/account/email"),
         ("POST", "/api/v1/account/email/confirm"),
@@ -6473,6 +6488,177 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_admin_marks_a_series_arcs_and_every_user_reads_them_as_its_timeline() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let first = measured_book(&temp, "/books/b1.cbz", "cbz", Some(200));
+        let second = measured_book(&temp, "/books/b2.epub", "epub", None);
+        let series = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('Berserk')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                for (book, volume) in [(first, 1), (second, 2)] {
+                    conn.execute(
+                        "UPDATE books SET series = ?1, volume_number = ?2 WHERE id = ?3",
+                        rusqlite::params![series, volume, book],
+                    )
+                    .unwrap();
+                }
+                Ok(series)
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let add = |book: i64, body: serde_json::Value| {
+            authorized(
+                "POST",
+                &format!("/api/v1/books/{book}/checkpoints"),
+                &admin,
+                Some(body),
+            )
+        };
+
+        let (status, _, body) = call(
+            &app,
+            add(
+                second,
+                serde_json::json!({ "name": "Golden Age", "position": 40, "total": 400 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let arc = json(&body)["id"].as_i64().unwrap();
+        assert_eq!(
+            json(&body),
+            serde_json::json!({
+                "id": arc, "book_id": second, "position": 40, "total": 400,
+                "name": "Golden Age", "description": null, "parent_id": null,
+            })
+        );
+        let (status, _, body) = call(
+            &app,
+            add(
+                first,
+                serde_json::json!({
+                    "name": "Prologue", "description": "Before the Hawks",
+                    "position": 3, "parent_id": arc,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let sub_arc = json(&body)["id"].as_i64().unwrap();
+        for (book, body, key) in [
+            (
+                second,
+                serde_json::json!({ "name": "Eclipse", "position": 40 }),
+                "invalid_checkpoint_position",
+            ),
+            (
+                first,
+                serde_json::json!({ "name": "Eclipse", "position": 3, "parent_id": sub_arc }),
+                "invalid_checkpoint_parent",
+            ),
+            (
+                first,
+                serde_json::json!({ "name": "Eclipse", "position": 3, "description": "a".repeat(301) }),
+                "invalid_checkpoint_description",
+            ),
+        ] {
+            let (status, _, answer) = call(&app, add(book, body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+            assert_eq!(json(&answer), serde_json::json!({ "error": key }));
+        }
+
+        let timeline = format!("/api/v1/series/{series}/checkpoints");
+        let (status, _, body) = call(&app, authorized("GET", &timeline, &member, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|checkpoint| (checkpoint["id"].as_i64(), checkpoint["parent_id"].as_i64()))
+                .collect::<Vec<_>>(),
+            [(Some(sub_arc), Some(arc)), (Some(arc), None)],
+            "volume 1's sub-arc first: the series' order, not the arcs'"
+        );
+        let checkpoint = format!("/api/v1/checkpoints/{sub_arc}");
+        let mine = serde_json::json!({ "name": "Mine", "position": 0 });
+        for (method, uri, body) in [
+            (
+                "POST",
+                format!("/api/v1/books/{first}/checkpoints"),
+                Some(mine.clone()),
+            ),
+            ("PATCH", checkpoint.clone(), Some(mine)),
+            ("DELETE", checkpoint.clone(), None),
+        ] {
+            let (status, _, _) = call(&app, authorized(method, &uri, &member, body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "a member's {method}");
+        }
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "PATCH",
+                &checkpoint,
+                &admin,
+                Some(
+                    serde_json::json!({ "description": null, "parent_id": null, "position": 150 }),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({
+                "id": sub_arc, "book_id": first, "position": 150, "total": null,
+                "name": "Prologue", "description": null, "parent_id": null,
+            })
+        );
+        let (status, _, _) = call(
+            &app,
+            authorized(
+                "PATCH",
+                &checkpoint,
+                &admin,
+                Some(serde_json::json!({ "parent_id": arc })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _, body) = call(
+            &app,
+            authorized(
+                "DELETE",
+                &format!("/api/v1/checkpoints/{arc}"),
+                &admin,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+        let (_, _, body) = call(&app, authorized("GET", &timeline, &member, None)).await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!([]),
+            "the arc took its sub-arc along"
+        );
+        let (status, _, _) = call(
+            &app,
+            authorized("GET", "/api/v1/series/999/checkpoints", &member, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn a_member_reads_a_books_chapters_but_adds_changes_and_removes_none() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
@@ -6742,6 +6928,26 @@ mod tests {
             assert_eq!(last[field], expected, "{field}");
         }
         assert!(last["finished_at"].as_i64() >= last["started_at"].as_i64());
+        let measures = &last["measures"];
+        for step in ["walk_ms", "hash_ms", "details_ms", "store_ms"] {
+            assert!(measures[step].is_u64(), "{step}: {measures}");
+        }
+        assert_eq!(measures["bytes_hashed"], 14, "the whole file, once");
+        let slowest = &measures["slowest"];
+        assert_eq!(slowest.as_array().map(Vec::len), Some(1), "{slowest}");
+        assert_eq!(
+            (
+                &slowest[0]["relative_path"],
+                &slowest[0]["format"],
+                &slowest[0]["size"]
+            ),
+            (
+                &serde_json::json!("Berserk v01.cbz"),
+                &serde_json::json!("cbz"),
+                &serde_json::json!(14)
+            )
+        );
+        assert!(slowest[0]["directory_id"].is_i64() && slowest[0]["ms"].is_u64());
         assert_eq!(libraries(&temp), 1, "a scan makes no library");
 
         let (status, _, _) = call(&app, authorized("DELETE", &delete, &admin, None)).await;
@@ -6892,6 +7098,90 @@ mod tests {
         )
         .await;
         (status, json(&body))
+    }
+
+    #[tokio::test]
+    async fn a_user_lists_their_signed_in_devices_and_signs_one_out_but_never_another_users() {
+        let temp = TempDatabase::open();
+        logged_in(&temp, "alice", "member");
+        with_password(&temp, "alice", "alice's password").await;
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let (_, first) = sign_in_with(&app, "alice", "alice's password").await;
+        let (_, second) = sign_in_with(&app, "alice", "alice's password").await;
+        let first = first["session_token"].as_str().unwrap().to_string();
+        let second = second["session_token"].as_str().unwrap().to_string();
+        let list = |token: &str| authorized("GET", "/api/v1/account/sessions", token, None);
+
+        let (status, _, body) = call(&app, list(&first)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let sessions = json(&body);
+        let sessions = sessions.as_array().unwrap();
+        assert_eq!(sessions.len(), 3, "the two sign-ins and the one before");
+        for session in sessions {
+            let keys: std::collections::BTreeSet<&str> = session
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                keys,
+                std::collections::BTreeSet::from([
+                    "id",
+                    "device_name",
+                    "platform",
+                    "created_at",
+                    "last_used_at",
+                    "current"
+                ]),
+                "never a token"
+            );
+        }
+        let current: Vec<&serde_json::Value> = sessions
+            .iter()
+            .filter(|session| session["current"] == true)
+            .collect();
+        assert_eq!(current.len(), 1);
+        let (_, _, body) = call(&app, list(&second)).await;
+        let second_id = json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["current"] == true)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        assert_ne!(current[0]["id"].as_i64().unwrap(), second_id);
+        let end = |token: &str, id: i64| {
+            authorized(
+                "DELETE",
+                &format!("/api/v1/account/sessions/{id}"),
+                token,
+                None,
+            )
+        };
+
+        let (status, _, body) = call(&app, end(&bob, second_id)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&body)["error"], "not_found");
+        let (status, _, _) = call(&app, list(&second)).await;
+        assert_eq!(status, StatusCode::OK, "bob can't sign alice out");
+
+        let (status, _, _) = call(&app, end(&first, second_id)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _, _) = call(&app, list(&second)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "that device is signed out"
+        );
+        let (status, _, body) = call(&app, list(&first)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&body).as_array().unwrap().len(), 2);
+        let (status, _, _) = call(&app, end(&first, second_id)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "already gone");
     }
 
     #[tokio::test]

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use crate::{
     data_models::models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata, RecoveryCodes,
-        Sessions, UserMetadata, UserSettings, WithId, TOTP,
+        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, LibraryMetadata,
+        RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId, TOTP,
     },
     database_related_scripts::{db::logged, db_from_row::FromRow},
     error_types::DatabaseError,
@@ -134,6 +134,12 @@ impl Extract for BookChapter {
     const TABLE: &'static str = "book_chapters";
     const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, book_id, name, page";
+}
+
+impl Extract for Checkpoint {
+    const TABLE: &'static str = "checkpoints";
+    const KEY: &'static str = "id";
+    const COLUMNS: &'static str = "id, book_id, position, total, name, description, parent_id";
 }
 
 impl Extract for Directory {

@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    data_models::scan_model::{ScanFailure, ScanProblem},
+    data_models::scan_model::{self, ScanFailure, ScanProblem},
     error_types::ScanError,
     scanner::lock,
 };
@@ -84,6 +84,11 @@ impl Heartbeat {
 }
 
 impl Spot {
+    /// Where the scan is, relative to its directory; empty at the directory itself.
+    pub fn relative_path(&self) -> String {
+        scan_model::relative_path(&self.root, &self.path)
+    }
+
     /// The scan's failure `error_key` at this spot.
     pub fn failure(&self, error_key: ScanProblem) -> ScanFailure {
         ScanFailure::at(self.directory_id, &self.root, &self.path, error_key)
@@ -108,6 +113,10 @@ mod tests {
 
         assert_eq!(heartbeat.beats(), 4);
         assert_eq!(entered.relative_path, "");
+        assert_eq!(
+            heartbeat.spot().unwrap().relative_path(),
+            "Manga/Berserk v01.cbz"
+        );
         assert_eq!(
             heartbeat.spot().unwrap().failure(ScanProblem::Stalled),
             ScanFailure {

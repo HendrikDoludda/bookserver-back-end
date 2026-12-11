@@ -9,7 +9,7 @@ use std::{
     mem,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use blake3::Hasher;
@@ -29,12 +29,14 @@ use crate::data_models::models::{
 use crate::data_models::scan_model::{
     ScanFailure, ScanProblem, ScanProgress, ScanReport, ScanScope,
 };
+use crate::database_related_scripts::db_checkpoints;
 use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
 use crate::scanner::comic_info;
 use crate::scanner::cover_image_retriever::{Covers, DEFAULT_IMAGE};
 use crate::scanner::file_details::{self, FileDetails, Wanted};
 use crate::scanner::heartbeat::Heartbeat;
+use crate::scanner::measure::Measure;
 
 /// How much of a file is read between two signs of life: a read crawling at 5 KB/s still beats
 /// well within the 2 minutes after which a scan counts as stalled.
@@ -79,9 +81,10 @@ static TAG_REGEX: Lazy<Regex> =
 static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:volume|vol|chapter)\d").unwrap());
 
-/// Scans the directories `scope` reads and answers what it did, once its last book is written.
-/// `progress` hears how many books the walk found, then how far the scan got after each book.
-/// `heartbeat` hears every step; once the worker gives up on the scan, it writes nothing more.
+/// Scans the directories `scope` reads and answers what it did and where its time went, once its
+/// last book is written. `progress` hears how many books the walk found, then how far the scan got
+/// after each book. `heartbeat` hears every step; once the worker gives up on the scan, it writes
+/// nothing more.
 pub fn scan(
     db: &Database,
     covers: &Covers,
@@ -89,16 +92,21 @@ pub fn scan(
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanReport, AppErrors> {
+    let started = Instant::now();
+    let measure = Measure::default();
     let directories: Vec<WithId<Directory>> = db.get_all_entries::<Directory>()?;
-    let targets = targets(&directories, scope, heartbeat);
     // Every folder is walked before any book is read, so the progress knows how many there are.
-    let walks: Vec<Walk> = targets
-        .iter()
-        .map(|target| {
-            heartbeat.in_directory(target.directory.id, target.root());
-            walk(target.root(), &target.folder, heartbeat)
-        })
-        .collect();
+    let (targets, walks) = measure.time(&measure.walk, || {
+        let targets = targets(&directories, scope, heartbeat);
+        let walks: Vec<Walk> = targets
+            .iter()
+            .map(|target| {
+                heartbeat.in_directory(target.directory.id, target.root());
+                walk(target.root(), &target.folder, heartbeat)
+            })
+            .collect();
+        (targets, walks)
+    });
     let found = walks.iter().map(|walk| walk.books.len()).sum();
     progress(ScanProgress {
         found,
@@ -121,7 +129,23 @@ pub fn scan(
                     return Err(ScanProblem::Stalled);
                 }
                 heartbeat.at(&book.path);
-                let stored = store(db, covers, directory_id, book, &context, heartbeat);
+                let reading = Instant::now();
+                let stored = store(
+                    db,
+                    covers,
+                    directory_id,
+                    book,
+                    &context,
+                    heartbeat,
+                    &measure,
+                );
+                measure.book(
+                    directory_id,
+                    target.root(),
+                    &book.path,
+                    &book.format,
+                    reading.elapsed(),
+                );
                 if let Ok(Stored::Moved(Some(series)) | Stored::Updated(Some(series))) = stored {
                     left.insert(series);
                 }
@@ -141,7 +165,7 @@ pub fn scan(
     }
     let full = *scope == ScanScope::All;
     heartbeat.beat();
-    report.removed = transaction(db, heartbeat, |conn| {
+    report.removed = transaction(db, heartbeat, &measure, |conn| {
         let mut removed = remove_lost(conn, &context, &mut left)?;
         if full {
             removed += remove_unplaced(conn, &mut left)?;
@@ -150,7 +174,9 @@ pub fn scan(
         Ok(removed)
     })?;
     if full {
-        match remove_orphan_covers(db, covers, heartbeat) {
+        match measure.time(&measure.store, || {
+            remove_orphan_covers(db, covers, heartbeat)
+        }) {
             Ok(0) => {}
             Ok(removed) => {
                 info!("{removed} cover files no book, series or library named were deleted")
@@ -158,7 +184,32 @@ pub fn scan(
             Err(error) => warn!("the cover folder couldn't be tidied: {error}"),
         }
     }
+    report.measures = measure.finish();
+    log_ended(&report, found, started.elapsed());
     Ok(report)
+}
+
+/// The log line a scan that ran to its end leaves: what it did, and where its time went.
+fn log_ended(report: &ScanReport, found: usize, took: Duration) {
+    let measures = &report.measures;
+    // A scan that found nothing may end within the clock's resolution.
+    let books_per_second = found as f64 / took.as_secs_f64().max(0.001);
+    info!(
+        "a scan of {found} books ended in {took:.1?}: {} added, {} updated, {} unchanged, {} moved, \
+         {} removed, {} failed; walk {} ms, hash {} ms ({:.1} MB), details and covers {} ms, \
+         store {} ms; {books_per_second:.1} books/s",
+        report.added,
+        report.updated,
+        report.unchanged,
+        report.moved,
+        report.removed,
+        report.failures.len(),
+        measures.walk_ms,
+        measures.hash_ms,
+        measures.bytes_hashed as f64 / 1_000_000.0,
+        measures.details_ms,
+        measures.store_ms,
+    );
 }
 
 /// What the walks of one scan met: what tells the row of a book moved or deleted apart from one
@@ -538,27 +589,35 @@ fn store(
     found: &Found,
     context: &ScanContext,
     heartbeat: &Heartbeat,
+    measure: &Measure,
 ) -> Result<Stored, ScanProblem> {
+    measure.sized(None);
     let file_path = found.path.to_string_lossy().into_owned();
     // Taken before the file is read: a change while it is read then shows at the next scan.
     let fingerprint = fingerprint(found);
-    let stored = db
-        .search_for_single_row_with_id::<BookMetadata>(
-            &[BookDatabaseColumns::FilePath],
-            &[&file_path],
-            QuerySeparator::And,
-        )
+    let stored = measure
+        .time(&measure.store, || {
+            db.search_for_single_row_with_id::<BookMetadata>(
+                &[BookDatabaseColumns::FilePath],
+                &[&file_path],
+                QuerySeparator::And,
+            )
+        })
         .map_err(|_| ScanProblem::StoreFailed)?;
     match stored {
-        Some(stored) => refresh(
-            db,
-            covers,
-            directory_id,
-            found,
-            stored,
-            fingerprint,
-            heartbeat,
-        ),
+        Some(stored) => {
+            measure.sized(stored.data.file_size);
+            refresh(
+                db,
+                covers,
+                directory_id,
+                found,
+                stored,
+                fingerprint,
+                heartbeat,
+                measure,
+            )
+        }
         None => add(
             db,
             covers,
@@ -567,6 +626,7 @@ fn store(
             fingerprint,
             context,
             heartbeat,
+            measure,
         ),
     }
 }
@@ -575,6 +635,10 @@ fn store(
 /// else in a new one. Its file is read first — its hash, then its details and cover in one more
 /// read — and one transaction then finds or makes its series and inserts it, so a failure leaves
 /// neither behind.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
 fn add(
     db: &Database,
     covers: &Covers,
@@ -583,11 +647,14 @@ fn add(
     fingerprint: Option<String>,
     context: &ScanContext,
     heartbeat: &Heartbeat,
+    measure: &Measure,
 ) -> Result<Stored, ScanProblem> {
     let file_path = found.path.to_string_lossy().into_owned();
-    let contents = read_contents(found, heartbeat)?;
+    let contents = measure.time(&measure.hash, || read_contents(found, heartbeat, measure))?;
     let parsed = found.parsed_name();
-    let moved = moved_from(db, &contents.hash, context).map_err(|_| ScanProblem::StoreFailed)?;
+    let moved = measure
+        .time(&measure.store, || moved_from(db, &contents.hash, context))
+        .map_err(|_| ScanProblem::StoreFailed)?;
     if let Some((id, old_path)) = moved {
         let place = Place {
             directory_id,
@@ -595,19 +662,24 @@ fn add(
             file_path: &file_path,
             fingerprint: &fingerprint,
         };
-        if let Some(stored) = take_over(db, heartbeat, id, &old_path, &place, &contents, &parsed)? {
+        let stored = take_over(
+            db, heartbeat, measure, id, &old_path, &place, &contents, &parsed,
+        )?;
+        if let Some(stored) = stored {
             return Ok(stored);
         }
     }
-    let existing_cover = covers.existing(&contents.hash);
+    let existing_cover = measure.time(&measure.details, || covers.existing(&contents.hash));
     let wanted = Wanted {
         facts: true,
         cover: existing_cover.is_none(),
     };
-    let details = read_details(covers, found, wanted, heartbeat)?;
-    let cover_image = existing_cover.or_else(|| {
-        let picture = details.cover.as_ref()?;
-        covers.write_picture(&contents.hash, picture)
+    let details = read_details(covers, found, wanted, heartbeat, measure)?;
+    let cover_image = measure.time(&measure.details, || {
+        existing_cover.or_else(|| {
+            let picture = details.cover.as_ref()?;
+            covers.write_picture(&contents.hash, picture)
+        })
     });
 
     let mut book = BookMetadata {
@@ -635,7 +707,7 @@ fn add(
         details_version: if details.measured { DETAILS_VERSION } else { 0 },
         hand_edited: HandEdited::default(),
     };
-    transaction(db, heartbeat, move |conn| {
+    transaction(db, heartbeat, measure, move |conn| {
         // Another scan may have stored it since the check above.
         let stored = Database::search_for_single_row_with_connection::<BookMetadata>(
             conn,
@@ -702,16 +774,21 @@ struct Place<'a> {
 /// Moves the row `id`, stored at `old_path`, to `place`: the same id — so the same reading state —
 /// with the new path, directory, name and numbers but those set by hand, in the series its name
 /// finds in that directory. `None` when the row changed since it was picked.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
 fn take_over(
     db: &Database,
     heartbeat: &Heartbeat,
+    measure: &Measure,
     id: i64,
     old_path: &str,
     place: &Place,
     contents: &Contents,
     parsed: &ParsedName,
 ) -> Result<Option<Stored>, ScanProblem> {
-    transaction(db, heartbeat, |conn| {
+    transaction(db, heartbeat, measure, |conn| {
         let row = match Database::get_entry_with_connection::<BookMetadata>(conn, id) {
             Ok(row) => row,
             Err(DatabaseError::EntryNotFound) => return Ok(None),
@@ -721,6 +798,9 @@ fn take_over(
             return Ok(None);
         }
         let series = series_for(conn, &parsed.title, place.directory_id)?;
+        if row.series != Some(series) {
+            db_checkpoints::cut_links_of(conn, id)?;
+        }
         let mut changes = Changes::default();
         changes.set(BookDatabaseColumns::FilePath, place.file_path.to_string());
         changes.set(BookDatabaseColumns::DirectoryId, place.directory_id);
@@ -752,6 +832,10 @@ fn take_over(
 /// title finds; a number set by hand neither counts as parsing differently nor changes. A change
 /// the row no longer allows when it is written — a field filled or set by hand meanwhile — is left
 /// out.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
 fn refresh(
     db: &Database,
     covers: &Covers,
@@ -760,6 +844,7 @@ fn refresh(
     stored: WithId<BookMetadata>,
     fingerprint: Option<String>,
     heartbeat: &Heartbeat,
+    measure: &Measure,
 ) -> Result<Stored, ScanProblem> {
     let book = &stored.data;
     let mut changes = Changes::default();
@@ -769,7 +854,7 @@ fn refresh(
     let mut hash = book.file_hash.clone().unwrap_or_default();
     let mut renewed = false;
     if !unchanged {
-        let contents = read_contents(found, heartbeat)?;
+        let contents = measure.time(&measure.hash, || read_contents(found, heartbeat, measure))?;
         changes.set(
             BookDatabaseColumns::LastModified,
             contents.modified.and_then(checked_unix_time),
@@ -789,12 +874,14 @@ fn refresh(
         let facts = renewed || stale;
         // Covers are named by the hash: new contents need a cover of their own.
         let cover_wanted = facts && (renewed || book.cover_image.is_none());
-        let existing_cover = cover_wanted.then(|| covers.existing(&hash)).flatten();
+        let existing_cover = measure.time(&measure.details, || {
+            cover_wanted.then(|| covers.existing(&hash)).flatten()
+        });
         let wanted = Wanted {
             facts,
             cover: cover_wanted && existing_cover.is_none(),
         };
-        let details = read_details(covers, found, wanted, heartbeat)?;
+        let details = read_details(covers, found, wanted, heartbeat, measure)?;
         fill(&mut changes, book, &details);
         if facts {
             changes.replace(
@@ -823,9 +910,11 @@ fn refresh(
             );
         }
         if cover_wanted {
-            let cover = existing_cover.or_else(|| {
-                let picture = details.cover.as_ref()?;
-                covers.write_picture(&hash, picture)
+            let cover = measure.time(&measure.details, || {
+                existing_cover.or_else(|| {
+                    let picture = details.cover.as_ref()?;
+                    covers.write_picture(&hash, picture)
+                })
             });
             changes.replace(BookDatabaseColumns::CoverImage, &book.cover_image, cover);
         }
@@ -838,7 +927,7 @@ fn refresh(
     if changes.is_empty() {
         return Ok(Stored::Unchanged);
     }
-    transaction(db, heartbeat, |conn| {
+    transaction(db, heartbeat, measure, |conn| {
         let row = match Database::get_entry_with_connection::<BookMetadata>(conn, stored.id) {
             Ok(row) => row,
             Err(DatabaseError::EntryNotFound) => return Ok(Stored::Unchanged),
@@ -852,6 +941,9 @@ fn refresh(
         let mut left = None;
         if reparsed {
             let series = series_for(conn, &parsed.title, directory_id)?;
+            if row.series != Some(series) {
+                db_checkpoints::cut_links_of(conn, stored.id)?;
+            }
             changes.set(BookDatabaseColumns::Series, series);
             left = row.series.filter(|old| *old != series);
         }
@@ -874,15 +966,19 @@ fn read_details(
     found: &Found,
     wanted: Wanted,
     heartbeat: &Heartbeat,
+    measure: &Measure,
 ) -> Result<FileDetails, ScanProblem> {
-    file_details::read(
-        &found.path,
-        &found.format,
-        covers.pdfium.as_deref(),
-        wanted,
-        heartbeat,
-    )
-    .map_err(|_| ScanProblem::FileUnreadable)
+    measure
+        .time(&measure.details, || {
+            file_details::read(
+                &found.path,
+                &found.format,
+                covers.pdfium.as_deref(),
+                wanted,
+                heartbeat,
+            )
+        })
+        .map_err(|_| ScanProblem::FileUnreadable)
 }
 
 /// Sets in `changes` each detail its file states that `book` lacks: its title, author and
@@ -943,15 +1039,18 @@ fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMeta
 
 /// A write of the scan: one `IMMEDIATE` transaction that first checks the worker didn't give up on
 /// the scan. Checked once the write lock is held, so no write of a scan given up on can come after
-/// a write of the next one.
+/// a write of the next one. Its time counts as storing.
 fn transaction<T>(
     db: &Database,
     heartbeat: &Heartbeat,
+    measure: &Measure,
     operation: impl FnOnce(&Connection) -> Result<T, AppErrors>,
 ) -> Result<T, AppErrors> {
-    db.setup_new_transaction(|conn| {
-        heartbeat.check()?;
-        operation(conn)
+    measure.time(&measure.store, || {
+        db.setup_new_transaction(|conn| {
+            heartbeat.check()?;
+            operation(conn)
+        })
     })
 }
 
@@ -1029,7 +1128,12 @@ struct Contents {
     modified: Option<SystemTime>,
 }
 
-fn read_contents(found: &Found, heartbeat: &Heartbeat) -> Result<Contents, ScanProblem> {
+/// Also tells `measure` the bytes it hashed and the book's size.
+fn read_contents(
+    found: &Found,
+    heartbeat: &Heartbeat,
+    measure: &Measure,
+) -> Result<Contents, ScanProblem> {
     let unreadable = |path: &Path, error: &dyn std::fmt::Display| {
         warn!("{path:?} can't be read: {error}");
         ScanProblem::FileUnreadable
@@ -1061,9 +1165,11 @@ fn read_contents(found: &Found, heartbeat: &Heartbeat) -> Result<Contents, ScanP
                 Err(error) => return Err(unreadable(path, &error)),
             };
             hasher.update(&chunk[..read]);
+            measure.hashed(read);
             heartbeat.beat();
         }
     }
+    measure.sized(size);
     Ok(Contents {
         hash: hasher.finalize().to_hex().to_string(),
         size,
@@ -1283,6 +1389,7 @@ mod tests {
 
     use super::*;
     use crate::data_models::models::{LibraryMetadata, LibraryType};
+    use crate::data_models::scan_model::ScanMeasures;
     use crate::error_types::ScanError;
     use crate::test_support::{package_document, TempDatabase, TempDir};
 
@@ -1302,6 +1409,7 @@ mod tests {
             found,
             &ScanContext::default(),
             &Heartbeat::default(),
+            &Measure::default(),
         )
     }
 
@@ -2085,6 +2193,7 @@ mod tests {
         assert_eq!(
             report,
             ScanReport {
+                measures: Default::default(),
                 added: 1,
                 updated: 0,
                 unchanged: 0,
@@ -2136,6 +2245,7 @@ mod tests {
         assert_eq!(
             first,
             ScanReport {
+                measures: first.measures.clone(),
                 added: 2,
                 updated: 0,
                 unchanged: 0,
@@ -2184,6 +2294,7 @@ mod tests {
         assert_eq!(
             second,
             ScanReport {
+                measures: second.measures.clone(),
                 added: 1,
                 updated: 0,
                 unchanged: 2,
@@ -2891,6 +3002,90 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_measures_its_steps_the_bytes_it_hashed_and_its_slowest_books() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        let root = canonical(&dir);
+        let directory = add_directory(&temp.db, &root, None);
+        let big = dir.write_cbz("Manga/Berserk v01.cbz", &[("001.jpg", &[7; 300_000])]);
+        let small = own_cbz(&dir, "Monster v01.cbz");
+        dir.write("Pluto v01/001.jpg", &[1; 1_000]);
+        dir.write("Pluto v01/002.jpg", &[2; 500]);
+        let size = |path: &Path| fs::metadata(path).unwrap().len();
+        let expected = BTreeSet::from([
+            (
+                "Manga/Berserk v01.cbz".to_string(),
+                "cbz".to_string(),
+                Some(size(&big)),
+            ),
+            (
+                "Monster v01.cbz".to_string(),
+                "cbz".to_string(),
+                Some(size(&small)),
+            ),
+            (
+                "Pluto v01".to_string(),
+                "image_comic".to_string(),
+                Some(1_500),
+            ),
+        ]);
+        let slowest = |measures: &ScanMeasures| {
+            assert!(
+                measures
+                    .slowest
+                    .windows(2)
+                    .all(|pair| pair[0].ms >= pair[1].ms),
+                "slowest first: {measures:?}"
+            );
+            assert!(measures
+                .slowest
+                .iter()
+                .all(|book| book.directory_id == directory));
+            measures
+                .slowest
+                .iter()
+                .map(|book| (book.relative_path.clone(), book.format.clone(), book.size))
+                .collect::<BTreeSet<_>>()
+        };
+        let timed_scan = || {
+            let started = Instant::now();
+            let report = scan_all(&temp.db, &covers);
+            (report, millis(started.elapsed()))
+        };
+
+        let (first, took) = timed_scan();
+        let (again, took_again) = timed_scan();
+
+        assert_eq!(first.added, 3);
+        let measures = &first.measures;
+        assert_eq!(measures.bytes_hashed, size(&big) + size(&small) + 1_500);
+        assert_eq!(slowest(measures), expected);
+        let steps = measures.walk_ms + measures.hash_ms + measures.details_ms + measures.store_ms;
+        assert!(steps <= took, "no step counted twice: {steps} of {took} ms");
+        assert_eq!(again.unchanged, 3);
+        assert_eq!(
+            again.measures.bytes_hashed, 0,
+            "nothing changed, nothing hashed"
+        );
+        assert_eq!(
+            slowest(&again.measures),
+            expected,
+            "an unchanged book's size is its row's"
+        );
+        let steps = again.measures.walk_ms
+            + again.measures.hash_ms
+            + again.measures.details_ms
+            + again.measures.store_ms;
+        assert!(steps <= took_again, "{steps} of {took_again} ms");
+    }
+
+    fn millis(duration: Duration) -> u64 {
+        duration.as_millis() as u64
+    }
+
+    #[test]
     fn a_deleted_file_leaves_the_catalog_with_the_series_it_empties() {
         let dir = TempDir::new();
         let cover_folder = TempDir::new();
@@ -3101,6 +3296,104 @@ mod tests {
                 ("Berserk".to_string(), "berserk".to_string())
             ],
             "the series it left, now empty, is gone"
+        );
+    }
+
+    /// A checkpoint at the start of `book_id`, under the arc `parent_id`; answers its id.
+    fn checkpoint(db: &Database, book_id: i64, parent_id: Option<i64>) -> i64 {
+        db.setup_new_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO checkpoints (book_id, position, name, parent_id) \
+                 VALUES (?1, 0, 'Arc', ?2)",
+                rusqlite::params![book_id, parent_id],
+            )
+            .unwrap();
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
+    }
+
+    fn arc_of(db: &Database, checkpoint_id: i64) -> Option<i64> {
+        db.read_now(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT parent_id FROM checkpoints WHERE id = ?1",
+                    [checkpoint_id],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_book_moved_to_another_series_keeps_its_checkpoints_but_not_their_links_to_the_old_one() {
+        let manga = TempDir::new();
+        let comics = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, manga.path(), None);
+        add_directory(&temp.db, comics.path(), None);
+        let moving = own_cbz(&manga, "Berserk v01.cbz");
+        let staying = own_cbz(&manga, "Berserk v02.cbz");
+        scan_all(&temp.db, &covers);
+        let [moving_id, staying_id] =
+            [&moving, &staying].map(|book| row_id(&temp.db, book).unwrap());
+        let arc_staying = checkpoint(&temp.db, staying_id, None);
+        let sub_arc_moving = checkpoint(&temp.db, moving_id, Some(arc_staying));
+        let arc_moving = checkpoint(&temp.db, moving_id, None);
+        let sub_arc_staying = checkpoint(&temp.db, staying_id, Some(arc_moving));
+        let sub_arc_moving_too = checkpoint(&temp.db, moving_id, Some(arc_moving));
+
+        let moved = comics.path().join("Berserk v01.cbz");
+        fs::create_dir_all(comics.path()).unwrap();
+        fs::rename(&moving, &moved).unwrap();
+        let report = scan_all(&temp.db, &covers);
+
+        assert_eq!(changes_of(&report), (0, 1, 0));
+        assert_ne!(series_of(&temp.db, &moved), series_of(&temp.db, &staying));
+        assert_eq!(
+            [sub_arc_moving, sub_arc_staying, sub_arc_moving_too].map(|id| arc_of(&temp.db, id)),
+            [None, None, Some(arc_moving)],
+            "only the links within the moved volume stay"
+        );
+        assert_eq!(count(&temp.db, "checkpoints"), 5);
+    }
+
+    #[test]
+    fn a_book_whose_name_finds_another_series_now_cuts_its_checkpoints_links_to_the_old_one() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        own_cbz(&dir, "Berserk v01.cbz");
+        let reparsed = own_cbz(&dir, "Berserk v02.cbz");
+        let other = own_cbz(&dir, "Berserk Old v01.cbz");
+        scan_all(&temp.db, &covers);
+        // As older name rules might have stored it: in the series of the book titled like that.
+        sql(
+            &temp.db,
+            "UPDATE books SET title = 'Berserk Old', series = \
+             (SELECT id FROM series WHERE match_key = 'berserk old') \
+             WHERE file_path LIKE '%Berserk v02%'",
+        );
+        let [reparsed_id, other_id] =
+            [&reparsed, &other].map(|book| row_id(&temp.db, book).unwrap());
+        let arc_other = checkpoint(&temp.db, other_id, None);
+        let sub_arc_reparsed = checkpoint(&temp.db, reparsed_id, Some(arc_other));
+        let arc_reparsed = checkpoint(&temp.db, reparsed_id, None);
+        let sub_arc_other = checkpoint(&temp.db, other_id, Some(arc_reparsed));
+        let sub_arc_reparsed_too = checkpoint(&temp.db, reparsed_id, Some(arc_reparsed));
+
+        let report = scan_all(&temp.db, &covers);
+
+        assert_eq!(report.updated, 1);
+        assert_ne!(series_of(&temp.db, &reparsed), series_of(&temp.db, &other));
+        assert_eq!(
+            [sub_arc_reparsed, sub_arc_other, sub_arc_reparsed_too].map(|id| arc_of(&temp.db, id)),
+            [None, None, Some(arc_reparsed)]
         );
     }
 
@@ -3394,7 +3687,11 @@ mod tests {
 
         for folder in folders {
             let report = scan_folder(&temp.db, &covers, &folder);
-            assert_eq!(report, ScanReport::default(), "{folder:?}");
+            let counts = ScanReport {
+                measures: Default::default(),
+                ..report
+            };
+            assert_eq!(counts, ScanReport::default(), "{folder:?}");
         }
 
         assert_eq!(count(&temp.db, "books"), 1);
@@ -3433,6 +3730,7 @@ mod tests {
         let bytes: Vec<u8> = (0..HASH_CHUNK * 5 / 2).map(|n| (n % 251) as u8).collect();
         let path = dir.write("Big v01.pdf", &bytes);
         let heartbeat = Heartbeat::default();
+        let measure = Measure::default();
 
         let contents = read_contents(
             &Found {
@@ -3440,11 +3738,22 @@ mod tests {
                 format: BookFormat::Pdf,
             },
             &heartbeat,
+            &measure,
         )
         .unwrap();
 
         assert_eq!(contents.hash, blake3::hash(&bytes).to_hex().to_string());
         assert!(heartbeat.beats() >= 3, "{} beats", heartbeat.beats());
+        measure.book(
+            1,
+            dir.path(),
+            &dir.path().join("Big v01.pdf"),
+            &BookFormat::Pdf,
+            Duration::ZERO,
+        );
+        let measures = measure.finish();
+        assert_eq!(measures.bytes_hashed, bytes.len() as u64);
+        assert_eq!(measures.slowest[0].size, Some(bytes.len() as u64));
     }
 
     #[test]
@@ -3588,9 +3897,9 @@ mod tests {
             }
         };
 
-        transaction(&temp.db, &heartbeat, insert("Berserk")).unwrap();
+        transaction(&temp.db, &heartbeat, &Measure::default(), insert("Berserk")).unwrap();
         heartbeat.give_up();
-        let refused = transaction(&temp.db, &heartbeat, insert("Pluto"));
+        let refused = transaction(&temp.db, &heartbeat, &Measure::default(), insert("Pluto"));
 
         assert!(matches!(refused, Err(AppErrors::Scan(ScanError::GivenUp))));
         assert_eq!(count(&temp.db, "series"), 1);
@@ -4104,6 +4413,7 @@ mod tests {
             read,
             print,
             &Heartbeat::default(),
+            &Measure::default(),
         )
     }
 
