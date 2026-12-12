@@ -18,15 +18,17 @@ install is [112](112-desktop-installers.md).
 - [x] 1 h · Placeholder home: the libraries' names from `GET /api/v1/libraries`, with a reload action [FE]
 - [x] 2 h · Android build — a universal release APK to sideload, signed with your own release key from `android/key.properties` (outside git); without it a release build stops [FE]
 - [ ] 3 h · iOS release build on your own iPhone and iPad, signed with your free personal Apple team from your personal Mac; the signature lasts 7 days, then the app installs again from that Mac and keeps its session [FE]
-- [ ] ? h · The iOS build keeps [downloads](39-offline-download.md) out of the iCloud backup (`NSURLIsExcludedFromBackupKey` on their folder), as iOS backs up the app's support folder [FE]
+- [ ] ? h · The iOS build keeps downloads out of the iCloud backup (`NSURLIsExcludedFromBackupKey` on their folder), as iOS backs up the app's support folder [FE]
 - [ ] 0.5 h · Check by hand on the iPhone, installed from your personal Mac: the release build starts, signs in, opens a PDF, an EPUB and a CBZ, and is still signed in after it was closed; "Open in authenticator app" opens an authenticator app if one is on the phone; the work Mac's iOS simulator still runs the app
 - [ ] 0.5 h · Check by hand on the iPad: the release build installs (iPadOS 15 or newer), starts, signs in and opens a PDF, an EPUB and a CBZ
 - [x] 1 h · macOS release build, zipped to copy onto another Mac [FE]
 - [ ] 2 h · Windows release build — the `windows/` folder, built on a Windows PC with Visual Studio's C++ workload [FE]
 - [x] 2 h · Linux release build — the `linux/` folder, built in Docker on the Mac [FE]
 - [ ] 0.5 h · Check by hand on the Windows PC: the release build starts, signs in, opens a PDF, an EPUB and a CBZ, and is still signed in after a restart
-- [ ] 0.25 h · Check by hand on the Windows PC: a PDF deleted from [Downloads](39-offline-download.md) right after its reader closes leaves Downloads at once, and its folder under the local AppData goes then or at the next start
+- [ ] 0.25 h · Check by hand on the Windows PC: a PDF deleted from Downloads right after its reader closes leaves Downloads at once, and its folder under the local AppData goes then or at the next start
 - [ ] 0.5 h · Check by hand on a Linux desktop: the release build starts, signs in and opens a PDF, an EPUB and a CBZ
+- [ ] 0.25 h · Check by hand on the Windows PC, at home: connected with the server address and the server's local address, Settings marks the local address in use, and the server's log names the PC's LAN address as `client`
+- [ ] 0.25 h · Check by hand on a Linux desktop, at home: connected with the server address and the server's local address, Settings marks the local address in use, and the server's log names the machine's LAN address as `client`
 - [ ] 1 h · Sign macOS debug builds with your free personal Apple team on your personal Mac — a per-Mac setting outside git, since the work Mac holds no personal certificate — so a rebuild reads the stored session without a keychain prompt [FE]
 - [ ] ? h · Sign the macOS release build with an Apple Developer Program identity (Developer ID or the Mac App Store), so an update keeps keychain access to the stored session [FE]
 - [x] 1 h · Turn built-in Kotlin on in the Android build (`android.builtInKotlin=true` in `android/gradle.properties`), so no plugin applies the Kotlin Gradle Plugin, which future Flutter versions refuse to build [FE]

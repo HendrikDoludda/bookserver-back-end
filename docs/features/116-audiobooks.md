@@ -19,7 +19,7 @@ transcodes nothing.
 - [ ] 2 h · `GET /books/{id}/tracks` — each track's number, name and duration, and the chapters — and `GET /books/{id}/tracks/{number}`, the track through `serve_file`, so the player seeks by range requests; a single file lists as one track and plays through `GET /books/{id}/file` [BE]
 - [ ] 1 h · `LibraryType::Audiobooks` (`audiobooks`), with Open Library and Wikidata as its providers and volume sources, as a books library has [BE]
 - [ ] 1.5 h · Uploads take audio files by the scan's rule: a single-file book as a book file, a track as a page is taken, under the folder rules (`uploads.rs`) [BE]
-- [ ] 0.5 h · Chapters added by hand and checkpoints ([102](102-series-checkpoints.md)) in an audio book, per the hand-chapters decision [BE]
+- [ ] 0.5 h · Chapters added by hand and series checkpoints in an audio book, per the hand-chapters decision [BE]
 - [ ] 0.5 h · `duration_ms` and `narrator` in `GET /books/{id}` and the book lists; the API version rises [BE]
 - [ ] 0.5 h · Texts for the player, the Audiobooks type, durations, speed and the sleep timer, English and German [BE]
 - [ ] 1 h · `BrowseApi` reads the audio formats, `duration_ms`, `narrator` and the track list; `LibraryType.audiobooks` with its icon and name in the library form [FE]
@@ -29,9 +29,9 @@ transcodes nothing.
 - [ ] 3 h · Playing on with the screen off or the app in the background, with the system's controls — lock screen, notification, media keys — per the player decision [FE]
 - [ ] 2 h · A mini player above every screen while a book plays — cover, title, play and pause; a tap opens the player [FE]
 - [ ] 1.5 h · The place saved through `ProgressSaver` as milliseconds of `duration_ms` — every 15 s while playing, on pause and on leaving — and the book opened at the server's place; finished at the end or by hand, as a reader's is [FE]
-- [ ] 1 h · At the end, the next volume ([100](100-next-volume.md)) as a reader offers it [FE]
+- [ ] 1 h · At the end, the next volume, as a reader offers it [FE]
 - [ ] 1 h · The book menu shows the duration and the narrator where it shows a book's pages or words [FE]
-- [ ] 3 h · Offline download ([39](39-offline-download.md)): a single file whole through `GET /books/{id}/file`, a folder track by track with its track list; the player plays a stored copy from its files [FE]
+- [ ] 3 h · Offline download: a single file whole through `GET /books/{id}/file`, a folder track by track with its track list; the player plays a stored copy from its files [FE]
 - [ ] 2 h · Check by hand: an M4B with chapters and a folder of MP3s, each scanned with cover, title, author, narrator and duration; played, sought and resumed on another device at the same place; speed, the sleep timer and the lock-screen controls on the phone; a downloaded book played in airplane mode
 
 ## Open decisions

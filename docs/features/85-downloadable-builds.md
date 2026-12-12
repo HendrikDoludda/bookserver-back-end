@@ -5,7 +5,7 @@ State: blocked
 **Blocked:** its last check needs a Windows Pro machine (Windows Sandbox).
 
 A zip per platform — macOS (Intel and Apple Silicon in one), Windows x64, Linux x64 — holding
-the server, PDFium, the admin page ([06](06-admin-web-view.md)), a README, `LICENSE` and the licence notices, built by GitHub Actions for each version
+the server, PDFium, the admin page, a README, `LICENSE` and the licence notices, built by GitHub Actions for each version
 tag and published on this repo's Releases. The server keeps everything it writes in one data
 folder, so it runs from wherever it was unpacked. Docker and HTTPS inside the server are
 [52](52-packaging-and-deployment.md), the installers [112](112-desktop-installers.md).

@@ -22,7 +22,7 @@ playlists.
 - [ ] 5 h · Browse: artists, an artist's albums, every album as a cover grid, an album's tracks; a music library in the sidebar opens them [FE]
 - [ ] 4 h · 116's player takes a queue: an album, a playlist or one track; Up next, shuffle, repeat one or all [FE]
 - [ ] 3 h · Playlists: create, rename and delete; add from a track's or an album's menu; reorder and remove inside one [FE]
-- [ ] 2 h · Offline download of an album or a playlist, track by track through [39](39-offline-download.md)'s queue [FE]
+- [ ] 2 h · Offline download of an album or a playlist, track by track through the offline download queue [FE]
 - [ ] 1.5 h · Check by hand: a tagged album and an untagged folder scanned with their covers; a compilation listed as one album; an album played with shuffle and repeat; a playlist made, reordered and played on another device; an album downloaded and played in airplane mode
 
 ## Open decisions

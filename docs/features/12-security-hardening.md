@@ -4,7 +4,7 @@ State: in progress
 
 The hardening a LAN + Tailscale home server actually needs: secrets and the database readable
 only by their owner, and served files kept inside the library folders. What only matters on the
-open internet lives in [54](54-public-hosting.md).
+open internet came with public hosting.
 
 ## Build
 - [x] 1 h · Write `secrets.toml` owner-only (`0600`): the temp file is created with `create_new` and mode `0o600` before the rename — after removing one a crash left behind — so the real path is never readable by others; an existing file with wider permissions is narrowed at every start, with a warning; Unix only (`#[cfg(unix)]`) [BE]
@@ -16,7 +16,7 @@ open internet lives in [54](54-public-hosting.md).
 - [x] 1 h · Dependencies cleared for `cargo audit`: zip 9 (an entry name it can't decode is skipped), rusqlite 0.43 with r2d2_sqlite 0.38 (bundled SQLite 3.54.1), mail-send without its `dkim` feature, `cargo update` for the rest [BE]
 - [ ] ? h · Upgrade a password hash on login when its stored Argon2 parameters differ from the current defaults — `validate_submitted_password` already parses the PHC string; re-hash while the plaintext is still in scope (low priority) [BE]
 - [ ] ? h · Configure CORS (`tower_http::cors::CorsLayer`, no new crate) once a browser client on another origin calls the API [BE]
-- [ ] ? h · Open served files, and place uploads ([05](05-uploads-and-ingestion.md)), through folder handles on Unix (`openat`/`renameat`), so a folder swapped for a symlink between the check and the open can't redirect a read or a write; Windows keeps today's check (`served_files.rs` `inside`) [BE]
+- [ ] ? h · Open served files, and place uploads, through folder handles on Unix (`openat`/`renameat`), so a folder swapped for a symlink between the check and the open can't redirect a read or a write; Windows keeps today's check (`served_files.rs` `inside`) [BE]
 - [ ] ? h · Answer only requests whose `Host` is allowed — `localhost`, the server's own addresses, its Tailscale name — so a site that rebinds its name to the server's address (DNS rebinding) can't call it from an admin's browser [BE]
 - [ ] 1.5 h · At start, check that the stored two-factor secrets open with the key derived from `token_signing_key`, and stop with an error naming that setting when one doesn't — a changed key otherwise locks every two-factor user out without a word [BE]
 - [ ] ? h · A way to change `token_signing_key` that first re-encrypts every stored two-factor secret under the new key [BE]

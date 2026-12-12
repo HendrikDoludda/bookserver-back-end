@@ -3,7 +3,7 @@
 State: not started
 
 Covers of sensitive libraries and series are blurred. An optional extra on top of the
-[sensitive content flag](10-sensitive-content-controls.md).
+sensitive content flag.
 
 ## Build
 - [ ] ? h · Blur the covers of sensitive items [FE]

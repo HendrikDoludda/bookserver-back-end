@@ -11,4 +11,4 @@ the admin and member roles (`Role`).
 - [ ] ? h · Assign libraries to users in the admin view [FE]
 
 ## Open decisions
-- [ ] One access model, or several? [Sensitive content controls](10-sensitive-content-controls.md) (per-user visibility) and [download permissions](24-download-permissions.md) (who may keep the original file) want the same user↔library axis — blocks: the access table. Suggested: one table with a column per capability, decided when the role model lands — one visibility check is easier to reason about than two that can disagree.
+- [ ] One access model, or several? Sensitive content controls (per-user visibility) and [download permissions](24-download-permissions.md) (who may keep the original file) want the same user↔library axis — blocks: the access table. Suggested: one table with a column per capability, decided when the role model lands — one visibility check is easier to reason about than two that can disagree.

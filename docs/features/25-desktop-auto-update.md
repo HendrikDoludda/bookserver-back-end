@@ -17,7 +17,7 @@ is effectively root.
 - [ ] ? h · Check for updates at launch and every few hours, and show a native notification with the new version and a changelog link [BE]
 - [ ] ? h · Install and relaunch from the notification or the [tray menu](77-tray-app.md), after a graceful shutdown, per the install-timing decision [BE]
 - [ ] ? h · Admin endpoint to install an update, behind `AdminSession`, that can only install a verified release from the configured host — per the admin-web-view decision [BE]
-- [ ] ? h · "Update available — install" banner in the [admin web view](06-admin-web-view.md), per the admin-web-view decision [FE]
+- [ ] ? h · "Update available — install" banner in the admin web view, per the admin-web-view decision [FE]
 - [ ] ? h · Check by hand on a Mac, from the packaged app (macOS ties notifications to the bundle id; a bare `cargo run` binary shows none): publishing N+1 brings a notification within one check interval, and installing relaunches on N+1 with libraries, users, covers and `secrets.toml` intact
 - [ ] ? h · Check by hand: the same flow on Windows, from the `.exe` install
 

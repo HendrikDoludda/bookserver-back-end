@@ -19,4 +19,4 @@ API, so the backend speaks a protocol they already know.
 - [ ] OPDS 1.2 (Atom XML) or 2.0 (JSON)? — blocks: the navigation feeds. Suggested: 1.2 — far wider client support, and working with apps people already have is the whole point.
 - [ ] How do reader apps authenticate? — blocks: authenticating feed requests. Suggested: HTTP Basic against the same Argon2 password hashes, as its own small `FromRequestParts` extractor — today's session extractors read Bearer tokens only; don't widen them.
 - [ ] Browse and download only, or also read-state shelves? — blocks: the navigation feeds. Suggested: browse and download only.
-- [ ] What happens to sensitive items? A reader app bypasses every frontend control — blocks: leaving sensitive items out. Suggested: exclude `is_sensitive` items by default once that flag exists ([10](10-sensitive-content-controls.md)).
+- [ ] What happens to sensitive items? A reader app bypasses every frontend control — blocks: leaving sensitive items out. Suggested: exclude `is_sensitive` items by default.
