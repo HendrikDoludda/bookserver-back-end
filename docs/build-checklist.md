@@ -3,6 +3,7 @@
 | Feature | Tier | State | Doc |
 |---|---|---|---|
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
+| Video from Plex, Jellyfin and Emby | F1 | in progress | [108-media-server-video](features/108-media-server-video.md) |
 | Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Volume descriptions | 3 | in progress | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
@@ -21,7 +22,6 @@
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |
 | Modular core & media modules | Phase 2 | not started | [94-modular-core](features/94-modular-core.md) |
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
-| Video from Plex, Jellyfin and Emby | Phase 2 | not started | [108-media-server-video](features/108-media-server-video.md) |
 | Desktop installers | Phase 2 | not started | [112-desktop-installers](features/112-desktop-installers.md) |
 | Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |
 | PDF covers in helper processes | Phase 2 | not started | [114-pdf-helper-processes](features/114-pdf-helper-processes.md) |
