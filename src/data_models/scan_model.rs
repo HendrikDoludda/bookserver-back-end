@@ -81,10 +81,13 @@ impl ScanFailure {
 
 /// `path` relative to the directory at `root`, as a scan answers it; empty for `root` itself.
 pub fn relative_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+    let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    // Only on Windows is every `\` a separator; elsewhere it may be part of a file's name.
+    if cfg!(windows) {
+        relative.replace('\\', "/")
+    } else {
+        relative.into_owned()
+    }
 }
 
 /// Why a scan skipped a whole directory, a folder in it, or a book.
@@ -273,6 +276,30 @@ mod tests {
             }
         }
         every
+    }
+
+    #[test]
+    fn a_path_inside_a_directory_has_a_slash_between_its_names_on_every_system() {
+        let root = Path::new("books");
+        let book = root.join("Manga").join("Berserk").join("Berserk v01.cbz");
+
+        assert_eq!(relative_path(root, &book), "Manga/Berserk/Berserk v01.cbz");
+        assert_eq!(
+            relative_path(root, &root.join("Monster v01.cbz")),
+            "Monster v01.cbz"
+        );
+        assert_eq!(relative_path(root, root), "", "the directory itself");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_in_a_name_outside_windows_is_kept() {
+        let root = Path::new("/books");
+
+        assert_eq!(
+            relative_path(root, &root.join("Manga").join(r"AC\DC v01.cbz")),
+            r"Manga/AC\DC v01.cbz"
+        );
     }
 
     #[test]

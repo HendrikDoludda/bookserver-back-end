@@ -145,6 +145,7 @@
 - A migration that rebuilds `books` or `series` creates their search triggers again: dropping a table drops its triggers.
 - A list reads its rows in one query — `extract_all` for a whole table, or the ids first, in the list's order, and then one `IN (…)` query (`extract_batch`), which keeps that order — never one query per row.
 - An API answer never carries a server file path or a file hash: a book goes out as `BookSummary`, and its file and cover are reached by its id. The exceptions are an admin's answer about a scanned directory, which carries that directory's own path, a scan's status, whose scope names the folders it reads and whose failures carry a path inside their directory, `GET /books/{id}`, whose `file_name` is the last part of its book's path — never a folder above it (`books_model::file_name`), and the folders inside a directory (`GET /directories/{id}/folders`), an upload preview's folder and an upload's answer, which name only folders and files inside it.
+- A path inside a directory in an API answer has `/` between its names on every system (`scan_model::relative_path`, `uploads::Folder::relative`).
 - Every reference to another table is a declared `FOREIGN KEY` — `PRAGMA foreign_keys = ON` enforces only declared ones.
 - Times are stored as `INTEGER` unix seconds and read with `read_time` (must have a value — NULL is an error naming the column) or `read_optional_time` (NULL is `None`).
 - A column is nullable exactly when its Rust field is an `Option`.
