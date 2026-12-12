@@ -25,3 +25,41 @@ pub fn push_new(list: &mut Vec<String>, item: String) {
         list.push(item);
     }
 }
+
+/// The whole number `text` writes in digits alone, leading zeros allowed: "012" is 12. `None` for
+/// any other text — "1.5", "1A", "½", "Annual 1" — so an issue numbered so matches no volume.
+pub fn whole_number(text: &str) -> Option<i64> {
+    let digits = text.trim();
+    // Nine digits always fit an i64, and no series runs to a billion issues.
+    (1..=9).contains(&digits.len()).then_some(())?;
+    digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| digits.parse().ok())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_number_is_digits_alone() {
+        for (text, expected) in [
+            ("12", Some(12)),
+            (" 012 ", Some(12)),
+            ("0", Some(0)),
+            ("999999999", Some(999_999_999)),
+            ("1000000000", None),
+            ("1.5", None),
+            ("1A", None),
+            ("½", None),
+            ("Annual 1", None),
+            ("+3", None),
+            ("-1", None),
+            ("", None),
+            ("  ", None),
+        ] {
+            assert_eq!(whole_number(text), expected, "{text:?}");
+        }
+    }
+}

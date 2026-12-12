@@ -1343,4 +1343,315 @@ mod tests {
         );
         assert_eq!(pages_asked(&stub), ["/works/OL9W.json"]);
     }
+
+    /// As [`named_series_in`], for a provider that answers only with a key, which is stored first.
+    /// Its books' author is unknown, so Open Library is asked nothing.
+    fn keyed_series_in(
+        temp: &TempDatabase,
+        library_type: &'static str,
+        provider: MetadataProvider,
+        books: &[Book],
+    ) -> ClearedSeries {
+        temp.db
+            .setup_new_transaction(move |conn| {
+                let key = crate::metadata::provider_keys::ProviderKey::new("key").unwrap();
+                let sealed = crate::test_support::test_provider_keys()
+                    .seal(provider, &key)
+                    .unwrap();
+                Ok(db_metadata::keep_key(conn, provider, &sealed, 1)?)
+            })
+            .unwrap();
+        named_series_in(
+            temp,
+            library_type,
+            provider,
+            ("Saga", UNKNOWN_AUTHOR),
+            books,
+        )
+    }
+
+    /// Metron's stand-in for Saga (2020): issues 1 to 4 on one list page; issue 3 gone since, and
+    /// issue 4 without a description.
+    async fn metron_saga() -> ProviderStub {
+        ProviderStub::routing(|uri| {
+            let issue = |name: &str, desc: &str| {
+                json_answer(json!({ "title": "", "name": [name], "desc": desc }))
+            };
+            match uri {
+                "/series/2020/issue_list/?page=1" => json_answer(json!({
+                    "next": null,
+                    "results": [
+                        { "id": 101, "number": "1" },
+                        { "id": 102, "number": "2" },
+                        { "id": 103, "number": "3" },
+                        { "id": 104, "number": "4" },
+                    ],
+                })),
+                "/issue/101/" => issue("Chapter One", "Marko and Alana meet."),
+                "/issue/102/" => issue("Chapter Two", "Prince Robot hunts."),
+                "/issue/104/" => issue("Chapter Four", ""),
+                _ => (StatusCode::NOT_FOUND, "").into_response(),
+            }
+        })
+        .await
+    }
+
+    /// The requests Metron's issue list and issue pages got, of all the stub got.
+    fn metron_seen(stub: &ProviderStub) -> Vec<String> {
+        stub.seen()
+            .into_iter()
+            .map(|request| request.uri)
+            .filter(|uri| uri.starts_with("/series/") || uri.starts_with("/issue/"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_series_matched_through_metron_takes_its_issues_names_and_descriptions() {
+        let temp = TempDatabase::open();
+        let stub = metron_saga().await;
+        let series = keyed_series_in(
+            &temp,
+            "comics",
+            MetadataProvider::Metron,
+            &[
+                (Some(1), None, None),
+                (Some(2), Some("Its own."), None),
+                (Some(3), None, None),
+                (Some(4), None, Some("Set by hand")),
+                (Some(5), None, None),
+                (None, None, None),
+            ],
+        );
+
+        let described = described(&temp, &stub, &series, "2020", &HashSet::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            described,
+            Described {
+                filled: Filled {
+                    named: 2,
+                    described: 1
+                },
+                failed: vec![],
+            }
+        );
+        assert_eq!(
+            books(&temp),
+            [
+                (Some(1), some("Marko and Alana meet."), some("Chapter One")),
+                (Some(2), some("Its own."), some("Chapter Two")),
+                (Some(3), None, None),
+                (Some(4), None, some("Set by hand")),
+                (Some(5), None, None),
+                (None, None, None),
+            ],
+            "an issue gone since is passed over, and an empty description gives nothing"
+        );
+        assert_eq!(
+            metron_seen(&stub),
+            [
+                "/series/2020/issue_list/?page=1",
+                "/issue/101/",
+                "/issue/102/",
+                "/issue/103/",
+                "/issue/104/",
+            ],
+            "only the issues a book wants, and none the list lacks"
+        );
+        assert!(stub
+            .seen()
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer key")));
+    }
+
+    #[tokio::test]
+    async fn metrons_list_and_issues_are_kept_so_a_second_run_asks_only_what_failed() {
+        let temp = TempDatabase::open();
+        let stub = metron_saga().await;
+        let series = keyed_series_in(
+            &temp,
+            "comics",
+            MetadataProvider::Metron,
+            &[(Some(3), None, None), (Some(4), None, None)],
+        );
+        described(&temp, &stub, &series, "2020", &HashSet::new())
+            .await
+            .unwrap();
+        let first = metron_seen(&stub).len();
+
+        described(&temp, &stub, &series, "2020", &HashSet::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            metron_seen(&stub)[first..],
+            ["/issue/103/"],
+            "a failure isn't kept; issue 4's answer without a description is"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_asks_metron_for_fifty_issues_at_most_and_the_next_for_the_rest() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::routing(|uri| {
+            if uri == "/series/2020/issue_list/?page=1" {
+                let issues: Vec<Value> = (1..=60)
+                    .map(|number| json!({ "id": 1000 + number, "number": number.to_string() }))
+                    .collect();
+                return json_answer(json!({ "next": null, "results": issues }));
+            }
+            let id = uri.trim_start_matches("/issue/").trim_end_matches('/');
+            json_answer(json!({ "name": [], "desc": format!("Issue {id}.") }))
+        })
+        .await;
+        let sixty: Vec<Book> = (1..=60).map(|number| (Some(number), None, None)).collect();
+        let series = keyed_series_in(&temp, "comics", MetadataProvider::Metron, &sixty);
+        let pages = |stub: &ProviderStub| {
+            metron_seen(stub)
+                .iter()
+                .filter(|uri| uri.starts_with("/issue/"))
+                .count()
+        };
+
+        let first = described(&temp, &stub, &series, "2020", &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(first.filled.described, 50);
+        assert_eq!(pages(&stub), 50);
+
+        let second = described(&temp, &stub, &series, "2020", &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            second.filled.described, 10,
+            "the names Metron never gives don't hold the rest back: kept pages cost no request"
+        );
+        assert_eq!(pages(&stub), 60);
+        assert_eq!(
+            books(&temp)[59],
+            (Some(60), some("Issue 1060."), None),
+            "the smallest numbers first"
+        );
+    }
+
+    #[tokio::test]
+    async fn metron_refusing_its_key_is_noted_and_the_books_stay_as_they_are() {
+        let temp = TempDatabase::open();
+        let stub = ProviderStub::answering(StatusCode::UNAUTHORIZED, &[], "").await;
+        let series = keyed_series_in(
+            &temp,
+            "comics",
+            MetadataProvider::Metron,
+            &[(Some(1), None, None)],
+        );
+
+        let described = described(&temp, &stub, &series, "2020", &HashSet::new())
+            .await
+            .unwrap();
+
+        assert_eq!(described.failed, [MetadataProvider::Metron]);
+        assert_eq!(books(&temp), [(Some(1), None, None)]);
+    }
+
+    /// Comic Vine's stand-in for Saga (49901): issues 1 to 3 on one page; Wikidata, which it asks
+    /// after, knows no item holding the volume's id.
+    async fn comicvine_saga() -> ProviderStub {
+        ProviderStub::routing(|uri| {
+            if uri.starts_with("/issues/") {
+                return json_answer(json!({
+                    "status_code": 1,
+                    "number_of_total_results": 3,
+                    "results": [
+                        { "issue_number": "1", "name": "Chapter One",
+                          "description": "<p>Marko and Alana meet.</p><h4>Collected in</h4>" },
+                        { "issue_number": "2", "name": "Chapter Two", "description": null },
+                        { "issue_number": "3", "name": "Chapter Three",
+                          "description": null, "deck": "Prince Robot hunts." },
+                    ],
+                }));
+            }
+            json_answer(json!({}))
+        })
+        .await
+    }
+
+    fn issue_lists_seen(stub: &ProviderStub) -> usize {
+        stub.seen()
+            .iter()
+            .filter(|request| request.uri.starts_with("/issues/"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_series_matched_through_comic_vine_takes_its_issues_from_one_list_kept_for_the_next_run(
+    ) {
+        let temp = TempDatabase::open();
+        let stub = comicvine_saga().await;
+        let series = keyed_series_in(
+            &temp,
+            "comics",
+            MetadataProvider::ComicVine,
+            &[
+                (Some(1), None, None),
+                (Some(2), Some("Its own."), None),
+                (Some(3), None, Some("Set by hand")),
+                (Some(4), None, None),
+            ],
+        );
+
+        let first = described(&temp, &stub, &series, "49901", &HashSet::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            first.filled,
+            Filled {
+                named: 2,
+                described: 2
+            }
+        );
+        assert_eq!(
+            books(&temp),
+            [
+                (Some(1), some("Marko and Alana meet."), some("Chapter One")),
+                (Some(2), some("Its own."), some("Chapter Two")),
+                (Some(3), some("Prince Robot hunts."), some("Set by hand")),
+                (Some(4), None, None),
+            ]
+        );
+        assert_eq!(issue_lists_seen(&stub), 1);
+
+        described(&temp, &stub, &series, "49901", &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            issue_lists_seen(&stub),
+            1,
+            "the kept list answers the next run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_manga_series_matched_through_comic_vine_takes_its_volumes_issues() {
+        let temp = TempDatabase::open();
+        let stub = comicvine_saga().await;
+        let series = keyed_series_in(
+            &temp,
+            "manga",
+            MetadataProvider::ComicVine,
+            &[(Some(1), None, None)],
+        );
+
+        let described = described(&temp, &stub, &series, "49901", &HashSet::new())
+            .await
+            .unwrap();
+
+        assert_eq!(described.filled.described, 1);
+        assert_eq!(
+            books(&temp),
+            [(Some(1), some("Marko and Alana meet."), some("Chapter One"))]
+        );
+    }
 }

@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::{
-    answer::{items, push_new, trimmed},
+    answer::{items, push_new, trimmed, whole_number},
     http::Endpoint,
     plain_text::plain_text,
     provider_keys::ProviderKey,
@@ -24,6 +24,24 @@ pub const URL: &str = "https://metron.cloud/api";
 pub const INTERVAL: Duration = Duration::from_millis(3_500);
 
 const MOST_CANDIDATES: usize = 10;
+
+/// The pages of a series' issue list read at most: hundreds of issues, far more than a library
+/// holds of one series, while a list gone wrong can't cost more requests than this.
+const MOST_ISSUE_PAGES: u32 = 10;
+
+/// An issue of a series as its issue list names it, its number a whole one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub id: i64,
+    pub number: i64,
+}
+
+/// What an issue's own page gives a book of its number: a name and a description.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IssueDetails {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
 
 /// Metron's best series for the title `query`, of the first page its name search answers: those
 /// whose title matches the query first, then in Metron's order.
@@ -77,6 +95,78 @@ pub async fn fetch(
         .ok_or(MetadataError::CandidateNotFound)
 }
 
+/// The issues of the series `external_id` whose number is a whole one, by number, each number
+/// once: the first listed. Its list is read a page at a time while it says another follows, at most
+/// `MOST_ISSUE_PAGES`.
+pub async fn issues(
+    endpoint: &Endpoint,
+    key: &ProviderKey,
+    external_id: &str,
+    caller: Caller,
+) -> Result<Vec<Issue>, MetadataError> {
+    // Checked before anything is sent: it becomes part of the path.
+    let id = series_id(external_id).ok_or(MetadataError::InvalidExternalId)?;
+    let path = format!("/series/{id}/issue_list/");
+    let mut issues: Vec<Issue> = Vec::new();
+    for page in 1..=MOST_ISSUE_PAGES {
+        let page = page.to_string();
+        // Asked by number: the answer's `next` is an address, and the key goes only to one built here.
+        let (status, body) = endpoint
+            .get_json_with_key(&path, &[("page", &page)], key, caller)
+            .await?;
+        match status {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND => return Err(MetadataError::CandidateNotFound),
+            other => {
+                return Err(
+                    endpoint.unavailable(format_args!("it answered an issue list with {other}"))
+                )
+            }
+        }
+        let listed: IssueList = read(endpoint, &body)?;
+        for listed in listed.results {
+            let id = listed.id.filter(|id| *id > 0);
+            let number = listed.number.as_deref().and_then(whole_number);
+            let (Some(id), Some(number)) = (id, number) else {
+                continue;
+            };
+            if !issues.iter().any(|kept| kept.number == number) {
+                issues.push(Issue { id, number });
+            }
+        }
+        if listed.next.is_none() {
+            break;
+        }
+    }
+    issues.sort_by_key(|issue| issue.number);
+    Ok(issues)
+}
+
+/// The issue `issue_id`'s name — its collection's title, else its stories' titles — and its
+/// description as plain text.
+pub async fn issue(
+    endpoint: &Endpoint,
+    key: &ProviderKey,
+    issue_id: i64,
+    caller: Caller,
+) -> Result<IssueDetails, MetadataError> {
+    if issue_id <= 0 {
+        return Err(MetadataError::InvalidExternalId);
+    }
+    let (status, body) = endpoint
+        .get_json_with_key(&format!("/issue/{issue_id}/"), &[], key, caller)
+        .await?;
+    match status {
+        StatusCode::OK => {}
+        StatusCode::NOT_FOUND => return Err(MetadataError::CandidateNotFound),
+        other => {
+            return Err(endpoint.unavailable(format_args!("it answered an issue with {other}")))
+        }
+    }
+    let page: IssuePage = read(endpoint, &body)?;
+    Ok(page.into_details())
+}
+
 /// A series' id as Metron writes it: digits.
 fn series_id(external_id: &str) -> Option<&str> {
     (!external_id.is_empty() && external_id.len() <= 20)
@@ -125,6 +215,48 @@ struct Series {
 #[derive(Deserialize)]
 struct Named {
     name: Option<String>,
+}
+
+/// A page of a series' issue list.
+#[derive(Deserialize)]
+struct IssueList {
+    #[serde(default, deserialize_with = "items")]
+    results: Vec<ListedIssue>,
+    /// The following page's address; `null` on the last.
+    next: Option<String>,
+}
+
+/// An issue as the list names it: no description, only on its own page.
+#[derive(Deserialize)]
+struct ListedIssue {
+    id: Option<i64>,
+    /// Text: "12", "1.5", "½".
+    number: Option<String>,
+}
+
+/// An issue's own page.
+#[derive(Deserialize)]
+struct IssuePage {
+    /// A collected edition's title; empty for a single issue.
+    title: Option<String>,
+    /// Its stories' titles.
+    #[serde(default, deserialize_with = "items")]
+    name: Vec<String>,
+    desc: Option<String>,
+}
+
+impl IssuePage {
+    fn into_details(self) -> IssueDetails {
+        let stories: Vec<String> = self.name.into_iter().filter_map(trimmed).collect();
+        let name = self
+            .title
+            .and_then(trimmed)
+            .or_else(|| (!stories.is_empty()).then(|| stories.join(" / ")));
+        IssueDetails {
+            name,
+            description: self.desc.as_deref().and_then(plain_text),
+        }
+    }
 }
 
 impl Hit {
@@ -474,6 +606,175 @@ mod tests {
 
         assert!(matches!(result, Err(MetadataError::ProviderKeyMissing)));
         assert!(stub.seen().is_empty());
+    }
+
+    /// Shaped after the issue list in Mokkari's schemas (`BaseIssue`), 2026-12-12 — not yet checked
+    /// against a live answer. Its `next` names another host, which must never be asked.
+    const ISSUE_LIST_PAGE_1: &str = r#"{"count":7,
+      "next":"https://elsewhere.example/api/series/2020/issue_list/?page=2","previous":null,"results":[
+      {"id":101,"series":{"name":"Saga","volume":1,"year_began":2012},"number":"1","issue":"Saga (2012) #1",
+       "cover_date":"2012-03-01","store_date":"2012-03-14","image":null,"cover_hash":"","modified":"2026-01-01T00:00:00Z"},
+      {"id":102,"number":"2","issue":"Saga (2012) #2"},
+      {"id":150,"number":"1.5","issue":"Saga (2012) #1.5"},
+      {"id":103,"number":"002","issue":"Saga (2012) #2 (second printing)"},
+      null
+    ]}"#;
+
+    const ISSUE_LIST_PAGE_2: &str = r#"{"count":7,"next":null,
+      "previous":"https://metron.cloud/api/series/2020/issue_list/?page=1","results":[
+      {"id":112,"number":"12","issue":"Saga (2012) #12"},
+      {"id":0,"number":"13"},
+      {"number":"14"}
+    ]}"#;
+
+    /// Shaped after an issue's page in Mokkari's schemas (`Issue`), 2026-12-12 — not yet checked
+    /// against a live answer.
+    const ISSUE_PAGE: &str = r#"{"id":101,"publisher":{"id":7,"name":"Image"},
+      "series":{"id":2020,"name":"Saga","volume":1,"year_began":2012},"number":"1","alt_number":"",
+      "title":"","name":["Chapter One"],"cover_date":"2012-03-01","store_date":null,"price":"2.99",
+      "page":44,"desc":"Marko and Alana <i>meet</i> on a world at war.","variants":[],"cv_id":1,
+      "resource_url":"https://metron.cloud/issue/saga-2012-1/","modified":"2026-01-01T00:00:00Z"}"#;
+
+    /// Metron's stand-in for Saga's issues: the two list pages, issue 101's page, and any other 404.
+    async fn saga_issues() -> ProviderStub {
+        ProviderStub::routing(|uri| match uri {
+            "/series/2020/issue_list/?page=1" => json_answer(ISSUE_LIST_PAGE_1),
+            "/series/2020/issue_list/?page=2" => json_answer(ISSUE_LIST_PAGE_2),
+            "/issue/101/" => json_answer(ISSUE_PAGE),
+            _ => (Status::NOT_FOUND, "").into_response(),
+        })
+        .await
+    }
+
+    fn token() -> ProviderKey {
+        ProviderKey::new("m-token").unwrap()
+    }
+
+    fn uris(stub: &ProviderStub) -> Vec<String> {
+        stub.seen().into_iter().map(|request| request.uri).collect()
+    }
+
+    #[tokio::test]
+    async fn a_series_issues_are_read_page_by_page_by_number_each_whole_number_once() {
+        let stub = saga_issues().await;
+        let providers = providers_at(&stub);
+
+        let issues = issues(&providers.metron, &token(), "2020", Caller::BulkPass)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            issues,
+            [
+                Issue { id: 101, number: 1 },
+                Issue { id: 102, number: 2 },
+                Issue { id: 112, number: 12 },
+            ],
+            "1.5 isn't whole, the second 2 comes after the first, and one without an id is left out"
+        );
+        assert_eq!(
+            uris(&stub),
+            [
+                "/series/2020/issue_list/?page=1",
+                "/series/2020/issue_list/?page=2"
+            ],
+            "the next page asked by number, never at the address the answer names"
+        );
+        assert!(stub
+            .seen()
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer m-token")));
+    }
+
+    #[tokio::test]
+    async fn an_issue_list_that_never_ends_is_read_ten_pages_at_most() {
+        let page = r#"{"next":"https://metron.cloud/api/more","results":[{"id":1,"number":"1"}]}"#;
+        let stub = ProviderStub::answering(Status::OK, &[], page).await;
+        let providers = providers_at(&stub);
+
+        let issues = issues(&providers.metron, &token(), "2020", Caller::BulkPass)
+            .await
+            .unwrap();
+
+        assert_eq!(issues, [Issue { id: 1, number: 1 }]);
+        assert_eq!(stub.seen().len(), 10);
+    }
+
+    #[tokio::test]
+    async fn an_issue_list_for_an_id_not_in_metrons_form_asks_nothing_and_a_refusal_says_so() {
+        let stub = ProviderStub::answering(Status::UNAUTHORIZED, &[], "").await;
+        let providers = providers_at(&stub);
+
+        for refused in ["", "saga", "20/../1", "-1"] {
+            let result = issues(&providers.metron, &token(), refused, Caller::BulkPass).await;
+            assert!(
+                matches!(result, Err(MetadataError::InvalidExternalId)),
+                "{refused:?}"
+            );
+        }
+        assert!(stub.seen().is_empty());
+
+        let result = issues(&providers.metron, &token(), "2020", Caller::BulkPass).await;
+        assert!(matches!(result, Err(MetadataError::ProviderKeyRefused)));
+        let unknown = issues(
+            &providers_at(&saga_issues().await).metron,
+            &token(),
+            "1",
+            Caller::BulkPass,
+        )
+        .await;
+        assert!(matches!(unknown, Err(MetadataError::CandidateNotFound)));
+    }
+
+    #[tokio::test]
+    async fn an_issue_gives_its_story_title_and_its_description_as_plain_text() {
+        let stub = saga_issues().await;
+        let providers = providers_at(&stub);
+
+        let details = issue(&providers.metron, &token(), 101, Caller::BulkPass)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            details,
+            IssueDetails {
+                name: Some("Chapter One".to_string()),
+                description: Some("Marko and Alana meet on a world at war.".to_string()),
+            }
+        );
+        assert_eq!(uris(&stub), ["/issue/101/"]);
+        let gone = issue(&providers.metron, &token(), 999, Caller::BulkPass).await;
+        assert!(matches!(gone, Err(MetadataError::CandidateNotFound)));
+        let refused = issue(&providers.metron, &token(), 0, Caller::BulkPass).await;
+        assert!(matches!(refused, Err(MetadataError::InvalidExternalId)));
+        assert_eq!(stub.seen().len(), 2, "id 0 is never asked");
+    }
+
+    #[test]
+    fn an_issue_is_named_by_its_collections_title_else_by_its_stories() {
+        for (page, name, description) in [
+            (
+                r#"{"title":"Volume One","name":["Chapter One","Chapter Two"],"desc":"Six issues."}"#,
+                Some("Volume One"),
+                Some("Six issues."),
+            ),
+            (
+                r#"{"title":" ","name":["The Hollow Earth"," ","Part Two"],"desc":""}"#,
+                Some("The Hollow Earth / Part Two"),
+                None,
+            ),
+            (r#"{"title":null,"name":null,"desc":null}"#, None, None),
+            (r#"{}"#, None, None),
+        ] {
+            let page: IssuePage = serde_json::from_str(page).unwrap();
+            assert_eq!(
+                page.into_details(),
+                IssueDetails {
+                    name: name.map(str::to_string),
+                    description: description.map(str::to_string),
+                }
+            );
+        }
     }
 
     #[test]

@@ -191,6 +191,7 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::MangaDex,
             MetadataProvider::MangaUpdates,
             MetadataProvider::Wikidata,
+            MetadataProvider::ComicVine,
         ],
         LibraryType::Books => &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata],
         LibraryType::Comics => &[
@@ -485,10 +486,12 @@ pub struct MetadataProviders {
     mangaupdates: Endpoint,
     mangaupdates_covers: CoverHost,
     metron: Endpoint,
-    /// Comic Vine counts its requests per resource, so its searches and its volumes keep a pace
-    /// each: a candidate confirmed right after a search doesn't wait for the search's turn.
+    /// Comic Vine counts its requests per resource, so its searches, its volumes and its issues
+    /// keep a pace each: a candidate confirmed right after a search doesn't wait for the search's
+    /// turn.
     comicvine_search: Endpoint,
     comicvine_volumes: Endpoint,
+    comicvine_issues: Endpoint,
     comicvine_covers: CoverHost,
     openlibrary: Endpoint,
     openlibrary_covers: CoverHost,
@@ -568,6 +571,12 @@ impl MetadataProviders {
                 client.clone(),
                 comicvine::INTERVAL,
             ),
+            comicvine_issues: Endpoint::new(
+                MetadataProvider::ComicVine,
+                comicvine::URL,
+                client.clone(),
+                comicvine::INTERVAL,
+            ),
             comicvine_covers: CoverHost::new(
                 MetadataProvider::ComicVine,
                 comicvine::COVER_ORIGIN,
@@ -634,6 +643,7 @@ impl MetadataProviders {
             metron: endpoint(MetadataProvider::Metron),
             comicvine_search: endpoint(MetadataProvider::ComicVine),
             comicvine_volumes: endpoint(MetadataProvider::ComicVine),
+            comicvine_issues: endpoint(MetadataProvider::ComicVine),
             comicvine_covers: covers(MetadataProvider::ComicVine),
             openlibrary: endpoint(MetadataProvider::OpenLibrary)
                 .with_contact(&contact, Duration::ZERO),
@@ -701,12 +711,18 @@ impl MetadataProviders {
                 self.wikidata_volumes(db, series, external_id, wanted, caller, now)
                     .await
             }
-            // Their issues' descriptions wait for a live look at their issue lists (86).
+            MetadataProvider::Metron => {
+                self.metron_volumes(db, series, external_id, wanted, caller, now)
+                    .await
+            }
+            MetadataProvider::ComicVine => {
+                self.comicvine_volumes(db, series, external_id, wanted, caller, now)
+                    .await
+            }
+            // None of them describes a series' volumes one by one.
             MetadataProvider::AniList
             | MetadataProvider::MangaDex
             | MetadataProvider::MangaUpdates
-            | MetadataProvider::Metron
-            | MetadataProvider::ComicVine
             | MetadataProvider::OpenLibrary => Ok(Vec::new()),
         }
     }
@@ -852,6 +868,92 @@ impl MetadataProviders {
             .collect())
     }
 
+    /// What Metron's issues give the volumes `wanted` asks for: the issue list of its series
+    /// `external_id`, then the page of each issue a wanted volume's number has, smallest first —
+    /// the list and each page kept 30 days like any answer. A run sends at most
+    /// `MOST_ISSUES_ASKED` requests for pages, and the next run asks for the rest; a kept page costs
+    /// none. An issue gone since the list was kept is passed over.
+    async fn metron_volumes(
+        &self,
+        db: &Arc<Database>,
+        series: &ClearedSeries,
+        external_id: &str,
+        wanted: &VolumesWanted,
+        caller: Caller,
+        now: SystemTime,
+    ) -> Result<Vec<VolumeDetails>, AppErrors> {
+        let key = self.key(series)?;
+        let list = request_key(series, "issues", external_id);
+        let ask = metron::issues(&self.metron, &key, external_id, caller);
+        let issues: Vec<metron::Issue> =
+            cached(db, series.provider(), list, now, Kept::Use, ask).await?;
+        let wants_name = |number: i64| wanted.names.contains(&number);
+        let wants_description = |number: i64| wanted.descriptions.contains(&number);
+        let wanted_issues = issues
+            .iter()
+            .filter(|issue| wants_name(issue.number) || wants_description(issue.number));
+        let mut asked = 0;
+        let mut details = Vec::new();
+        for issue in wanted_issues {
+            if asked == MOST_ISSUES_ASKED {
+                break;
+            }
+            let page = request_key(series, "issue", &issue.id.to_string());
+            let ask = metron::issue(&self.metron, &key, issue.id, caller);
+            let page: metron::IssueDetails =
+                match kept_or_asked(db, series.provider(), page, now, Kept::Use, ask).await {
+                    Ok((page, was_asked)) => {
+                        asked += usize::from(was_asked);
+                        page
+                    }
+                    Err(AppErrors::Metadata(MetadataError::CandidateNotFound)) => {
+                        asked += 1;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+            let volume = VolumeDetails {
+                number: issue.number,
+                name: page.name.filter(|_| wants_name(issue.number)),
+                description: page.description.filter(|_| wants_description(issue.number)),
+            };
+            if volume.name.is_some() || volume.description.is_some() {
+                details.push(volume);
+            }
+        }
+        Ok(details)
+    }
+
+    /// What Comic Vine's issues give the volumes `wanted` asks for: the issues of its volume
+    /// `external_id`, which carry their names and descriptions, the list kept 30 days like any
+    /// answer.
+    async fn comicvine_volumes(
+        &self,
+        db: &Arc<Database>,
+        series: &ClearedSeries,
+        external_id: &str,
+        wanted: &VolumesWanted,
+        caller: Caller,
+        now: SystemTime,
+    ) -> Result<Vec<VolumeDetails>, AppErrors> {
+        let key = self.key(series)?;
+        let list = request_key(series, "issues", external_id);
+        let ask = comicvine::issues(&self.comicvine_issues, &key, external_id, caller);
+        let issues: Vec<comicvine::VolumeIssue> =
+            cached(db, series.provider(), list, now, Kept::Use, ask).await?;
+        Ok(issues
+            .into_iter()
+            .map(|issue| VolumeDetails {
+                number: issue.number,
+                name: issue.name.filter(|_| wanted.names.contains(&issue.number)),
+                description: issue
+                    .description
+                    .filter(|_| wanted.descriptions.contains(&issue.number)),
+            })
+            .filter(|volume| volume.name.is_some() || volume.description.is_some())
+            .collect())
+    }
+
     /// The cover at `cover_url`, an address an entry of the series' provider gave, fetched from
     /// the provider's image host and checked to be a picture. `None` when it isn't, which is
     /// logged.
@@ -962,6 +1064,10 @@ impl MetadataProviders {
 /// Raised whenever `Candidate` gains a field, so an answer kept without it is asked again.
 const ANSWER_VERSION: u32 = 2;
 
+/// The Metron issue pages one run sends requests for at most: Metron allows 5,000 requests a day,
+/// and 50 at its pace take three minutes, so a fill pass over many series stays well inside that.
+const MOST_ISSUES_ASKED: usize = 50;
+
 /// Raised whenever `wikidata::Part` gains a field or parts are read otherwise — 3 since a link that
 /// only redirects is no article — so parts kept before are asked again, while every other kept
 /// answer stays.
@@ -1015,6 +1121,21 @@ async fn cached<T>(
 where
     T: Serialize + DeserializeOwned,
 {
+    Ok(kept_or_asked(db, provider, key, now, kept, ask).await?.0)
+}
+
+/// As [`cached`], with whether the provider was asked: `false` for a kept answer.
+async fn kept_or_asked<T>(
+    db: &Arc<Database>,
+    provider: MetadataProvider,
+    key: String,
+    now: SystemTime,
+    kept: Kept,
+    ask: impl Future<Output = Result<T, MetadataError>>,
+) -> Result<(T, bool), AppErrors>
+where
+    T: Serialize + DeserializeOwned,
+{
     let now = convert_system_time_to_unix_time(now);
     let read_key = key.clone();
     let kept = match kept {
@@ -1027,7 +1148,7 @@ where
     };
     if let Some(json) = kept {
         match serde_json::from_str(&json) {
-            Ok(answer) => return Ok(answer),
+            Ok(answer) => return Ok((answer, false)),
             // Kept by an older version, whose answers had another shape.
             Err(err) => tracing::warn!(
                 "The kept answer to {key} can't be read, so it is asked again: {err}"
@@ -1044,7 +1165,7 @@ where
         }
         Err(err) => tracing::error!("The answer to {key} can't be kept: {err}"),
     }
-    Ok(answer)
+    Ok((answer, true))
 }
 
 #[cfg(test)]
@@ -1090,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    fn books_comics_and_manga_have_their_providers_wikidata_last_and_no_other_type_yet() {
+    fn books_comics_and_manga_have_their_providers_default_first_and_no_other_type_yet() {
         for (library_type, expected) in [
             (
                 LibraryType::Books,
@@ -1111,6 +1232,7 @@ mod tests {
                     MetadataProvider::MangaDex,
                     MetadataProvider::MangaUpdates,
                     MetadataProvider::Wikidata,
+                    MetadataProvider::ComicVine,
                 ],
             ),
             (LibraryType::Magazines, &[]),
@@ -1243,7 +1365,10 @@ mod tests {
                 (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
                 (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
                 (MetadataProvider::Metron, vec![LibraryType::Comics]),
-                (MetadataProvider::ComicVine, vec![LibraryType::Comics]),
+                (
+                    MetadataProvider::ComicVine,
+                    vec![LibraryType::Comics, LibraryType::Manga]
+                ),
                 (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
                 (
                     MetadataProvider::Wikidata,
@@ -1263,6 +1388,7 @@ mod tests {
             MetadataProvider::AniList,
             MetadataProvider::MangaDex,
             MetadataProvider::MangaUpdates,
+            MetadataProvider::ComicVine,
             MetadataProvider::OpenLibrary,
             MetadataProvider::Wikidata,
         ];
@@ -1403,6 +1529,38 @@ mod tests {
     }
 
     #[test]
+    fn a_manga_series_may_be_looked_up_through_comic_vine_once_its_key_is_set() {
+        let conn = memory_connection();
+        let manga = library(&conn, "manga", false);
+        let vinland = series(&conn, "Vinland Saga", false, &[manga]);
+        let comicvine = Some(MetadataProvider::ComicVine);
+
+        assert!(matches!(
+            refusal(clear_with_provider(&conn, vinland, comicvine)),
+            AppErrors::Metadata(MetadataError::ProviderKeyMissing)
+        ));
+        assert!(matches!(
+            refusal(clear_with_provider(
+                &conn,
+                vinland,
+                Some(MetadataProvider::Metron)
+            )),
+            AppErrors::Metadata(MetadataError::InvalidProvider)
+        ));
+
+        db_metadata::keep_key(&conn, MetadataProvider::ComicVine, "c2VhbGVkIGtleQ==", 1).unwrap();
+        let cleared = clear_with_provider(&conn, vinland, comicvine).unwrap();
+
+        assert_eq!(cleared.provider(), MetadataProvider::ComicVine);
+        assert_eq!(cleared.library_types(), [LibraryType::Manga]);
+        assert_eq!(
+            cleared.providers()[0],
+            MetadataProvider::AniList,
+            "AniList stays the library's own"
+        );
+    }
+
+    #[test]
     fn a_manga_library_that_chose_mangadex_looks_its_series_up_there() {
         let conn = memory_connection();
         let manga = library(&conn, "manga", false);
@@ -1422,6 +1580,7 @@ mod tests {
                 MetadataProvider::MangaDex,
                 MetadataProvider::AniList,
                 MetadataProvider::MangaUpdates,
+                MetadataProvider::ComicVine,
                 MetadataProvider::Wikidata,
             ],
             "its own first"
@@ -2111,20 +2270,20 @@ mod tests {
         named_at_its_pace(&anonymous, false);
         for providers in [&anonymous, &named] {
             assert!(providers.wikidata.shares_turns_with(&providers.wikipedia));
-            assert!(
-                !providers
-                    .comicvine_search
-                    .shares_turns_with(&providers.comicvine_volumes),
-                "Comic Vine counts each resource apart"
-            );
-            assert_eq!(
-                providers.comicvine_search.interval(),
-                Duration::from_secs(20)
-            );
-            assert_eq!(
-                providers.comicvine_volumes.interval(),
-                Duration::from_secs(20)
-            );
+            let comicvine = [
+                &providers.comicvine_search,
+                &providers.comicvine_volumes,
+                &providers.comicvine_issues,
+            ];
+            for (index, endpoint) in comicvine.iter().enumerate() {
+                assert_eq!(endpoint.interval(), Duration::from_secs(20));
+                for other in &comicvine[index + 1..] {
+                    assert!(
+                        !endpoint.shares_turns_with(other),
+                        "Comic Vine counts each resource apart"
+                    );
+                }
+            }
             assert_eq!(providers.metron.interval(), Duration::from_millis(3_500));
             assert_eq!(providers.anilist.interval(), Duration::from_secs(2));
             assert_eq!(providers.anilist.own_user_agent(), None);

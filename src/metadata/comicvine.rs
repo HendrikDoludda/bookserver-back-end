@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    answer::{push_new, trimmed},
+    answer::{push_new, trimmed, whole_number},
     http::Endpoint,
     plain_text::plain_text,
     provider_keys::ProviderKey,
@@ -29,6 +29,14 @@ pub const INTERVAL: Duration = Duration::from_secs(20);
 /// Only what a candidate shows: a search answers each volume's every field unless told.
 const SEARCH_FIELDS: &str = "id,name,aliases,start_year,deck,image,publisher";
 const VOLUME_FIELDS: &str = "id,name,aliases,start_year,deck,description,image,publisher";
+const ISSUE_FIELDS: &str = "issue_number,name,description,deck";
+
+/// The most issues it answers a page.
+const ISSUES_A_PAGE: u64 = 100;
+
+/// The pages of a volume's issues read at most: a thousand issues, far more than a library holds
+/// of one volume, while a list gone wrong can't cost more of the hour's requests than this.
+const MOST_ISSUE_PAGES: u64 = 10;
 
 /// Its envelope's `status_code` for a request that went well, a key it refused, and an object it
 /// doesn't have.
@@ -95,6 +103,67 @@ pub async fn fetch(
         .ok_or(MetadataError::CandidateNotFound)
 }
 
+/// An issue of a volume, its number a whole one, with its name and description where it has them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolumeIssue {
+    pub number: i64,
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// The issues of the volume `external_id` whose number is a whole one and that have a name or a
+/// description, by number, each number once: of two, the first with a description. Read
+/// `ISSUES_A_PAGE` at a time until all are read, at most `MOST_ISSUE_PAGES`.
+pub async fn issues(
+    endpoint: &Endpoint,
+    key: &ProviderKey,
+    external_id: &str,
+    caller: Caller,
+) -> Result<Vec<VolumeIssue>, MetadataError> {
+    let id = volume_id(external_id).ok_or(MetadataError::InvalidExternalId)?;
+    let filter = format!("volume:{id}");
+    let limit = ISSUES_A_PAGE.to_string();
+    let mut issues: Vec<VolumeIssue> = Vec::new();
+    let mut offset: u64 = 0;
+    for _ in 0..MOST_ISSUE_PAGES {
+        let at = offset.to_string();
+        let request = [
+            ("format", "json"),
+            ("filter", filter.as_str()),
+            ("field_list", ISSUE_FIELDS),
+            ("limit", limit.as_str()),
+            ("offset", at.as_str()),
+        ];
+        let (status, body) = endpoint
+            .get_json_with_key("/issues/", &request, key, caller)
+            .await?;
+        if status != StatusCode::OK {
+            return Err(
+                endpoint.unavailable(format_args!("it answered an issue list with {status}"))
+            );
+        }
+        let (page, total): (Vec<ListedIssue>, Option<u64>) =
+            answered(endpoint, &body, "an issue list")?;
+        let read = page.len() as u64;
+        for issue in page.into_iter().filter_map(ListedIssue::into_issue) {
+            match issues.iter_mut().find(|kept| kept.number == issue.number) {
+                // Only a description describes a book; a name alone mustn't cost it that.
+                Some(kept) if kept.description.is_none() && issue.description.is_some() => {
+                    *kept = issue
+                }
+                Some(_) => {}
+                None => issues.push(issue),
+            }
+        }
+        offset += read;
+        if read == 0 || total.is_some_and(|total| offset >= total) {
+            break;
+        }
+    }
+    issues.sort_by_key(|issue| issue.number);
+    Ok(issues)
+}
+
 /// A volume's id as Comic Vine writes it after its `4050-`: digits.
 pub(super) fn volume_id(external_id: &str) -> Option<&str> {
     (!external_id.is_empty() && external_id.len() <= 20)
@@ -111,11 +180,23 @@ fn results<T: DeserializeOwned>(
     body: &[u8],
     what: &str,
 ) -> Result<T, MetadataError> {
+    Ok(answered(endpoint, body, what)?.0)
+}
+
+/// As [`results`], with how many results the request has over all its pages, when it says.
+fn answered<T: DeserializeOwned>(
+    endpoint: &Endpoint,
+    body: &[u8],
+    what: &str,
+) -> Result<(T, Option<u64>), MetadataError> {
     let unreadable =
         |err| endpoint.unavailable(format_args!("its answer to {what} can't be read: {err}"));
     let envelope: Envelope = serde_json::from_slice(body).map_err(unreadable)?;
     match envelope.status_code {
-        Some(OK) => serde_json::from_value(envelope.results).map_err(unreadable),
+        Some(OK) => Ok((
+            serde_json::from_value(envelope.results).map_err(unreadable)?,
+            envelope.number_of_total_results,
+        )),
         Some(INVALID_API_KEY) => {
             tracing::warn!("comicvine refused its key");
             Err(MetadataError::ProviderKeyRefused)
@@ -134,6 +215,38 @@ struct Envelope {
     error: Option<String>,
     #[serde(default)]
     results: Value,
+    number_of_total_results: Option<u64>,
+}
+
+/// An issue as a volume's issue list answers it.
+#[derive(Deserialize)]
+struct ListedIssue {
+    /// Text: "12", "1.5".
+    issue_number: Option<String>,
+    name: Option<String>,
+    /// HTML.
+    description: Option<String>,
+    /// A short summary, as plain text.
+    deck: Option<String>,
+}
+
+impl ListedIssue {
+    /// The issue, its description up to its first heading, else its short summary; `None` when
+    /// its number isn't whole, or it has neither a name nor a description.
+    fn into_issue(self) -> Option<VolumeIssue> {
+        let number = whole_number(self.issue_number.as_deref()?)?;
+        let description = self
+            .description
+            .as_deref()
+            .and_then(description_text)
+            .or_else(|| self.deck.as_deref().and_then(plain_text));
+        let name = self.name.and_then(trimmed);
+        (name.is_some() || description.is_some()).then_some(VolumeIssue {
+            number,
+            name,
+            description,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -558,6 +671,175 @@ mod tests {
             );
             assert!(!logs.contains("cv-key"), "{logs}");
         }
+    }
+
+    /// Shaped after Comic Vine's API documentation for `/issues/`, 2026-12-12 — not yet checked
+    /// against a live answer: three issues on the first of two pages.
+    const ISSUES_PAGE_1: &str = r#"{"error":"OK","limit":100,"offset":0,"number_of_page_results":4,
+      "number_of_total_results":6,"status_code":1,"results":[
+      {"issue_number":"1","name":"Chapter One",
+       "description":"<p>Marko and Alana <em>meet</em>.</p><h4>Collected in</h4><ul><li>Volume 1</li></ul>",
+       "deck":"The first one."},
+      {"issue_number":"2","name":null,"description":null,"deck":null},
+      {"issue_number":"1.5","name":"Half","description":"<p>A half issue.</p>","deck":null},
+      {"issue_number":"002","name":"Chapter Two","description":null,"deck":"A <b>short</b> summary."}
+    ],"version":"1.0"}"#;
+
+    const ISSUES_PAGE_2: &str = r#"{"error":"OK","limit":100,"offset":4,"number_of_page_results":2,
+      "number_of_total_results":6,"status_code":1,"results":[
+      {"issue_number":"2","name":"Chapter Two again","description":"<p>Prince Robot hunts.</p>","deck":null},
+      {"issue_number":"12","name":"Chapter Twelve","description":"","deck":""}
+    ],"version":"1.0"}"#;
+
+    /// Comic Vine's stand-in for Saga's issues, its pages chosen by their `offset`.
+    async fn saga_issues() -> ProviderStub {
+        ProviderStub::routing(|uri| match parameter(uri, "offset").as_deref() {
+            Some("0") => json_answer(ISSUES_PAGE_1),
+            Some("4") => json_answer(ISSUES_PAGE_2),
+            _ => json_answer(r#"{"error":"OK","status_code":1,"results":[]}"#),
+        })
+        .await
+    }
+
+    fn cv_key() -> ProviderKey {
+        ProviderKey::new("cv-key").unwrap()
+    }
+
+    fn issue(number: i64, name: Option<&str>, description: Option<&str>) -> VolumeIssue {
+        VolumeIssue {
+            number,
+            name: name.map(str::to_string),
+            description: description.map(str::to_string),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_volumes_issues_are_read_page_by_page_until_all_are_read_each_whole_number_once() {
+        let stub = saga_issues().await;
+        let providers = providers_at(&stub);
+
+        let issues = issues(
+            &providers.comicvine_issues,
+            &cv_key(),
+            "49901",
+            Caller::BulkPass,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            issues,
+            [
+                issue(1, Some("Chapter One"), Some("Marko and Alana meet.")),
+                issue(2, Some("Chapter Two"), Some("A short summary.")),
+                issue(12, Some("Chapter Twelve"), None),
+            ],
+            "the first 2 with a description stays; 1.5 isn't whole; one with nothing is left out"
+        );
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 2, "the total read, no third page asked");
+        for (request, offset) in seen.iter().zip(["0", "4"]) {
+            assert!(request.uri.starts_with("/issues/?"), "{}", request.uri);
+            for (name, value) in [
+                ("format", "json"),
+                ("filter", "volume:49901"),
+                ("field_list", "issue_number,name,description,deck"),
+                ("limit", "100"),
+                ("offset", offset),
+                ("api_key", "cv-key"),
+            ] {
+                assert_eq!(
+                    parameter(&request.uri, name).as_deref(),
+                    Some(value),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_issue_takes_the_first_description_of_its_number_and_keeps_its_place_by_number() {
+        let page = r#"{"status_code":1,"number_of_total_results":3,"results":[
+          {"issue_number":"3","name":"Three","description":null,"deck":null},
+          {"issue_number":"3","name":"Three again","description":"<p>Told.</p>","deck":null},
+          {"issue_number":"3","name":"Three thrice","description":"<p>Told twice.</p>","deck":null}
+        ]}"#;
+        let stub = ProviderStub::answering(Status::OK, &[], page).await;
+        let providers = providers_at(&stub);
+
+        let issues = issues(
+            &providers.comicvine_issues,
+            &cv_key(),
+            "1",
+            Caller::BulkPass,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(issues, [issue(3, Some("Three again"), Some("Told."))]);
+    }
+
+    #[tokio::test]
+    async fn an_issue_list_ends_at_an_empty_page_or_after_ten_pages() {
+        let empty = r#"{"status_code":1,"results":[]}"#;
+        let stub = ProviderStub::answering(Status::OK, &[], empty).await;
+        let providers = providers_at(&stub);
+        let found = issues(
+            &providers.comicvine_issues,
+            &cv_key(),
+            "1",
+            Caller::BulkPass,
+        )
+        .await
+        .unwrap();
+        assert!(found.is_empty());
+        assert_eq!(stub.seen().len(), 1);
+
+        let endless = r#"{"status_code":1,"results":[{"issue_number":"1","name":"One"}]}"#;
+        let stub = ProviderStub::answering(Status::OK, &[], endless).await;
+        let providers = providers_at(&stub);
+        let found = issues(
+            &providers.comicvine_issues,
+            &cv_key(),
+            "1",
+            Caller::BulkPass,
+        )
+        .await
+        .unwrap();
+        assert_eq!(found, [issue(1, Some("One"), None)]);
+        assert_eq!(stub.seen().len(), 10, "no total named: ten pages at most");
+    }
+
+    #[tokio::test]
+    async fn an_issue_list_for_an_id_not_in_comic_vines_form_asks_nothing_and_a_refused_key_says_so(
+    ) {
+        let refused = r#"{"error":"Invalid API Key","status_code":100,"results":[]}"#;
+        let stub = ProviderStub::answering(Status::OK, &[], refused).await;
+        let providers = providers_at(&stub);
+
+        for invalid in ["", "4050-49901", "1 OR 1", "-1"] {
+            let result = issues(
+                &providers.comicvine_issues,
+                &cv_key(),
+                invalid,
+                Caller::BulkPass,
+            )
+            .await;
+            assert!(
+                matches!(result, Err(MetadataError::InvalidExternalId)),
+                "{invalid:?}"
+            );
+        }
+        assert!(stub.seen().is_empty());
+
+        let result = issues(
+            &providers.comicvine_issues,
+            &cv_key(),
+            "49901",
+            Caller::BulkPass,
+        )
+        .await;
+        assert!(matches!(result, Err(MetadataError::ProviderKeyRefused)));
     }
 
     #[test]

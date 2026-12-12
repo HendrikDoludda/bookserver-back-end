@@ -8391,7 +8391,7 @@ mod tests {
             json(&body),
             serde_json::json!({
                 "provider": "anilist",
-                "providers": ["anilist", "mangadex", "mangaupdates", "wikidata"],
+                "providers": ["anilist", "mangadex", "mangaupdates", "comicvine", "wikidata"],
                 "query": "Berserk",
                 "candidates": [
                     {
@@ -8516,7 +8516,13 @@ mod tests {
         assert_eq!(found["provider"], "mangadex");
         assert_eq!(
             found["providers"],
-            serde_json::json!(["mangadex", "anilist", "mangaupdates", "wikidata"])
+            serde_json::json!([
+                "mangadex",
+                "anilist",
+                "mangaupdates",
+                "comicvine",
+                "wikidata"
+            ])
         );
         assert_eq!(found["candidates"][0]["title"], "Berserk");
         assert_eq!(found["candidates"][0]["exact_match"], true);
@@ -9232,7 +9238,7 @@ mod tests {
                 { "name": "mangadex", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "mangaupdates", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "metron", "library_types": ["comics"], "needs_key": true, "key_set": false },
-                { "name": "comicvine", "library_types": ["comics"], "needs_key": true, "key_set": false },
+                { "name": "comicvine", "library_types": ["comics", "manga"], "needs_key": true, "key_set": false },
                 { "name": "openlibrary", "library_types": ["books"], "needs_key": false, "key_set": false },
                 {
                     "name": "wikidata",
@@ -10181,6 +10187,7 @@ mod tests {
                 "anilist",
                 "mangadex",
                 "mangaupdates",
+                "comicvine",
                 "openlibrary",
                 "wikidata"
             ]),
