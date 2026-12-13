@@ -44,12 +44,12 @@ detection and transcoding; the book server isn't involved.
 - [x] 0.5 h · Texts for the browse screens, English and German [BE]
 - [x] 0.5 h · Texts for the player and its skip buttons, English and German [BE]
 - [x] 0.5 h · Texts for the quality choice, English and German [BE]
-- [ ] 2 h · Test content on `jf108` and `emby108`: a movie and a show named after public-domain titles, their metadata fetched; an MKV made with ffmpeg with named chapters, two audio tracks and three subtitles, one forced; the containers and the ffmpeg line in the app's `commands.md`, removing a container marked destructive [FE]
-- [ ] 1 h · A `plex108` test server on 127.0.0.1 with the same content, unclaimed; if it fetches no cast or reviews, claimed with your code from plex.tv/claim, `ALLOWED_NETWORKS` letting 127.0.0.1 in without a token [FE]
-- [ ] 2 h · Fixtures recorded from the three: a movie's, a show's and an episode's details, Next up and On deck, Resume, a show's episodes, played and unplayed, sorted and filtered lists, a library's genres — scrubbed, review texts and people's names as placeholders [FE]
+- [x] 2 h · Test content on `jf108` and `emby108`: a movie and a show named after public-domain titles, their metadata fetched; an MKV made with ffmpeg with named chapters, two audio tracks and three subtitles, one forced; the containers and the ffmpeg line in the app's `commands.md`, removing a container marked destructive [FE]
+- [x] 1 h · A `plex108` test server on 127.0.0.1 with the same content, unclaimed: it fetches cast, reviews, chapters and ratings without a claim [FE]
+- [x] 2 h · Fixtures recorded from the three: a movie's, a show's and an episode's details, Next up and On deck, Resume, a show's episodes, played and unplayed, sorted and filtered lists, a library's genres — scrubbed, review texts and people's names as placeholders [FE]
 - [ ] 2 h · Models: an item's details gain tagline, genres, studios, content rating, critic and audience ratings, years and status, people, reviews, chapters and its file (container, codecs, resolution, HDR, bitrate, audio); a track gains codec, channels, forced, default, hearing-impaired and external; `details()` takes a show [FE]
 - [ ] 5 h · Jellyfin and Emby read them from the single-item answer: people's pictures `/Items/{personId}/Images/Primary`, chapter pictures `/Items/{id}/Images/Chapter/{index}`, Emby's `Chapter` markers as chapters beside its intro and credits, the tracks' details [FE]
-- [ ] 5 h · Plex reads them with `includeChapters=1&includeReviews=1`: roles, directors, writers, genres, studio, content rating, ratings with their sources, tagline, reviews, chapters, streams; a role's picture on another host fetched by the server's `/photo/:/transcode` [FE]
+- [ ] 5 h · Plex reads them with `includeChapters=1&includeReviews=1`: roles, directors, writers, genres, studio, content rating, ratings with their sources, tagline, reviews, chapters (without a picture where Plex made none), streams; a role's picture on another host fetched by the server's `/photo/:/transcode?url=` [FE]
 - [ ] 1.5 h · A show's Next up: Jellyfin's and Emby's `/Shows/NextUp`, Plex's `includeOnDeck=1` [FE]
 - [ ] 1 h · A show's episodes in order: Jellyfin's and Emby's `/Shows/{id}/Episodes`, Plex's `/allLeaves` [FE]
 - [ ] 1.5 h · Marking watched or unwatched: Jellyfin's `/UserPlayedItems/{id}`, Emby's `/Users/{id}/PlayedItems/{id}`, Plex's `/:/scrobble` and `/:/unscrobble` [FE]
@@ -60,7 +60,7 @@ detection and transcoding; the book server isn't involved.
 - [ ] 2 h · A Cast tab on both pages: portraits with name and role or job [FE]
 - [ ] 2 h · A Reviews tab where the server has reviews: critic, publication, fresh or rotten, the text and its https link opened outside the app; the tabs follow their count once the page loads [FE]
 - [ ] 2.5 h · Mark watched or unwatched from a long press on a movie or a show card and on an episode row [FE]
-- [ ] 3 h · A media library sorted and filtered by its server — by name, year, date added or rating in either direction, watched or not, a genre — and the library's genres [FE]
+- [ ] 3 h · A media library sorted and filtered by its server — by name, year, date added or rating in either direction, watched or not (Plex: `unwatched=1` or `unwatched=0`), a genre — and the library's genres [FE]
 - [ ] 3.5 h · The library's sort and filter sheet, its order kept on the device, and the A–Z bar from the items' sort titles while ordered by name [FE]
 - [ ] 3 h · The player's engine sets the volume, the speed and the audio and subtitle offsets, and tells the decoded size, codec and hardware decoding [FE]
 - [ ] 3 h · Volume in the player: a mute button and a slider, ↑/↓ and M, the level kept on the device [FE]
@@ -80,6 +80,3 @@ detection and transcoding; the book server isn't involved.
 ## Missing information
 - [ ] Intro and credits times — Plex Pass, a Jellyfin segment plugin, Emby Premiere — answered by: you; without them, the check is that no Skip button shows
 - [ ] Plex's remote-play rules for third-party apps — answered by: one play over a non-local connection
-- [ ] Whether an unclaimed Plex fetches cast and reviews — answered by: the `plex108` task
-- [ ] Whether Plex's `/photo/:/transcode` fetches a picture on another host — answered by: your hand check on your Plex
-- [ ] Whether Plex filters watched items with `viewCount>=1` — answered by: the recorded answers; else the app filters the loaded list

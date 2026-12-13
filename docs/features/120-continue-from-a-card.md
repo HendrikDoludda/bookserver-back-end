@@ -12,7 +12,7 @@ finished opens at its first volume. Home gets a Continue watching row per media 
 - [ ] 2.5 h · Book series cards in a library, Plan to read and search results open their current book, a finished one at its start [FE]
 - [ ] 1.5 h · Movie cards play at the server's place, from the start when it has none or the movie is watched [FE]
 - [ ] 1.5 h · Show cards play Next up at its place, else the first regular episode from the start; episode rows get a play button [FE]
-- [ ] 2.5 h · Each media server's Continue watching: Jellyfin's and Emby's Resume then Next up, Plex's On deck [FE]
+- [ ] 2.5 h · Each media server's Continue watching: Jellyfin's and Emby's Resume then Next up, an item in both listed once (Emby's Resume already holds next-up episodes, its Next up without a show is empty), Plex's On deck [FE]
 - [ ] 2.5 h · Home's Continue watching row at the top of each media server's section, folding with it [FE]
 - [ ] 0.5 h · Texts for the play buttons and the Continue watching row, English and German [BE]
 - [ ] 1 h · Check by hand: a book series' button opens the volume you're on at your place, the first volume of one you haven't started or finished; a movie's and a show's button play where your server has you; Home's row on each of your media servers
