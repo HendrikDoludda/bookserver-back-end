@@ -47,7 +47,7 @@ detection and transcoding; the book server isn't involved.
 - [x] 2 h · Test content on `jf108` and `emby108`: a movie and a show named after public-domain titles, their metadata fetched; an MKV made with ffmpeg with named chapters, two audio tracks and three subtitles, one forced; the containers and the ffmpeg line in the app's `commands.md`, removing a container marked destructive [FE]
 - [x] 1 h · A `plex108` test server on 127.0.0.1 with the same content, unclaimed: it fetches cast, reviews, chapters and ratings without a claim [FE]
 - [x] 2 h · Fixtures recorded from the three: a movie's, a show's and an episode's details, Next up and On deck, Resume, a show's episodes, played and unplayed, sorted and filtered lists, a library's genres — scrubbed, review texts and people's names as placeholders [FE]
-- [ ] 2 h · Models: an item's details gain tagline, genres, studios, content rating, critic and audience ratings, years and status, people, reviews, chapters and its file (container, codecs, resolution, HDR, bitrate, audio); a track gains codec, channels, forced, default, hearing-impaired and external; `details()` takes a show [FE]
+- [x] 2 h · Models: an item's details gain tagline, genres, studios, content rating, critic and audience ratings, years and status, people, reviews, chapters and its file (container, codecs, resolution, HDR, bitrate, audio); a track gains codec, channels, forced, default, hearing-impaired and external; `details()` takes a show [FE]
 - [ ] 5 h · Jellyfin and Emby read them from the single-item answer: people's pictures `/Items/{personId}/Images/Primary`, chapter pictures `/Items/{id}/Images/Chapter/{index}`, Emby's `Chapter` markers as chapters beside its intro and credits, the tracks' details [FE]
 - [ ] 5 h · Plex reads them with `includeChapters=1&includeReviews=1`: roles, directors, writers, genres, studio, content rating, ratings with their sources, tagline, reviews, chapters (without a picture where Plex made none), streams; a role's picture on another host fetched by the server's `/photo/:/transcode?url=` [FE]
 - [ ] 1.5 h · A show's Next up: Jellyfin's and Emby's `/Shows/NextUp`, Plex's `includeOnDeck=1` [FE]
@@ -66,6 +66,7 @@ detection and transcoding; the book server isn't involved.
 - [ ] 3 h · Volume in the player: a mute button and a slider, ↑/↓ and M, the level kept on the device [FE]
 - [ ] 5 h · An Audio & subtitles panel in place of the two menus: each track with its details, Off, and audio and subtitle offsets from −10 to +10 s, held while the player is open [FE]
 - [ ] 3 h · Chapters from the server: ticks on the seek bar and a list with picture, name and time that seeks [FE]
+- [ ] 4 h · Seek-bar previews made on the device: a second, hidden video-only player on the same file (no read-ahead, software decoding, keyframe seeks) shows its picture and the time in a bubble while hovering on a desktop or dragging on touch, once the pointer rests, the latest position winning; a converted stream shows only the time; closed with the player and when the item changes [FE]
 - [ ] 3.5 h · A ⋮ menu in the player: Quality, Speed from 0.5× to 2×, and Info — direct play or converted and why, the source's and the decoded video's details [FE]
 - [ ] 5 h · Next episode: beside Skip credits while the credits run, and a 10 s countdown at the end with Play now and Cancel; the player switches items in place with full screen kept, and the page under it shows the last item played [FE]
 - [ ] 0.5 h · Texts for the show and item pages, Cast and Reviews, English and German [BE]
@@ -76,6 +77,7 @@ detection and transcoding; the book server isn't involved.
 - [ ] 1 h · Check by hand on the Android phone, the iPhone (sound with the silent switch on), the Windows PC and a Linux desktop: an item plays and the screen stays on
 - [ ] 1 h · Check by hand on your servers: the show and item pages, Cast and Reviews, the season dropdown, a library's sort, filters and A–Z bar, marking watched
 - [ ] 1 h · Check by hand on your servers: volume, the Audio & subtitles panel and its offsets, chapters, Info, Speed, Next episode
+- [ ] 1 h · Check by hand on your servers, at home and away: seek-bar previews on a desktop and a phone, how long a picture takes, and only the time in a converted stream
 
 ## Missing information
 - [ ] Intro and credits times — Plex Pass, a Jellyfin segment plugin, Emby Premiere — answered by: you; without them, the check is that no Skip button shows
