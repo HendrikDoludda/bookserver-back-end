@@ -212,6 +212,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0031_invites.sql"),
         step: None,
     },
+    Migration {
+        version: 32,
+        name: "unscanned_directories",
+        sql: include_str!("../../migrations/0032_unscanned_directories.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -622,6 +628,7 @@ mod tests {
             ("series", "is_sensitive"),
             ("series", "hand_edited"),
             ("directories", "path"),
+            ("directories", "scanned"),
             ("directories", "created_at"),
         ];
         let optional = [
@@ -2944,5 +2951,56 @@ mod tests {
             backup_file_name(28, at),
             "app_data-before-0028-20261209-143005.sqlite"
         );
+    }
+
+    #[test]
+    fn a_database_of_the_thirty_first_schema_keeps_scanning_its_directories() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // As a server of the thirty-first schema left it.
+        for migration in &MIGRATIONS[..31] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
+             applied_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for version in 1..=31 {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        conn.execute("INSERT INTO directories (path) VALUES ('/books')", [])
+            .unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 32));
+        let scanned: bool = conn
+            .query_row(
+                "SELECT scanned FROM directories WHERE path = '/books'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(scanned, "every folder added before was scanned");
+    }
+
+    #[test]
+    fn a_directory_is_scanned_or_not_and_nothing_else() {
+        let conn = migrated_connection();
+        let add = |path: &str, scanned: i64| {
+            conn.execute(
+                "INSERT INTO directories (path, scanned) VALUES (?1, ?2)",
+                params![path, scanned],
+            )
+        };
+
+        assert!(add("/books", 1).is_ok());
+        assert!(add("/movies", 0).is_ok());
+        assert!(add("/other", 2).is_err());
     }
 }

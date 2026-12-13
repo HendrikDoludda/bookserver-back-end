@@ -1646,6 +1646,7 @@ mod tests {
             "id": directory,
             "path": canonical(&folder),
             "library_id": library,
+            "scanned": true,
             "watching": true,
         }]);
         assert_eq!(json(&added), expected[0]);
@@ -2120,6 +2121,82 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("not within 10 s");
+    }
+
+    #[tokio::test]
+    async fn an_admin_previews_and_uploads_media_files_where_the_server_does_not_scan() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Other (2001)/Other (2001).mkv", b"mkv");
+        let directory = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO directories (path, scanned) VALUES (?1, 0)",
+                    [canonical(files.path())],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let mut state = temp.state(Mailer::Disabled);
+        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        let app = set_up_routes().with_state(state.clone());
+
+        let (status, _, answer) = call(
+            &app,
+            authorized(
+                "POST",
+                &format!("/api/v1/directories/{directory}/upload_previews"),
+                &admin,
+                Some(serde_json::json!({
+                    "folder": "Berserk (1997)",
+                    "names": ["Berserk (1997).mkv", "Berserk v01.cbz"],
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&answer)["files"],
+            serde_json::json!([
+                {
+                    "name": "Berserk (1997).mkv",
+                    "kind": "media",
+                    "title": "Berserk (1997).mkv",
+                    "series": null,
+                    "volume": null,
+                    "chapter": null,
+                },
+                { "name": "Berserk v01.cbz", "problem": "not_a_media_file" },
+            ])
+        );
+
+        let (status, _, answer) = call(
+            &app,
+            upload_request(
+                &format!(
+                    "/api/v1/directories/{directory}/files/Berserk%20(1997)/Berserk%20(1997).en.srt"
+                ),
+                &admin,
+                Some("8"),
+                arriving(b"subtitle"),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{}", json(&answer));
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "path": "Berserk (1997)/Berserk (1997).en.srt" })
+        );
+        assert_eq!(
+            std::fs::read(root.join("Berserk (1997)/Berserk (1997).en.srt")).unwrap(),
+            b"subtitle"
+        );
+        assert!(state.scans.status().pending.is_none(), "no scan queued");
     }
 
     #[tokio::test]
@@ -7157,6 +7234,80 @@ mod tests {
         assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
         let (_, _, body) = call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
         assert_eq!(json(&body)["pending"], waiting, "still the one scan");
+    }
+
+    #[tokio::test]
+    async fn a_folder_added_unscanned_is_neither_watched_nor_scanned_and_its_scan_is_refused() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write_cbz("Media/Berserk v01.cbz", &[("001.jpg", b"not a picture")]);
+        // No worker: a scan queued would wait in the status for as long as the test runs.
+        let mut state = temp.state(Mailer::Disabled);
+        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        state.watch = FolderWatch::start(state.scans.clone(), []);
+        let watch = state.watch.clone();
+        let app = set_up_routes().with_state(state);
+        let folder = files.path().join("Media");
+
+        let with_library = serde_json::json!({
+            "path": folder.to_string_lossy(),
+            "scanned": false,
+            "create_library": true,
+            "library_type": "comics",
+        });
+        let (status, _, body) = call(
+            &app,
+            authorized("POST", "/api/v1/directories", &admin, Some(with_library)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "invalid_request" })
+        );
+
+        let body = serde_json::json!({
+            "path": folder.to_string_lossy(),
+            "scanned": false,
+            "create_library": false,
+        });
+        let (status, _, added) = call(
+            &app,
+            authorized("POST", "/api/v1/directories", &admin, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let directory = json(&added)["id"].as_i64().unwrap();
+        assert_eq!(
+            json(&added),
+            serde_json::json!({
+                "id": directory,
+                "path": canonical(&folder),
+                "library_id": null,
+                "scanned": false,
+                "watching": false,
+            })
+        );
+        assert!(!watch.watching(directory));
+        let (_, _, status) =
+            call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
+        assert_eq!(
+            json(&status)["pending"],
+            serde_json::Value::Null,
+            "no scan queued"
+        );
+
+        let uri = format!("/api/v1/directories/{directory}/scan");
+        let (status, _, body) = call(&app, authorized("POST", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "directory_not_scanned" })
+        );
+        let (_, _, status) =
+            call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
+        assert_eq!(json(&status)["pending"], serde_json::Value::Null);
     }
 
     #[tokio::test]

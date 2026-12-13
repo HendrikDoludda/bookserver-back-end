@@ -7,7 +7,7 @@ use axum::{extract::State, http::StatusCode, Json};
 use crate::{
     data_models::scan_model::{ScanScope, ScanStatus},
     db::Database,
-    error_types::AppErrors,
+    error_types::{AppErrors, DirectoryError},
     models::Directory,
     scanner::scan_jobs::ScanJobs,
 };
@@ -24,7 +24,8 @@ pub async fn scan_all_directories(
 }
 
 /// `POST /api/v1/directories/{id}/scan`: scans one added folder in the background; answers as
-/// `POST /api/v1/scan` does, and 404 for a folder that isn't added.
+/// `POST /api/v1/scan` does, 404 for a folder that isn't added and 409 `directory_not_scanned`
+/// for one added unscanned.
 pub async fn scan_directory(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
@@ -34,6 +35,9 @@ pub async fn scan_directory(
     let directory = db
         .read(move |conn| Ok(Database::get_entry_with_connection::<Directory>(conn, id)?))
         .await?;
+    if !directory.scanned {
+        return Err(DirectoryError::NotScanned.into());
+    }
     let status = scans.request(ScanScope::folder(directory.path))?;
     Ok((StatusCode::ACCEPTED, Json(status)))
 }

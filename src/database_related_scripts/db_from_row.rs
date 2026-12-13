@@ -100,6 +100,7 @@ impl FromRow for Directory {
         Ok(Self {
             path: row.get("path")?,
             library_id: row.get("library_id")?,
+            scanned: row.get("scanned")?,
             created_at: read_time(row, "created_at")?,
         })
     }

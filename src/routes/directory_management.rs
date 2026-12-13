@@ -1,5 +1,6 @@
-//! Which folders the scanner reads: adding one — with a library of its own when asked, and the
-//! stored books it adopts — listing them, and removing one with its books.
+//! Which folders the scanner reads, and the ones it leaves to uploads of media files: adding one —
+//! with a library of its own when asked, and the stored books it adopts — listing them, and
+//! removing one with its books.
 
 use std::{
     collections::HashSet,
@@ -39,12 +40,17 @@ struct Adoptee {
 
 /// Adds the folder at `new.path` and answers it. Refused unless the path names an existing folder
 /// that is neither added yet nor inside or around another directory, `cover_folder` or the
-/// database's folder. The stored books in no directory whose files lie inside it join it.
+/// database's folder. The stored books in no directory whose files lie inside it join it — unless
+/// it isn't scanned: then it adopts none, and asking for a library of its own is 400
+/// `invalid_request`.
 pub async fn add_directory(
     db: Arc<Database>,
     cover_folder: PathBuf,
     new: NewDirectory,
 ) -> Result<WithId<DirectorySummary>, AppErrors> {
+    if !new.scanned && new.create_library {
+        return Err(AppErrors::InvalidRequest);
+    }
     let library = match (new.create_library, new.library_type) {
         (false, _) => None,
         (true, None) => return Err(AppErrors::InvalidRequest),
@@ -54,9 +60,14 @@ pub async fn add_directory(
         }),
     };
 
-    let unplaced = Arc::clone(&db)
-        .read(|conn| Ok(Database::books_without_directory_with_connection(conn)?))
-        .await?;
+    let scanned = new.scanned;
+    let unplaced = if scanned {
+        Arc::clone(&db)
+            .read(|conn| Ok(Database::books_without_directory_with_connection(conn)?))
+            .await?
+    } else {
+        Vec::new()
+    };
     let reserved = [cover_folder, db.folder().to_path_buf()];
     let requested = PathBuf::from(new.path);
     // Resolving paths reads the disk: on the blocking pool, and before the transaction, which
@@ -75,11 +86,11 @@ pub async fn add_directory(
     .await
     .map_err(|_| DirectoryError::TaskFailed)??;
 
-    db.transact(move |conn| store(conn, path, library, adoptees))
+    db.transact(move |conn| store(conn, path, scanned, library, adoptees))
         .await
 }
 
-/// Every scanned folder by path, with the library its series join.
+/// Every added folder by path, with the library its series join and whether the scans read it.
 pub async fn all_directories(
     db: Arc<Database>,
 ) -> Result<Vec<WithId<DirectorySummary>>, AppErrors> {
@@ -166,6 +177,7 @@ fn inside(folder: &Path, unplaced: Vec<(i64, String)>) -> Vec<Adoptee> {
 fn store(
     conn: &Connection,
     path: String,
+    scanned: bool,
     library: Option<OwnLibrary>,
     adoptees: Vec<Adoptee>,
 ) -> Result<WithId<DirectorySummary>, AppErrors> {
@@ -201,6 +213,7 @@ fn store(
     let directory = Directory {
         path,
         library_id,
+        scanned,
         created_at: SystemTime::now(),
     };
     let id = Database::insert_with_connection(conn, &directory)?;
@@ -296,9 +309,18 @@ mod tests {
     fn request(path: &Path, library: Option<(LibraryType, Option<&str>)>) -> NewDirectory {
         NewDirectory {
             path: path.to_string_lossy().into_owned(),
+            scanned: true,
             create_library: library.is_some(),
             library_type: library.map(|(library_type, _)| library_type),
             library_name: library.and_then(|(_, name)| name.map(String::from)),
+        }
+    }
+
+    /// A request for `path` that the scans leave alone.
+    fn unscanned(path: &Path) -> NewDirectory {
+        NewDirectory {
+            scanned: false,
+            ..request(path, None)
         }
     }
 
@@ -439,6 +461,63 @@ mod tests {
         assert_eq!(count(&temp, "library"), 0, "no library is made");
         assert_eq!(placement(&temp, book), (Some(added.id), real(&file)));
         assert_eq!(libraries_of(&temp, berserk), Vec::<i64>::new());
+    }
+
+    #[tokio::test]
+    async fn a_folder_added_unscanned_adopts_no_books_and_takes_no_library_of_its_own() {
+        let temp = TempDatabase::open();
+        let dir = TempDir::new();
+        let berserk = series(&temp, "Berserk");
+        let file = dir.write("Media/Berserk v01.cbz", b"cbz");
+        let book = unplaced_book(&temp, Some(berserk), &file);
+        let media = dir.path().join("Media");
+
+        let with_library = NewDirectory {
+            scanned: false,
+            ..request(&media, Some((LibraryType::Comics, None)))
+        };
+        let refused = add(&temp, with_library).await.unwrap_err();
+        assert!(matches!(refused, AppErrors::InvalidRequest), "{refused:?}");
+        assert_eq!(count(&temp, "library"), 0);
+        assert_eq!(count(&temp, "directories"), 0);
+
+        let added = add(&temp, unscanned(&media)).await.unwrap();
+
+        assert!(!added.data.scanned);
+        assert_eq!(added.data.library_id, None);
+        assert!(!temp.db.get_entry::<Directory>(added.id).unwrap().scanned);
+        assert_eq!(
+            placement(&temp, book),
+            (None, file.to_string_lossy().into_owned()),
+            "a book inside it stays unplaced"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unscanned_folder_overlaps_as_a_scanned_one_does() {
+        let temp = TempDatabase::open();
+        let dir = TempDir::new();
+        fs::create_dir_all(dir.path().join("Media/Movies")).unwrap();
+        fs::create_dir_all(dir.path().join("Books/Plex")).unwrap();
+        add(&temp, unscanned(&dir.path().join("Media/Movies")))
+            .await
+            .unwrap();
+        add(&temp, request(&dir.path().join("Books"), None))
+            .await
+            .unwrap();
+
+        for new in [
+            request(&dir.path().join("Media"), None),
+            unscanned(&dir.path().join("Books/Plex")),
+        ] {
+            let path = new.path.clone();
+            let refused = add(&temp, new).await.unwrap_err();
+            assert!(
+                matches!(refused, AppErrors::Directory(DirectoryError::Overlaps)),
+                "{path}: {refused:?}"
+            );
+        }
+        assert_eq!(count(&temp, "directories"), 2);
     }
 
     #[tokio::test]
@@ -694,13 +773,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_directories_are_listed_by_path_with_their_libraries() {
+    async fn the_directories_are_listed_by_path_with_their_libraries_and_whether_they_are_scanned()
+    {
         let temp = TempDatabase::open();
         let dir = TempDir::new();
         for folder in ["Novels", "Comics", "Manga"] {
             fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
-        let novels = add(&temp, request(&dir.path().join("Novels"), None))
+        let novels = add(&temp, unscanned(&dir.path().join("Novels")))
             .await
             .unwrap();
         let comics = add(
@@ -718,13 +798,27 @@ mod tests {
 
         let listed = all_directories(Arc::clone(&temp.db)).await.unwrap();
 
-        let found: Vec<(i64, &str, Option<i64>)> = listed
+        let found: Vec<(i64, &str, Option<i64>, bool)> = listed
             .iter()
-            .map(|one| (one.id, one.data.path.as_str(), one.data.library_id))
+            .map(|one| {
+                (
+                    one.id,
+                    one.data.path.as_str(),
+                    one.data.library_id,
+                    one.data.scanned,
+                )
+            })
             .collect();
-        let expected = [&comics, &manga, &novels]
-            .map(|one| (one.id, one.data.path.as_str(), one.data.library_id));
+        let expected = [&comics, &manga, &novels].map(|one| {
+            (
+                one.id,
+                one.data.path.as_str(),
+                one.data.library_id,
+                one.data.scanned,
+            )
+        });
         assert_eq!(found, expected);
+        assert!(!novels.data.scanned);
     }
 
     #[tokio::test]

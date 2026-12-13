@@ -676,6 +676,9 @@ pub struct Directory {
     /// The library its series join; `None` when it was added without one, or that library was
     /// deleted.
     pub library_id: Option<i64>,
+    /// Whether the scans read it and its changes are watched. One that isn't holds media files for
+    /// another server, which uploads put there; fixed when it is added.
+    pub scanned: bool,
     pub created_at: SystemTime,
 }
 

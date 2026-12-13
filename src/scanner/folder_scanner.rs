@@ -81,8 +81,8 @@ static TAG_REGEX: Lazy<Regex> =
 static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:volume|vol|chapter)\d").unwrap());
 
-/// Scans the directories `scope` reads and answers what it did and where its time went, once its
-/// last book is written. `progress` hears how many books the walk found, then how far the scan got
+/// Scans the directories `scope` reads — never one added unscanned — and answers what it did and
+/// where its time went, once its last book is written. `progress` hears how many books the walk found, then how far the scan got
 /// after each book. `heartbeat` hears every step; once the worker gives up on the scan, it writes
 /// nothing more.
 pub fn scan(
@@ -94,7 +94,8 @@ pub fn scan(
 ) -> Result<ScanReport, AppErrors> {
     let started = Instant::now();
     let measure = Measure::default();
-    let directories: Vec<WithId<Directory>> = db.get_all_entries::<Directory>()?;
+    let mut directories: Vec<WithId<Directory>> = db.get_all_entries::<Directory>()?;
+    directories.retain(|directory| directory.data.scanned);
     // Every folder is walked before any book is read, so the progress knows how many there are.
     let (targets, walks) = measure.time(&measure.walk, || {
         let targets = targets(&directories, scope, heartbeat);
@@ -1480,6 +1481,7 @@ mod tests {
         db.insert(&Directory {
             path: folder.to_string_lossy().into_owned(),
             library_id,
+            scanned: true,
             created_at: SystemTime::now(),
         })
         .unwrap()
@@ -3645,6 +3647,40 @@ mod tests {
             "outside the folder"
         );
         assert_eq!(scan_all(&temp.db, &covers).removed, 1);
+    }
+
+    #[test]
+    fn a_scan_reads_no_directory_added_unscanned_whole_or_by_a_folder_inside_it() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        let root = canonical(&dir);
+        add_directory(&temp.db, &root.join("Books"), None);
+        temp.db
+            .insert(&Directory {
+                path: root.join("Media").to_string_lossy().into_owned(),
+                library_id: None,
+                scanned: false,
+                created_at: SystemTime::now(),
+            })
+            .unwrap();
+        own_cbz(&dir, "Books/Saga v01.cbz");
+        own_cbz(&dir, "Media/Movies/Berserk v01.cbz");
+        dir.write("Media/Movies/Pluto/1.jpg", b"page one");
+
+        let whole = scan_all(&temp.db, &covers);
+        let inside = scan_folder(&temp.db, &covers, &root.join("Media/Movies"));
+        let own = scan_folder(&temp.db, &covers, &root.join("Media"));
+
+        assert_eq!((whole.added, whole.failures.len()), (1, 0));
+        assert!(row_id(&temp.db, &root.join("Books/Saga v01.cbz")).is_some());
+        for report in [inside, own] {
+            assert_eq!(changes_of(&report), (0, 0, 0));
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+        }
+        assert!(row_id(&temp.db, &root.join("Media/Movies/Berserk v01.cbz")).is_none());
+        assert!(row_id(&temp.db, &root.join("Media/Movies/Pluto")).is_none());
     }
 
     #[test]

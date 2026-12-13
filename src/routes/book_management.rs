@@ -630,6 +630,7 @@ mod tests {
             .insert(&Directory {
                 path: folder.path().to_string_lossy().into_owned(),
                 library_id: None,
+                scanned: true,
                 created_at: std::time::SystemTime::now(),
             })
             .unwrap();

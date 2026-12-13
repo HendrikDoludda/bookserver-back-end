@@ -34,7 +34,8 @@ pub struct UploadPreview {
     pub files: Vec<FilePreview>,
 }
 
-/// One file of a preview: why its upload would be refused, or the book the scan will make of it.
+/// One file of a preview: why its upload would be refused, or the book the scan will make of it —
+/// in a directory the server doesn't scan, a media file named as sent.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum FilePreview {
@@ -46,7 +47,8 @@ pub enum FilePreview {
     Accepted {
         name: String,
         kind: FileKind,
-        /// The book's title as the scan reads it from the names; a new series is named after it.
+        /// The book's title as the scan reads it from the names; a new series is named after it. A
+        /// media file's name.
         title: String,
         /// The series the book joins, under its current name; `None` when it starts a new one.
         series: Option<PreviewSeries>,
@@ -65,6 +67,8 @@ pub enum FileKind {
     Page,
     /// A folder of pages' `ComicInfo.xml`, read with its pages.
     ComicInfo,
+    /// A video, subtitle, artwork or `.nfo` file, in a directory the server doesn't scan.
+    Media,
 }
 
 /// `PUT /directories/{id}/files/{*path}`'s answer: where the file was stored inside its directory,

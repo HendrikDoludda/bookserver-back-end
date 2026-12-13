@@ -145,7 +145,7 @@ impl Extract for Checkpoint {
 impl Extract for Directory {
     const TABLE: &'static str = "directories";
     const KEY: &'static str = "id";
-    const COLUMNS: &'static str = "id, path, library_id, created_at";
+    const COLUMNS: &'static str = "id, path, library_id, scanned, created_at";
 }
 
 impl Extract for BookSeriesMetadata {

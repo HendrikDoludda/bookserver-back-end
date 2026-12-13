@@ -183,22 +183,30 @@ pub struct BookChanges {
     pub chapter_number: Option<Option<f64>>,
 }
 
-/// `POST /api/v1/directories`: the folder's path on the server, and whether a library of its own
-/// receives its series — named `library_name`, else after the folder, and typed `library_type`,
-/// which is required then.
+/// `POST /api/v1/directories`: the folder's path on the server; whether the scans read it, `true`
+/// when left out; and whether a library of its own receives its series — named `library_name`, else
+/// after the folder, and typed `library_type`, which is required then.
 #[derive(Debug, Deserialize)]
 pub struct NewDirectory {
     pub path: String,
+    #[serde(default = "scanned_unless_said")]
+    pub scanned: bool,
     pub create_library: bool,
     pub library_type: Option<LibraryType>,
     pub library_name: Option<String>,
 }
 
-/// One scanned folder as an admin gets it: its canonical path, and the library its series join.
+fn scanned_unless_said() -> bool {
+    true
+}
+
+/// One added folder as an admin gets it: its canonical path, the library its series join, and
+/// whether the scans read it.
 #[derive(Debug, Serialize)]
 pub struct DirectorySummary {
     pub path: String,
     pub library_id: Option<i64>,
+    pub scanned: bool,
     /// Whether the system reports its changes; the route fills it in from `FolderWatch`.
     pub watching: bool,
 }
@@ -208,6 +216,7 @@ impl From<Directory> for DirectorySummary {
         DirectorySummary {
             path: directory.path,
             library_id: directory.library_id,
+            scanned: directory.scanned,
             watching: false,
         }
     }

@@ -563,6 +563,8 @@ pub enum DirectoryError {
     Overlaps,
     #[error("Looking at the folder on disk did not finish")]
     TaskFailed,
+    #[error("The folder was added for uploads alone, and is never scanned")]
+    NotScanned,
 }
 
 impl DirectoryError {
@@ -572,6 +574,7 @@ impl DirectoryError {
             DirectoryError::Taken => (StatusCode::CONFLICT, "directory_taken"),
             DirectoryError::Overlaps => (StatusCode::CONFLICT, "directory_overlaps"),
             DirectoryError::TaskFailed => INTERNAL,
+            DirectoryError::NotScanned => (StatusCode::CONFLICT, "directory_not_scanned"),
         }
     }
 }
@@ -585,6 +588,8 @@ pub enum UploadError {
     InvalidFileName,
     #[error("The file is of a kind the scan doesn't read")]
     UnsupportedFileType,
+    #[error("The file is no media file, in a directory the server doesn't scan")]
+    NotAMediaFile,
     #[error("The file's whole path would be longer than every system takes")]
     PathTooLong,
     #[error(
@@ -634,6 +639,7 @@ impl UploadError {
             UploadError::InvalidFolderName => (StatusCode::BAD_REQUEST, "invalid_folder_name"),
             UploadError::InvalidFileName => (StatusCode::BAD_REQUEST, "invalid_file_name"),
             UploadError::UnsupportedFileType => (StatusCode::BAD_REQUEST, "unsupported_file_type"),
+            UploadError::NotAMediaFile => (StatusCode::BAD_REQUEST, "not_a_media_file"),
             UploadError::PathTooLong => (StatusCode::BAD_REQUEST, "path_too_long"),
             UploadError::PagesInRoot => (StatusCode::BAD_REQUEST, "pages_in_root"),
             UploadError::EmptyFile => (StatusCode::BAD_REQUEST, "empty_file"),
@@ -1232,6 +1238,11 @@ mod tests {
                 "directory_overlaps",
             ),
             (
+                DirectoryError::NotScanned.into(),
+                StatusCode::CONFLICT,
+                "directory_not_scanned",
+            ),
+            (
                 UploadError::InvalidFolderName.into(),
                 StatusCode::BAD_REQUEST,
                 "invalid_folder_name",
@@ -1245,6 +1256,11 @@ mod tests {
                 UploadError::UnsupportedFileType.into(),
                 StatusCode::BAD_REQUEST,
                 "unsupported_file_type",
+            ),
+            (
+                UploadError::NotAMediaFile.into(),
+                StatusCode::BAD_REQUEST,
+                "not_a_media_file",
             ),
             (
                 UploadError::PagesInRoot.into(),

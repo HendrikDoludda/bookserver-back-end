@@ -123,6 +123,7 @@ async fn main() -> anyhow::Result<()> {
         scans.clone(),
         directories
             .into_iter()
+            .filter(|directory| directory.data.scanned)
             .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
     );
 

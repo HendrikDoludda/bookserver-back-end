@@ -16,8 +16,8 @@ use crate::{
 
 use super::extractors::{AdminSession, JsonBody, PathParams};
 
-/// `GET /api/v1/directories`: every scanned folder by path, with the library its series join and
-/// whether its changes are watched.
+/// `GET /api/v1/directories`: every added folder by path, with the library its series join,
+/// whether the scans read it and whether its changes are watched.
 pub async fn list_directories(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
@@ -30,9 +30,9 @@ pub async fn list_directories(
     Ok(Json(directories))
 }
 
-/// `POST /api/v1/directories` with `{"path", "create_library", "library_type"?,
-/// "library_name"?}`: answers 201 and the folder, its path as stored, starts watching it and
-/// queues its first scan.
+/// `POST /api/v1/directories` with `{"path", "scanned"?, "create_library", "library_type"?,
+/// "library_name"?}`: answers 201 and the folder, its path as stored; one the scans read is
+/// watched from then on and its first scan queued.
 pub async fn add_directory(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
@@ -42,14 +42,16 @@ pub async fn add_directory(
     JsonBody(new): JsonBody<NewDirectory>,
 ) -> Result<(StatusCode, Json<WithId<DirectorySummary>>), AppErrors> {
     let mut directory = directory_management::add_directory(db, covers.folder, new).await?;
-    // Watched before its first scan starts, so a file copied in meanwhile is not missed.
-    directory.data.watching = watch
-        .watch(directory.id, PathBuf::from(&directory.data.path))
-        .await;
-    scans.queue(
-        ScanScope::folder(&directory.data.path),
-        ScanTrigger::DirectoryAdded,
-    );
+    if directory.data.scanned {
+        // Watched before its first scan starts, so a file copied in meanwhile is not missed.
+        directory.data.watching = watch
+            .watch(directory.id, PathBuf::from(&directory.data.path))
+            .await;
+        scans.queue(
+            ScanScope::folder(&directory.data.path),
+            ScanTrigger::DirectoryAdded,
+        );
+    }
     Ok((StatusCode::CREATED, Json(directory)))
 }
 

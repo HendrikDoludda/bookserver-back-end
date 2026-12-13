@@ -1,8 +1,9 @@
 //! What admins put into an added directory: the names a folder or a file may take, the kinds of
-//! file the scan reads, and how deep a folder and how long a path may be; an upload's folder,
-//! found on disk as the scan reads folders; the folders a directory holds; what the scan will make
-//! of a file before it is sent; and storing one — streamed into a staging file, placed without
-//! overwriting anything, and handed to the scans of changes.
+//! file the scan reads — or, in a directory it doesn't scan, the media files another server reads —
+//! and how deep a folder and how long a path may be; an upload's folder, found on disk as the scan
+//! reads folders; the folders a directory holds; what the scan will make of a file before it is
+//! sent; and storing one — streamed into a staging file, placed without overwriting anything, and
+//! handed to the scans of changes.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -90,6 +91,23 @@ const PIECE_BYTES: usize = 1024 * 1024;
 // flushes within `CALL_LIMIT`; 64 MiB takes 13 s at 5 MB/s.
 const SYNC_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The files a directory the server doesn't scan takes, by extension: video, subtitles, artwork and
+/// `.nfo` details.
+// What Plex, Jellyfin and Emby read in a movie's or a show's folder.
+const MEDIA_EXTENSIONS: [&str; 19] = [
+    "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "srt", "ass", "ssa", "vtt", "sub",
+    "idx", "sup", "jpg", "jpeg", "png", "nfo",
+];
+
+/// Which files a directory takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// Those its scan reads, by the rules of book files and pages.
+    Books,
+    /// Media files for another server: the server doesn't scan it.
+    Media,
+}
+
 /// What a file is to the scan, by its name.
 #[derive(Debug)]
 pub enum UploadKind {
@@ -99,6 +117,8 @@ pub enum UploadKind {
     Page,
     /// A folder of pages' `ComicInfo.xml`, which the scan reads with the pages.
     ComicInfo,
+    /// A file of [`MEDIA_EXTENSIONS`] in a directory the server doesn't scan.
+    Media,
 }
 
 impl UploadKind {
@@ -108,6 +128,7 @@ impl UploadKind {
             UploadKind::Book(_) => FileKind::Book,
             UploadKind::Page => FileKind::Page,
             UploadKind::ComicInfo => FileKind::ComicInfo,
+            UploadKind::Media => FileKind::Media,
         }
     }
 }
@@ -127,6 +148,26 @@ pub fn file_kind(name: &str) -> Result<UploadKind, UploadError> {
         Ok(UploadKind::ComicInfo)
     } else {
         Err(UploadError::UnsupportedFileType)
+    }
+}
+
+/// What a file named `name` is in a directory the server doesn't scan: a media file by its
+/// extension, in any case; 400 `invalid_file_name` for a name a new file can't take,
+/// `not_a_media_file` for any other file.
+fn media_kind(name: &str) -> Result<UploadKind, UploadError> {
+    if !is_valid_new_name(name) {
+        return Err(UploadError::InvalidFileName);
+    }
+    let extension = Path::new(name).extension().and_then(OsStr::to_str);
+    match extension {
+        Some(extension)
+            if MEDIA_EXTENSIONS
+                .iter()
+                .any(|media| media.eq_ignore_ascii_case(extension)) =>
+        {
+            Ok(UploadKind::Media)
+        }
+        _ => Err(UploadError::NotAMediaFile),
     }
 }
 
@@ -273,12 +314,8 @@ fn joined(root: &Path, names: &[String]) -> PathBuf {
 /// Finds `names` — as [`folder_names`] answers them — inside the directory at `root`, as
 /// [`locate`] does, and checks that each missing one may name a new folder: 400
 /// `invalid_folder_name` if not.
-pub fn find_folder(
-    root: &Path,
-    names: &[String],
-    holds_books: bool,
-) -> Result<Folder, UploadError> {
-    let folder = locate(root, names, holds_books)?;
+pub fn find_folder(root: &Path, names: &[String], guarded: bool) -> Result<Folder, UploadError> {
+    let folder = locate(root, names, guarded)?;
     if !folder.missing().iter().all(|name| is_valid_new_name(name)) {
         return Err(UploadError::InvalidFolderName);
     }
@@ -288,13 +325,13 @@ pub fn find_folder(
 /// Finds `names` inside the directory at `root` as the scan reads folders: each the entry of that
 /// exact name, else the one whose [`match_key`] is the name's — never a hidden entry or a symlink.
 /// A name that isn't there, and every name after it, is missing. 503 `directory_unavailable` when
-/// the root is no folder, or is empty while `holds_books` — the catalog holds a book of the
-/// directory — as an unplugged drive's mount point is; 409 `not_a_folder` for a name that is a
-/// file, `folder_ambiguous` for one several entries fold to.
-fn locate(root: &Path, names: &[String], holds_books: bool) -> Result<Folder, UploadError> {
+/// the root is no folder, or is empty while `guarded` ([`Destination::guarded`]), as an unplugged
+/// drive's mount point is; 409 `not_a_folder` for a name that is a file, `folder_ambiguous` for one
+/// several entries fold to.
+fn locate(root: &Path, names: &[String], guarded: bool) -> Result<Folder, UploadError> {
     let metadata = fs::symlink_metadata(root).map_err(|_| UploadError::DirectoryUnavailable)?;
     // A write into an unplugged drive's mount point would land on the disk beneath it.
-    if !metadata.is_dir() || (holds_books && !folder_scanner::holds_anything(root)) {
+    if !metadata.is_dir() || (guarded && !folder_scanner::holds_anything(root)) {
         return Err(UploadError::DirectoryUnavailable);
     }
     let mut folder = Folder {
@@ -438,33 +475,43 @@ pub fn contents_of(folder: &Path) -> Result<Contents, UploadError> {
     Ok(contents)
 }
 
-/// Each of `names` going into `folder`, which holds `contents`: its kind, or why its upload would
-/// be refused. A name counts against the ones before it that pass, as if they had arrived.
+/// Each of `names` going into `folder` of a directory that `takes` them, the folder holding
+/// `contents`: its kind, or why its upload would be refused. A name counts against the ones before
+/// it that pass, as if they had arrived.
 fn check_names(
     folder: &Folder,
+    takes: Takes,
     mut contents: Contents,
     names: &[String],
 ) -> Vec<Result<UploadKind, UploadError>> {
     names
         .iter()
         .map(|name| {
-            let kind = check_name(folder, &contents, name)?;
+            let kind = check_name(folder, takes, &contents, name)?;
             contents.taken.insert(match_key(name));
             match kind {
                 UploadKind::Book(_) => contents.books = true,
                 UploadKind::Page => contents.pages = true,
-                UploadKind::ComicInfo => {}
+                UploadKind::ComicInfo | UploadKind::Media => {}
             }
             Ok(kind)
         })
         .collect()
 }
 
-/// The kind of a file named `name` going into `folder`, which holds `contents`, or why it can't go
-/// there: a folder holds book files or a book's pages, never both, and a name is taken by any entry
-/// it folds to.
-fn check_name(folder: &Folder, contents: &Contents, name: &str) -> Result<UploadKind, UploadError> {
-    let kind = file_kind(name)?;
+/// The kind of a file named `name` going into `folder` of a directory that `takes` it, the folder
+/// holding `contents`, or why it can't go there: where the server scans, a folder holds book files
+/// or a book's pages, never both; anywhere, a name is taken by any entry it folds to.
+fn check_name(
+    folder: &Folder,
+    takes: Takes,
+    contents: &Contents,
+    name: &str,
+) -> Result<UploadKind, UploadError> {
+    let kind = match takes {
+        Takes::Books => file_kind(name)?,
+        Takes::Media => media_kind(name)?,
+    };
     if !path_fits(&folder.root, &folder.names, name) {
         return Err(UploadError::PathTooLong);
     }
@@ -488,13 +535,20 @@ fn check_name(folder: &Folder, contents: &Contents, name: &str) -> Result<Upload
 }
 
 /// The title and numbers of the book a file named `name` of `kind` is part of once in `folder`:
-/// a book file is a book of its own, a page or `ComicInfo.xml` part of its folder's.
+/// a book file is a book of its own, a page or `ComicInfo.xml` part of its folder's. A media file
+/// is no book: its title is its name.
 fn book_of(folder: &Folder, name: &str, kind: &UploadKind) -> ParsedName {
     match kind {
         UploadKind::Book(format) => parsed_name_at(&folder.path().join(name), format),
         UploadKind::Page | UploadKind::ComicInfo => {
             parsed_name_at(&folder.path(), &BookFormat::ImageComic)
         }
+        UploadKind::Media => ParsedName {
+            title: name.to_string(),
+            volume_number: None,
+            chapter_number: None,
+            page_number: None,
+        },
     }
 }
 
@@ -546,18 +600,36 @@ async fn on_disk<T: Send + 'static>(
     }
 }
 
-/// The folder of the directory `directory_id` — 404 `not_found` for no such directory — and
-/// whether the catalog holds a book of it.
-async fn directory(db: Arc<Database>, directory_id: i64) -> Result<(PathBuf, bool), AppErrors> {
+/// An added directory as an upload into it reads it.
+struct Destination {
+    root: PathBuf,
+    takes: Takes,
+    /// Whether an empty root counts as an unplugged drive's mount point: the catalog holds a book of
+    /// the directory, or the server doesn't scan it, which leaves no books to tell by.
+    guarded: bool,
+}
+
+/// The directory `directory_id` as an upload reads it: 404 `not_found` for no such directory.
+async fn directory(db: Arc<Database>, directory_id: i64) -> Result<Destination, AppErrors> {
     db.read(move |conn| {
         let directory = Database::get_entry_with_connection::<Directory>(conn, directory_id)?;
-        let book = Database::search_for_single_row_with_connection::<BookMetadata>(
-            conn,
-            &[BookDatabaseColumns::DirectoryId],
-            &[&directory_id],
-            QuerySeparator::And,
-        )?;
-        Ok((PathBuf::from(directory.path), book.is_some()))
+        let guarded = !directory.scanned
+            || Database::search_for_single_row_with_connection::<BookMetadata>(
+                conn,
+                &[BookDatabaseColumns::DirectoryId],
+                &[&directory_id],
+                QuerySeparator::And,
+            )?
+            .is_some();
+        Ok(Destination {
+            root: PathBuf::from(directory.path),
+            takes: if directory.scanned {
+                Takes::Books
+            } else {
+                Takes::Media
+            },
+            guarded,
+        })
     })
     .await
 }
@@ -570,9 +642,9 @@ pub async fn folders_at(
     path: &str,
 ) -> Result<Vec<String>, AppErrors> {
     let names = folder_names(path)?;
-    let (root, holds_books) = directory(db, directory_id).await?;
+    let destination = directory(db, directory_id).await?;
     on_disk(move || {
-        let folder = locate(&root, &names, holds_books)?;
+        let folder = locate(&destination.root, &names, destination.guarded)?;
         if !folder.exists() {
             return Err(UploadError::FolderNotFound);
         }
@@ -594,10 +666,14 @@ pub async fn preview(
         return Err(AppErrors::InvalidRequest);
     }
     let typed = folder_names(&request.folder)?;
-    let (root, holds_books) = directory(Arc::clone(&db), directory_id).await?;
+    let Destination {
+        root,
+        takes,
+        guarded,
+    } = directory(Arc::clone(&db), directory_id).await?;
     let data_folder = db.folder().to_path_buf();
     let (folder, contents, room) = on_disk(move || {
-        let folder = find_folder(&root, &typed, holds_books)?;
+        let folder = find_folder(&root, &typed, guarded)?;
         let contents = if folder.exists() {
             contents_of(&folder.deepest())?
         } else {
@@ -609,7 +685,7 @@ pub async fn preview(
     .await?;
 
     let checked: Vec<Result<(FileKind, ParsedName), UploadError>> =
-        check_names(&folder, contents, &request.names)
+        check_names(&folder, takes, contents, &request.names)
             .into_iter()
             .zip(&request.names)
             .map(|(checked, name)| {
@@ -619,6 +695,7 @@ pub async fn preview(
     let titles: HashSet<String> = checked
         .iter()
         .flatten()
+        .filter(|(kind, _)| *kind != FileKind::Media)
         .map(|(_, book)| book.title.clone())
         .collect();
     let series = db
@@ -704,8 +781,8 @@ pub struct Upload {
 }
 
 /// Stores the file `body` brings at `upload.path` inside its directory, making the folders missing
-/// on the way, and hands it to the scans of changes; answers the path it took there, `/` between
-/// the names, the existing folders spelled as the disk spells them. Nothing is ever overwritten,
+/// on the way, and hands it to the scans of changes where the server scans; answers the path it
+/// took there, `/` between the names, the existing folders spelled as the disk spells them. Nothing is ever overwritten,
 /// and a refused or broken upload leaves nothing behind.
 pub async fn store<S, E>(
     db: Arc<Database>,
@@ -721,25 +798,16 @@ where
         Some((folder, name)) => (folder_names(folder)?, name.to_string()),
         None => (Vec::new(), upload.path.clone()),
     };
-    let (root, holds_books) = directory(Arc::clone(&db), upload.directory_id).await?;
+    let destination = directory(Arc::clone(&db), upload.directory_id).await?;
+    let scanned = destination.takes == Takes::Books;
     let data_folder = db.folder().to_path_buf();
     let length = upload.length;
     let (folder, made, mut reservation) = {
         let name = name.clone();
-        on_disk(move || {
-            prepare(
-                &root,
-                &typed,
-                holds_books,
-                &name,
-                length,
-                &data_folder,
-                &RESERVED,
-            )
-        })
-        .await?
+        on_disk(move || prepare(&destination, &typed, &name, length, &data_folder, &RESERVED))
+            .await?
     };
-    let _uploading = watch.uploading(folder.path());
+    let _uploading = scanned.then(|| watch.uploading(folder.path()));
     let staging_name = format!("{STAGING_PREFIX}{}", Uuid::new_v4());
     let mut staging = Staging {
         db: Arc::clone(&db),
@@ -775,32 +843,31 @@ where
         "the admin {} uploaded {stored:?} into the directory {}",
         upload.admin_id, upload.directory_id
     );
-    if !watch.written(target.clone()) {
+    if scanned && !watch.written(target.clone()) {
         scans.queue(ScanScope::folder(folder.path()), ScanTrigger::Watcher);
     }
     Ok(stored)
 }
 
-/// Readies an upload of `length` bytes named `name` into the folders `typed` of the directory at
-/// `root`: its folder found, the name checked against it, its room taken from `reserved`, and the
-/// missing folders made — so a refused upload leaves nothing behind. Answers the folder, the
-/// folders made, and the room taken.
+/// Readies an upload of `length` bytes named `name` into the folders `typed` of `destination`: its
+/// folder found, the name checked against it, its room taken from `reserved`, and the missing
+/// folders made — so a refused upload leaves nothing behind. Answers the folder, the folders made,
+/// and the room taken.
 fn prepare(
-    root: &Path,
+    destination: &Destination,
     typed: &[String],
-    holds_books: bool,
     name: &str,
     length: u64,
     data_folder: &Path,
     reserved: &'static Reserved,
 ) -> Result<(Folder, Vec<PathBuf>, Reservation), UploadError> {
-    let folder = find_folder(root, typed, holds_books)?;
+    let folder = find_folder(&destination.root, typed, destination.guarded)?;
     let contents = if folder.exists() {
         contents_of(&folder.deepest())?
     } else {
         Contents::default()
     };
-    check_name(&folder, &contents, name)?;
+    check_name(&folder, destination.takes, &contents, name)?;
     let room = room_at(&folder.deepest(), data_folder).map_err(disk_error)?;
     let reservation = reserved.take(length, room)?;
     let made = make_folders(&folder)?;
@@ -905,9 +972,9 @@ where
     }
     staging.finish().await?;
 
-    directory(Arc::clone(db), upload.directory_id).await?;
+    let takes = directory(Arc::clone(db), upload.directory_id).await?.takes;
     let (folder, name, path) = (folder.clone(), name.to_string(), staging.path.clone());
-    let target = on_disk(move || place(&folder, &name, &path)).await?;
+    let target = on_disk(move || place(&folder, takes, &name, &path)).await?;
     staging.pending = false;
     let noted = staging.noted();
     // A note left by a failure here names a file gone already: the next start forgets it.
@@ -917,15 +984,21 @@ where
     Ok(target)
 }
 
-/// Places the finished staging file at `staging` as `name` in `folder`, under the folder's hold:
+/// Places the finished staging file at `staging` as `name` in `folder` of a directory that `takes`
+/// it, under the folder's hold:
 /// its rules and the folded names read again, as other uploads may have placed files meanwhile;
 /// the name claimed by an exclusive create, which no other writer can win as well; then the
 /// staging file renamed over the claim. Answers where it lies.
-fn place(folder: &Folder, name: &str, staging: &Path) -> Result<PathBuf, UploadError> {
+fn place(
+    folder: &Folder,
+    takes: Takes,
+    name: &str,
+    staging: &Path,
+) -> Result<PathBuf, UploadError> {
     let target = folder.path().join(name);
     {
         let _held = PLACING.hold(&folder.path());
-        check_name(folder, &contents_of(&folder.path())?, name)?;
+        check_name(folder, takes, &contents_of(&folder.path())?, name)?;
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1476,6 +1549,22 @@ mod tests {
                     .to_string_lossy()
                     .into_owned(),
                 library_id: None,
+                scanned: true,
+                created_at: SystemTime::now(),
+            })
+            .unwrap()
+    }
+
+    /// The directory at `dir`, stored as adding it unscanned stores it.
+    fn add_unscanned(temp: &TempDatabase, dir: &Path) -> i64 {
+        temp.db
+            .insert(&Directory {
+                path: fs::canonicalize(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                library_id: None,
+                scanned: false,
                 created_at: SystemTime::now(),
             })
             .unwrap()
@@ -1655,14 +1744,25 @@ mod tests {
         }
     }
 
-    /// Each name's kind as a preview answers it, or its problem's key.
+    /// Each name's kind as a preview answers it, or its problem's key, where the server scans.
     fn checked(
         folder: &Folder,
         contents: Contents,
         names: &[&str],
     ) -> Vec<Result<FileKind, &'static str>> {
+        checked_in(folder, Takes::Books, contents, names)
+    }
+
+    /// Each name's kind as a preview answers it, or its problem's key, in a directory that `takes`
+    /// files.
+    fn checked_in(
+        folder: &Folder,
+        takes: Takes,
+        contents: Contents,
+        names: &[&str],
+    ) -> Vec<Result<FileKind, &'static str>> {
         let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
-        check_names(folder, contents, &names)
+        check_names(folder, takes, contents, &names)
             .into_iter()
             .map(|checked| {
                 checked
@@ -1788,6 +1888,85 @@ mod tests {
                 Err("file_taken"),
             ],
             "a refused name takes neither its name nor the folder for books"
+        );
+    }
+
+    #[test]
+    fn a_media_file_is_one_by_its_extension_in_any_case() {
+        for name in [
+            "Berserk (1997).mkv",
+            "Berserk (1997).en.forced.SRT",
+            "S01E01.m2ts",
+            "Clip.WebM",
+            "poster.JPG",
+            "fanart.jpeg",
+            "movie.nfo",
+        ] {
+            assert!(matches!(media_kind(name), Ok(UploadKind::Media)), "{name}");
+        }
+        for (name, key) in [
+            ("Berserk v01.cbz", "not_a_media_file"),
+            ("Dune.epub", "not_a_media_file"),
+            ("notes.txt", "not_a_media_file"),
+            ("mkv", "not_a_media_file"),
+            (".hidden.mkv", "invalid_file_name"),
+            ("CON.mkv", "invalid_file_name"),
+        ] {
+            assert_eq!(media_kind(name).unwrap_err().key(), key, "{name}");
+        }
+    }
+
+    #[test]
+    fn where_the_server_does_not_scan_a_media_file_goes_anywhere_its_name_is_free() {
+        let movies = folder_at(&["Movies"], 1);
+        let beside = holding(&["Berserk v01.cbz", "001.jpg", "Other.mkv"], true, true);
+        // 6 bytes of root and 969 of folders: no room left for the staging file's name.
+        let deep = Folder {
+            root: PathBuf::from("/books"),
+            names: vec![
+                "f".repeat(255),
+                "g".repeat(255),
+                "h".repeat(255),
+                "i".repeat(200),
+            ],
+            existing: 0,
+        };
+
+        assert_eq!(
+            checked_in(
+                &folder_at(&[], 0),
+                Takes::Media,
+                Contents::default(),
+                &["Berserk (1997).mkv", "Berserk (1997).en.srt", "poster.jpg"]
+            ),
+            [Ok(FileKind::Media); 3],
+            "in the root, where a scanned directory takes no image"
+        );
+        assert_eq!(
+            checked_in(
+                &movies,
+                Takes::Media,
+                beside,
+                &[
+                    "Berserk.mkv",
+                    "other.MKV",
+                    "Berserk v02.cbz",
+                    "002.jpg",
+                    "BERSERK.mkv"
+                ]
+            ),
+            [
+                Ok(FileKind::Media),
+                Err("file_taken"),
+                Err("not_a_media_file"),
+                Ok(FileKind::Media),
+                Err("file_taken"),
+            ],
+            "beside book files and pages; a name taken on disk, or by one sent before"
+        );
+        assert_eq!(
+            checked_in(&deep, Takes::Media, Contents::default(), &["a.mkv"]),
+            [Err("path_too_long")]
         );
     }
 
@@ -2169,6 +2348,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_preview_where_the_server_does_not_scan_names_media_files_without_a_series() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write("Movies/Berserk (1997)/Berserk (1997).mkv", b"mkv");
+        let directory = add_unscanned(&temp, dir.path());
+
+        let shown = preview(
+            Arc::clone(&temp.db),
+            directory,
+            request(
+                "movies/Berserk (1997)/Extras",
+                &[
+                    "Trailer.mp4",
+                    "Berserk v01.cbz",
+                    "trailer.MP4",
+                    "poster.jpg",
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(shown.folder, "Movies/Berserk (1997)/Extras");
+        assert_eq!(shown.new_folders, ["Extras"]);
+        assert_eq!(
+            shown.files,
+            [
+                accepted("Trailer.mp4", FileKind::Media, "Trailer.mp4", None, None),
+                FilePreview::Refused {
+                    name: "Berserk v01.cbz".to_string(),
+                    problem: "not_a_media_file",
+                },
+                FilePreview::Refused {
+                    name: "trailer.MP4".to_string(),
+                    problem: "file_taken",
+                },
+                accepted("poster.jpg", FileKind::Media, "poster.jpg", None, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_the_server_does_not_scan_takes_nothing_while_its_root_is_empty() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        fs::create_dir_all(dir.path().join("Mount")).unwrap();
+        let directory = add_unscanned(&temp, &dir.path().join("Mount"));
+        let video = || futures::stream::iter([Ok::<_, io::Error>(Bytes::from_static(b"video"))]);
+
+        let refused = [
+            folders_at(Arc::clone(&temp.db), directory, "")
+                .await
+                .unwrap_err(),
+            preview(
+                Arc::clone(&temp.db),
+                directory,
+                request("Movies", &["Berserk.mkv"]),
+            )
+            .await
+            .unwrap_err(),
+            store(
+                Arc::clone(&temp.db),
+                FolderWatch::off(),
+                ScanJobs::without_worker(),
+                upload_of(directory, "Movies/Berserk.mkv", 5),
+                video(),
+            )
+            .await
+            .unwrap_err(),
+        ];
+
+        for error in refused {
+            assert_eq!(key_of(error), "directory_unavailable");
+        }
+        assert!(!dir.path().join("Mount/Movies").exists(), "no folder made");
+        dir.write("Mount/Movies/Other.mkv", b"mkv");
+        assert_eq!(
+            folders_at(Arc::clone(&temp.db), directory, "")
+                .await
+                .unwrap(),
+            ["Movies"],
+            "a drive plugged in"
+        );
+    }
+
+    #[tokio::test]
     async fn the_folders_of_a_missing_folder_are_not_found() {
         let dir = TempDir::new();
         let temp = TempDatabase::open();
@@ -2288,7 +2553,7 @@ mod tests {
 
         let new = staged(&root.join("Berserk"), b"new");
         assert_eq!(
-            place(&folder, "Berserk v02.cbz", &new).unwrap(),
+            place(&folder, Takes::Books, "Berserk v02.cbz", &new).unwrap(),
             root.join("Berserk/Berserk v02.cbz")
         );
         assert_eq!(
@@ -2299,7 +2564,7 @@ mod tests {
 
         let again = staged(&root.join("Berserk"), b"again");
         assert!(matches!(
-            place(&folder, "berserk V01.CBZ", &again),
+            place(&folder, Takes::Books, "berserk V01.CBZ", &again),
             Err(UploadError::FileTaken)
         ));
         assert_eq!(
@@ -2308,7 +2573,7 @@ mod tests {
         );
         assert!(
             matches!(
-                place(&folder, "001.jpg", &again),
+                place(&folder, Takes::Books, "001.jpg", &again),
                 Err(UploadError::FolderHoldsBooks)
             ),
             "the folder's rules are read again"
@@ -2509,6 +2774,45 @@ mod tests {
             "every byte, in order"
         );
         assert!(notes(&temp).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_where_the_server_does_not_scan_is_placed_and_handed_to_no_scan() {
+        let dir = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write("Movies/Other (2001)/Other (2001).mkv", b"mkv");
+        let unscanned = add_unscanned(&temp, &dir.path().join("Movies"));
+        dir.write("Books/Berserk/Berserk v01.cbz", b"cbz");
+        let scanned = add_directory(&temp, &dir.path().join("Books"));
+        let scans = ScanJobs::without_worker();
+        let upload = |directory, path: &str, bytes: &'static [u8]| {
+            store(
+                Arc::clone(&temp.db),
+                FolderWatch::off(),
+                scans.clone(),
+                upload_of(directory, path, bytes.len()),
+                futures::stream::iter([Ok::<_, io::Error>(Bytes::from_static(bytes))]),
+            )
+        };
+
+        let stored = upload(unscanned, "berserk (1997)/Berserk (1997).mkv", b"video")
+            .await
+            .unwrap();
+
+        assert_eq!(stored, "berserk (1997)/Berserk (1997).mkv");
+        assert_eq!(
+            fs::read(dir.path().join("Movies/berserk (1997)/Berserk (1997).mkv")).unwrap(),
+            b"video"
+        );
+        assert!(notes(&temp).is_empty());
+        assert!(scans.status().pending.is_none(), "no scan to hand it to");
+        upload(scanned, "Berserk/Berserk v02.cbz", b"cbz")
+            .await
+            .unwrap();
+        assert!(
+            scans.status().pending.is_some(),
+            "a scanned directory's upload is scanned"
+        );
     }
 
     #[tokio::test]

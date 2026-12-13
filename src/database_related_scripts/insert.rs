@@ -116,11 +116,13 @@ impl Insert for Invite {
 
 impl Insert for Directory {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
-        let query = "INSERT INTO directories (path, library_id, created_at) VALUES (?1, ?2, ?3)";
+        let query = "INSERT INTO directories (path, library_id, scanned, created_at) \
+            VALUES (?1, ?2, ?3, ?4)";
 
         let params = params![
             self.path,
             self.library_id,
+            self.scanned,
             convert_system_time_to_unix_time(self.created_at)
         ];
 
@@ -534,24 +536,27 @@ mod tests {
         let with_library = Directory {
             path: "/books/manga".to_string(),
             library_id: Some(library_id),
+            scanned: true,
             created_at: at(1_700_000_000),
         };
         let without = Directory {
-            path: "/books/novels".to_string(),
+            path: "/media/movies".to_string(),
             library_id: None,
+            scanned: false,
             created_at: at(1_700_000_060),
         };
         let first = Database::insert_with_connection(&conn, &with_library).unwrap();
         let second = Database::insert_with_connection(&conn, &without).unwrap();
 
         let stored = Database::get_all_entries_with_connection::<Directory>(&conn).unwrap();
-        let found: Vec<(i64, &str, Option<i64>, SystemTime)> = stored
+        let found: Vec<(i64, &str, Option<i64>, bool, SystemTime)> = stored
             .iter()
             .map(|row| {
                 (
                     row.id,
                     row.data.path.as_str(),
                     row.data.library_id,
+                    row.data.scanned,
                     row.data.created_at,
                 )
             })
@@ -559,8 +564,14 @@ mod tests {
         assert_eq!(
             found,
             [
-                (first, "/books/manga", Some(library_id), at(1_700_000_000)),
-                (second, "/books/novels", None, at(1_700_000_060)),
+                (
+                    first,
+                    "/books/manga",
+                    Some(library_id),
+                    true,
+                    at(1_700_000_000)
+                ),
+                (second, "/media/movies", None, false, at(1_700_000_060)),
             ]
         );
     }
