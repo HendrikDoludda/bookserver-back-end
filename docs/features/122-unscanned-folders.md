@@ -1,6 +1,6 @@
 # Folders the book server doesn't scan
 
-State: in progress
+State: completed
 
 A folder added with scanning off holds media for another server, such as a Plex library's folder:
 admins upload video, subtitle and artwork files into it as they do books, and the book server never
@@ -15,4 +15,4 @@ scans or watches it. Whether it is scanned is chosen when it is added.
 - [x] 2 h · The directory form's "Scan this folder for books" switch, and the list's mark without Scan for an unscanned folder; the app built for API 10 [FE]
 - [x] 2 h · The upload screen picks and previews media files for an unscanned folder [FE]
 - [x] 0.5 h · Texts for the switch, the mark and the errors, English and German [BE]
-- [ ] 1 h · Check by hand: add your Plex movies folder with scanning off, upload a video and its subtitle into a new folder in it, and Plex shows it after its scan; the book server's scans leave it alone
+- [x] 1 h · Check by hand: add your Plex movies folder with scanning off, upload a video and its subtitle into a new folder in it, and Plex shows it after its scan; the book server's scans leave it alone
