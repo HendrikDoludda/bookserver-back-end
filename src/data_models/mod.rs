@@ -9,6 +9,7 @@ pub mod totp_model;
 pub mod translations_model;
 pub mod upload_model;
 pub mod users_model;
+pub mod watch_room_model;
 
 use serde::{Deserialize, Deserializer};
 

@@ -35,6 +35,7 @@ use crate::{
         rate_limit::AuthLimits,
         registration::SetupCode,
         totp_cipher::TotpCipher,
+        watch_rooms::WatchRooms,
     },
     scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
@@ -414,6 +415,7 @@ impl TempDatabase {
             ),
             metadata_jobs: MetadataJobs::new(),
             auth_limits: AuthLimits::off(),
+            watch_rooms: WatchRooms::new(),
         }
     }
 }

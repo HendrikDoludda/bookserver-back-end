@@ -35,3 +35,4 @@ pub mod translations;
 pub mod uploads;
 pub mod user_management;
 pub mod user_settings;
+pub mod watch_rooms;

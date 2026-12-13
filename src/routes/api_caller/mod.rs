@@ -15,3 +15,4 @@ pub mod settings;
 pub mod totp;
 pub mod uploads;
 pub mod users;
+pub mod watch_rooms;

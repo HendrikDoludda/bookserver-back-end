@@ -491,6 +491,7 @@ mod tests {
             Err(AppErrors::Upload(_)) => "upload error",
             Err(AppErrors::Scan(_)) => "scan error",
             Err(AppErrors::Metadata(_)) => "metadata error",
+            Err(AppErrors::WatchRoom(_)) => "watch room error",
             Err(AppErrors::Database(_)) => "database error",
             Err(AppErrors::InvalidRequest) => "invalid request",
         }

@@ -21,6 +21,7 @@ use bookserver_backend::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERV
 use bookserver_backend::routes::registration::SetupCode;
 use bookserver_backend::routes::totp_cipher::TotpCipher;
 use bookserver_backend::routes::uploads;
+use bookserver_backend::routes::watch_rooms::{self, WatchRooms};
 use bookserver_backend::scanner::cover_image_retriever::{bind_pdfium, Covers};
 use bookserver_backend::scanner::folder_watch::FolderWatch;
 use bookserver_backend::scanner::scan_jobs::ScanJobs;
@@ -139,6 +140,8 @@ async fn main() -> anyhow::Result<()> {
 
     let auth_limits = AuthLimits::new(AUTH_PACE);
     tokio::spawn(auth_limits.clone().sweep_every(SWEEP_INTERVAL));
+    let watch_rooms = WatchRooms::new();
+    tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
 
     let state = AppState {
         db,
@@ -152,6 +155,7 @@ async fn main() -> anyhow::Result<()> {
         metadata,
         metadata_jobs: MetadataJobs::new(),
         auth_limits,
+        watch_rooms,
     };
 
     let stopped = start_server(state, listen_address, admin_page.as_deref(), certificate)

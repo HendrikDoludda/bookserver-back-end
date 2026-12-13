@@ -60,6 +60,11 @@
   "review_read": "Kritik lesen",
   "review_rotten": "Faul",
   "reviews": "Kritiken",
+  "room_code": "Raumcode",
+  "room_code_unknown": "Kein offener Raum hat diesen Code.",
+  "room_join": "Beitreten",
+  "room_server_missing": "Dieser Raum spielt von {server}. Füge diesen Server zuerst hinzu und tritt dann erneut bei.",
+  "room_server_signed_out": "Dieser Raum spielt von {server}. Melde dich dort zuerst erneut an und tritt dann erneut bei.",
   "season": "Staffel",
   "season_empty": "Noch keine Folgen in dieser Staffel.",
   "season_episode": "Staffel {season}, Folge {number}",
@@ -76,6 +81,8 @@
   "signed_out_by_server": "Der Server hat die Anmeldung der App beendet. Melde dich in den Einstellungen erneut an.",
   "sort_rating": "Bewertung",
   "username": "Benutzername",
+  "watch_together": "Gemeinsam schauen",
+  "watch_together_join": "Gemeinsam schauen beitreten",
   "watched": "Gesehen",
   "written_by": "Drehbuch: {names}"
 }

@@ -832,6 +832,29 @@ impl TranslationError {
     }
 }
 
+/// Starting, joining and steering a watch room.
+#[derive(Error, Debug)]
+pub enum WatchRoomError {
+    #[error("No open room has this code or id, or the caller isn't in it")]
+    NotFound,
+    #[error("The room has as many members as it takes")]
+    Full,
+    #[error("Too many wrong room codes; try again after `retry_after`")]
+    TooManyCodes { retry_after: Duration },
+}
+
+impl WatchRoomError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            WatchRoomError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            WatchRoomError::Full => (StatusCode::CONFLICT, "room_full"),
+            WatchRoomError::TooManyCodes { .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, "too_many_room_codes")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum AppErrors {
     #[error(transparent)]
@@ -860,6 +883,8 @@ pub enum AppErrors {
     Scan(#[from] ScanError),
     #[error(transparent)]
     Metadata(#[from] MetadataError),
+    #[error(transparent)]
+    WatchRoom(#[from] WatchRoomError),
     #[error("The request's body, path or query could not be read")]
     InvalidRequest,
 }
@@ -880,6 +905,7 @@ impl AppErrors {
             AppErrors::Upload(err) => err.status_and_key(),
             AppErrors::Scan(err) => err.status_and_key(),
             AppErrors::Metadata(err) => err.status_and_key(),
+            AppErrors::WatchRoom(err) => err.status_and_key(),
             AppErrors::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
         }
     }
@@ -889,7 +915,10 @@ impl AppErrors {
         match self {
             AppErrors::Authentication(AuthenticationError::TooManyAttempts { retry_after })
             | AppErrors::Email(EmailErrors::TestMailTooSoon { retry_after })
-            | AppErrors::Metadata(MetadataError::RateLimited { retry_after }) => Some(*retry_after),
+            | AppErrors::Metadata(MetadataError::RateLimited { retry_after })
+            | AppErrors::WatchRoom(WatchRoomError::TooManyCodes { retry_after }) => {
+                Some(*retry_after)
+            }
             _ => None,
         }
     }
@@ -1466,6 +1495,24 @@ mod tests {
                 "not_found",
             ),
             (
+                WatchRoomError::NotFound.into(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                WatchRoomError::Full.into(),
+                StatusCode::CONFLICT,
+                "room_full",
+            ),
+            (
+                WatchRoomError::TooManyCodes {
+                    retry_after: Duration::from_secs(6),
+                }
+                .into(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_room_codes",
+            ),
+            (
                 AppErrors::InvalidRequest,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -1563,9 +1610,10 @@ mod tests {
             (Duration::from_millis(1500), "2"),
             (Duration::from_millis(1), "1"),
         ] {
-            let errors: [AppErrors; 2] = [
+            let errors: [AppErrors; 3] = [
                 AuthenticationError::TooManyAttempts { retry_after }.into(),
                 EmailErrors::TestMailTooSoon { retry_after }.into(),
+                WatchRoomError::TooManyCodes { retry_after }.into(),
             ];
             for error in errors {
                 let label = error.to_string();
