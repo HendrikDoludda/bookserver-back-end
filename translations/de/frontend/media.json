@@ -6,6 +6,13 @@
   "address_path": "Lass den Pfad weg: Die Adresse endet nach dem Namen und Port des Servers.",
   "book_server_address": "Das ist die Adresse deines Buchservers. Gib die deines Medienservers ein.",
   "cast": "Besetzung & Stab",
+  "collection_count": {
+    "one": "{count} Titel",
+    "other": "{count} Titel"
+  },
+  "collection_empty": "Noch nichts in dieser Sammlung.",
+  "collections": "Sammlungen",
+  "collections_empty": "Diese Bibliothek hat keine Sammlungen.",
   "continue_watching": "Weiterschauen",
   "credentials_refused": "Der Server hat den Benutzernamen oder das Passwort abgelehnt.",
   "directed_by": "Regie: {names}",
@@ -31,6 +38,10 @@
   "mark_not_saved": "Der Medienserver hat die Markierung nicht übernommen.",
   "mark_unwatched": "Als nicht gesehen markieren",
   "mark_watched": "Als gesehen markieren",
+  "movie_count": {
+    "one": "{count} Film",
+    "other": "{count} Filme"
+  },
   "none": "Schau dir die Filme und Serien auf deinem Plex-, Jellyfin- oder Emby-Server an: Füge ihn hier hinzu.",
   "not_a_media_server": "Unter dieser Adresse gibt es keinen Jellyfin- oder Emby-Server.",
   "not_that_server": "Unter dieser Adresse antwortet ein anderer Server, nicht {name}.",
@@ -70,6 +81,10 @@
   "season_episode": "Staffel {season}, Folge {number}",
   "season_watched": "{watched} von {episodes} gesehen",
   "servers": "Medienserver",
+  "show_count": {
+    "one": "{count} Serie",
+    "other": "{count} Serien"
+  },
   "show_empty": "Noch keine Staffeln in dieser Serie.",
   "show_unwatched": "Nicht gesehen",
   "show_watched": "Gesehen",

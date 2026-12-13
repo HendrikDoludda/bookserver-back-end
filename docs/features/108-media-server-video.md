@@ -72,6 +72,12 @@ detection and transcoding; the book server isn't involved.
 - [x] 0.5 h · Texts for the show and item pages, Cast and Reviews, English and German [BE]
 - [x] 0.5 h · Texts for marking watched and the library's sort and filter sheet, English and German [BE]
 - [x] 1 h · Texts for the player's volume, panel, chapters, ⋮ menu and Next episode, English and German [BE]
+- [x] 3 h · Plex: a library's collections (`/library/sections/{id}/collections`) and a collection's movies or shows in its own order (`/library/collections/{id}/children`), both paged; Jellyfin and Emby answer none; fixtures recorded from plex108 [FE]
+- [x] 4.5 h · A Plex library's Collections button, shown while the library has some: the collections as posters with their count; one opens its movies or shows, which open, play and are marked watched as in the library [FE]
+- [x] 0.5 h · Texts for a library's collections, English and German [BE]
+- [x] 0.5 h · The sidebar's rows under a server's heading — its libraries, or why it has none — one step further in than the heading, which stays where it is [FE]
+- [x] 0.25 h · The mouse pointer over the player hides with its controls and comes back with them [FE]
+- [x] 0.5 h · The seek bar's preview shows only the film's picture, drawn from its own texture: as a media_kit `Video` inside the controls it drew the player's controls into itself [FE]
 - [x] 2 h · Check by hand on Plex and Jellyfin: sign in, browse, play an MKV with subtitles, switch tracks, fullscreen, skip an intro, stop and resume on another device at the same place; a lower quality picked mid-play continues at the same place, shows as a transcode on the server's dashboard, and the next item plays at it too; the sidebar's groups fold and stay folded after a restart; Sign out deletes the media servers
 - [x] 0.5 h · Check by hand on Emby: the same
 - [x] 1 h · Check by hand on the Android phone, the iPhone (sound with the silent switch on), the Windows PC and a Linux desktop: an item plays and the screen stays on
@@ -79,3 +85,4 @@ detection and transcoding; the book server isn't involved.
 - [x] 1 h · Check by hand on your servers: volume, the Audio & subtitles panel and its offsets, chapters, Info, Speed, Next episode
 - [x] 1 h · Check by hand on your servers, at home and away: seek-bar previews on a desktop and a phone, how long a picture takes, and only the time in a converted stream
 - [ ] 0.5 h · Check by hand: a Plex video plays in the app away from home — on mobile data or another network — or, if Plex refuses a third-party app there, what the player says
+- [ ] 0.5 h · Check by hand on your Plex: a library's Collections, a collection's items in its own order, playing from one

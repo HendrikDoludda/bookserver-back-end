@@ -13,6 +13,17 @@
   "@book_server_address": "Under the address field when the address typed is the book server's own.",
   "cast": "Cast & crew",
   "@cast": "The tab on a movie's, a show's or an episode's page with its actors, guest stars, directors, writers and producers.",
+  "collection_count": {
+    "one": "{count} item",
+    "other": "{count} items",
+    "@other": "Under a collection's poster on a media library's Collections screen: how many movies or shows it holds."
+  },
+  "collection_empty": "Nothing in this collection yet.",
+  "@collection_empty": "A collection's screen when it holds no movie or show.",
+  "collections": "Collections",
+  "@collections": "The button in a media library's top bar, shown while the library has collections, and the title of the screen it opens.",
+  "collections_empty": "This library has no collections.",
+  "@collections_empty": "A media library's Collections screen when the library has none.",
   "continue_watching": "Continue watching",
   "@continue_watching": "Heading of the row on Home, under a media server's name, of what the user stopped in and the episodes they watch next.",
   "credentials_refused": "The server refused the username or the password.",
@@ -60,6 +71,11 @@
   "@mark_unwatched": "In the menu a long press on a movie, a show or an episode opens.",
   "mark_watched": "Mark as watched",
   "@mark_watched": "In the menu a long press on a movie, a show or an episode opens; a show is marked with every episode.",
+  "movie_count": {
+    "one": "{count} movie",
+    "other": "{count} movies",
+    "@other": "At the top of a movie library's screen: how many movies it lists, with the filters chosen."
+  },
   "none": "Watch the movies and shows on your Plex, Jellyfin or Emby server: add it here.",
   "@none": "Settings: under the Media servers heading while none is added.",
   "not_a_media_server": "There's no Jellyfin or Emby server at this address.",
@@ -134,6 +150,11 @@
   "@season_watched": "Beside a season in a show's season menu: how many of its episodes the user watched.",
   "servers": "Media servers",
   "@servers": "Settings: heading of the section with the Plex, Jellyfin and Emby servers the app plays video from.",
+  "show_count": {
+    "one": "{count} show",
+    "other": "{count} shows",
+    "@other": "At the top of a show library's screen: how many shows it lists, with the filters chosen."
+  },
   "show_empty": "No seasons in this show yet.",
   "@show_empty": "On a show's page when the server has no season of it.",
   "show_unwatched": "Not watched",

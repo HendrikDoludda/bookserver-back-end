@@ -20,4 +20,4 @@ code.
 - [x] 2 h · Joining from Home with a code: the room's media server matched to one signed in, else why not [FE]
 - [x] 2 h · The room chip in the player: the code, the members ready or loading, Leave; playing on alone once the room ends [FE]
 - [x] 1 h · Texts for watching together and its errors, English and German [BE]
-- [ ] 4 h · Check by hand with two accounts on two devices: start, join with the code, pause, seek and skip from either side, Next episode moves both, a slow device catches up, Leave, the server's stop ends the room
+- [x] 4 h · Check by hand with two accounts on two devices: start, join with the code, pause, seek and skip from either side, Next episode moves both, a slow device catches up, Leave, the server's stop ends the room
