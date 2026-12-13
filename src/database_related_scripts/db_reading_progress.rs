@@ -168,6 +168,30 @@ pub fn started(
     ))
 }
 
+/// The book of the series in which the user reached a place last; none while they reached none
+/// there. A book marked by hand alone counts as unread here.
+pub fn last_read_in_series(
+    conn: &Connection,
+    user_id: i64,
+    series_id: i64,
+) -> Result<Option<i64>, DatabaseError> {
+    conn.query_row(
+        "SELECT reading_progress.book_id FROM reading_progress \
+         JOIN books ON books.id = reading_progress.book_id \
+         WHERE reading_progress.user_id = ?1 AND books.series = ?2 \
+         AND reading_progress.last_read_at IS NOT NULL \
+         ORDER BY reading_progress.last_read_at DESC, reading_progress.book_id LIMIT 1",
+        params![user_id, series_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(logged(
+        "reading",
+        "reading_progress",
+        DatabaseError::QueryFailure,
+    ))
+}
+
 /// How many books of each series in the library the user finished, by series id; a series they
 /// finished none of is absent.
 pub fn finished_per_series_in_library(
@@ -651,5 +675,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(order(&conn), [read_offline, read_online]);
+    }
+
+    #[test]
+    fn a_series_last_read_book_is_the_user_s_latest_place_there_never_a_mark_alone() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let berserk = insert_series(&conn, "Berserk");
+        let monster = insert_series(&conn, "Monster");
+        let first = insert_book(&conn, berserk, "/books/Berserk v01.cbz");
+        let second = insert_book(&conn, berserk, "/books/Berserk v02.cbz");
+        let elsewhere = insert_book(&conn, monster, "/books/Monster v01.cbz");
+        let last = |conn: &Connection| last_read_in_series(conn, alice, berserk).unwrap();
+        assert_eq!(last(&conn), None);
+
+        save(&conn, alice, first, None, Some(true), 1_000).unwrap();
+        assert_eq!(last(&conn), None, "a mark set by hand is no place");
+
+        save(&conn, alice, second, place(3, 9), None, 1_000).unwrap();
+        save(&conn, alice, first, place(8, 9), Some(true), 900).unwrap();
+        assert_eq!(last(&conn), Some(second));
+
+        save(&conn, alice, first, place(8, 9), None, 1_100).unwrap();
+        save(&conn, bob, second, place(5, 9), None, 1_200).unwrap();
+        save(&conn, alice, elsewhere, place(1, 9), None, 1_300).unwrap();
+        assert_eq!(
+            last(&conn),
+            Some(first),
+            "neither another user's place nor another series' counts"
+        );
+        assert_eq!(
+            last_read_in_series(&conn, bob, berserk).unwrap(),
+            Some(second)
+        );
     }
 }

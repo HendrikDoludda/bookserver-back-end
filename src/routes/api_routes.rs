@@ -33,14 +33,15 @@ use crate::{
         library::{
             add_chapter, add_checkpoint, add_library, add_series_to_library, choose_library_cover,
             choose_series_cover, clear_library_reading_mode, delete_chapter, delete_checkpoint,
-            delete_library, delete_series, get_cover, get_libraries, get_library_authors,
-            get_library_tags, get_next_book, get_page, get_pages, get_progress, get_series,
-            get_series_children, get_series_in_library, list_chapters, list_checkpoints,
-            list_series, merge_series, plan_series, planned_series, remove_series_from_library,
-            remove_series_score, request_file, reset_library_cover, reset_series_cover,
-            retrieve_metadata, save_progress, search_catalog, set_library_reading_mode,
-            set_reading_mode, set_series_score, started_books, unplan_series, update_book,
-            update_chapter, update_checkpoint, update_library, update_series,
+            delete_library, delete_series, get_cover, get_current_book, get_libraries,
+            get_library_authors, get_library_tags, get_next_book, get_page, get_pages,
+            get_progress, get_series, get_series_children, get_series_in_library, list_chapters,
+            list_checkpoints, list_series, merge_series, plan_series, planned_series,
+            remove_series_from_library, remove_series_score, request_file, reset_library_cover,
+            reset_series_cover, retrieve_metadata, save_progress, search_catalog,
+            set_library_reading_mode, set_reading_mode, set_series_score, started_books,
+            unplan_series, update_book, update_chapter, update_checkpoint, update_library,
+            update_series,
         },
         locales::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
@@ -136,6 +137,7 @@ pub fn set_up_routes() -> Router<AppState> {
             get(get_series).patch(update_series).delete(delete_series),
         )
         .route("/series/{id}/books", get(get_series_children))
+        .route("/series/{id}/current_book", get(get_current_book))
         .route("/series/{id}/checkpoints", get(list_checkpoints))
         .route("/series/{id}/merges", post(merge_series))
         .route(
@@ -2985,6 +2987,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_series_current_book_is_the_one_the_caller_is_on_with_their_progress() {
+        let temp = TempDatabase::open();
+        let (series, empty, [v1, v2, v3]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('Berserk')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                conn.execute("INSERT INTO series (name) VALUES ('Empty')", [])
+                    .unwrap();
+                let empty = conn.last_insert_rowid();
+                let book = |volume: i64| {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         volume_number, series) \
+                         VALUES ('Berserk', 'Unknown Author', 'cbz', 'Unknown', '', ?1, ?2, ?3)",
+                        rusqlite::params![format!("/books/Berserk v{volume}.cbz"), volume, series],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                // Added out of reading order.
+                let v3 = book(3);
+                let v1 = book(1);
+                let v2 = book(2);
+                Ok((series, empty, [v1, v2, v3]))
+            })
+            .unwrap();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let current = |series: i64, token: &str| {
+            let uri = format!("/api/v1/series/{series}/current_book");
+            let (app, token) = (app.clone(), token.to_string());
+            async move {
+                let (status, _, body) = call(&app, authorized("GET", &uri, &token, None)).await;
+                assert_eq!(status, StatusCode::OK, "{uri}");
+                json(&body)
+            }
+        };
+        let progress = |book: i64, token: &str, change: serde_json::Value| {
+            let uri = format!("/api/v1/books/{book}/progress");
+            let (app, token) = (app.clone(), token.to_string());
+            async move {
+                let (status, _, _) =
+                    call(&app, authorized("PATCH", &uri, &token, Some(change))).await;
+                assert_eq!(status, StatusCode::OK);
+            }
+        };
+
+        let on = current(series, &alice).await;
+        assert_eq!(on["id"], v1, "never read");
+        assert_eq!(
+            on["progress"],
+            serde_json::json!({ "position": null, "total": null, "finished": false })
+        );
+
+        progress(v1, &bob, serde_json::json!({ "finished": true })).await;
+        assert_eq!(
+            current(series, &bob).await["id"],
+            v2,
+            "marked by hand alone"
+        );
+        assert_eq!(
+            current(series, &alice).await["id"],
+            v1,
+            "another user's place"
+        );
+
+        let place = |position: i64, read_at: i64| serde_json::json!({ "position": position, "total": 10, "read_at": read_at });
+        progress(v1, &alice, place(4, 1_000)).await;
+        let on = current(series, &alice).await;
+        assert_eq!(
+            (&on["id"], &on["progress"]["position"]),
+            (&v1.into(), &4.into())
+        );
+
+        let mut finished = place(9, 1_100);
+        finished["finished"] = true.into();
+        progress(v1, &alice, finished).await;
+        assert_eq!(current(series, &alice).await["id"], v2, "just finished one");
+
+        progress(v2, &alice, serde_json::json!({ "finished": true })).await;
+        assert_eq!(
+            current(series, &alice).await["id"],
+            v3,
+            "past one marked by hand"
+        );
+
+        let mut finished = place(9, 1_200);
+        finished["finished"] = true.into();
+        progress(v3, &alice, finished).await;
+        let on = current(series, &alice).await;
+        assert_eq!(on["id"], v1, "all finished");
+        assert_eq!(on["progress"]["finished"], true);
+
+        assert_eq!(current(empty, &alice).await, serde_json::Value::Null);
+        let unknown = format!("/api/v1/series/{}/current_book", empty + 1);
+        let (status, _, body) = call(&app, authorized("GET", &unknown, &alice, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
+    }
+
+    #[tokio::test]
     async fn a_browse_list_refuses_an_order_a_filter_or_a_page_it_does_not_know() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
@@ -5827,6 +5933,7 @@ mod tests {
         ("PATCH", "/api/v1/series/1"),
         ("DELETE", "/api/v1/series/1"),
         ("GET", "/api/v1/series/1/books"),
+        ("GET", "/api/v1/series/1/current_book"),
         ("POST", "/api/v1/series/1/merges"),
         ("PUT", "/api/v1/series/1/cover"),
         ("DELETE", "/api/v1/series/1/cover"),

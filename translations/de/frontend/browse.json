@@ -27,6 +27,8 @@
   "checkpoints": "Checkpoints",
   "checkpoints_none": "Diese Serie hat noch keine Checkpoints.",
   "clear_filters": "Filter zurücksetzen",
+  "continue_none": "Diese Reihe hat keine Bücher zum Lesen.",
+  "continue_series": "Weiterlesen",
   "details_from": "Details von {provider}",
   "download": "Herunterladen",
   "download_cancel": "Download abbrechen",

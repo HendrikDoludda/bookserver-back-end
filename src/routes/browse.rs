@@ -1,6 +1,7 @@
 //! What the browse lists show — a library's series, a series' books — filtered, ordered and cut to
 //! the page a request asks for; the tags and authors a library's series can be filtered by; what is
-//! known about one series or one book; and the book that follows a book in its series.
+//! known about one series or one book; the book that follows a book in its series; and the book
+//! of a series a user is on.
 
 use std::{
     cmp::Ordering,
@@ -269,6 +270,44 @@ pub async fn next_book(
         .into_iter()
         .skip_while(|book| book.id != book_id)
         .nth(1))
+}
+
+/// The book of the series `user_id` is on, as `GET /series/{id}/books` lists it with their
+/// progress ([`book_on`]); none for a series without books, 404 `not_found` for one that doesn't
+/// exist.
+pub async fn current_book(
+    db: Arc<Database>,
+    user_id: i64,
+    series_id: i64,
+) -> Result<Option<WithId<SeriesBook>>, AppErrors> {
+    let last_read = Arc::clone(&db)
+        .read(move |conn| {
+            Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+            Ok(db_reading_progress::last_read_in_series(
+                conn, user_id, series_id,
+            )?)
+        })
+        .await?;
+    // The whole list, so "after" means after in the order the series' list shows.
+    let books = books_of_series(db, user_id, series_id, BookListQuery::default()).await?;
+    Ok(book_on(books, last_read))
+}
+
+/// Of a series' `books` in list order, the one the user is on: the book they read last while
+/// unfinished, else the first unfinished one after it — from the start when they read none in
+/// the series — else the first.
+fn book_on(books: Vec<WithId<SeriesBook>>, last_read: Option<i64>) -> Option<WithId<SeriesBook>> {
+    let unfinished = |book: &WithId<SeriesBook>| !book.data.progress.finished;
+    let on = match last_read.and_then(|last| books.iter().position(|book| book.id == last)) {
+        Some(at) if unfinished(&books[at]) => Some(at),
+        Some(at) => books
+            .iter()
+            .skip(at + 1)
+            .position(unfinished)
+            .map(|after| at + 1 + after),
+        None => books.iter().position(unfinished),
+    };
+    books.into_iter().nth(on.unwrap_or(0))
 }
 
 /// A series as `GET /series/{id}` answers it — its summary, how many of its books the user
@@ -980,6 +1019,43 @@ mod tests {
         assert!(!with(3, 2));
         assert!(!with(3, 0));
         assert!(!with(0, 0), "a series without books is never finished");
+    }
+
+    #[test]
+    fn the_book_you_are_on_is_the_last_read_unfinished_else_the_next_unfinished_else_the_first() {
+        // Books 1 to 4 in list order, the ids in `finished` finished.
+        let on = |finished: &[i64], last_read: Option<i64>| {
+            let books = (1..=4)
+                .map(|id| {
+                    let mut one = book(id, &format!("v{id}"));
+                    one.data.progress.finished = finished.contains(&id);
+                    one
+                })
+                .collect();
+            book_on(books, last_read).map(|book| book.id)
+        };
+
+        assert_eq!(on(&[], None), Some(1), "never read");
+        assert_eq!(on(&[1], Some(2)), Some(2), "in the middle of one");
+        assert_eq!(on(&[1, 2], Some(2)), Some(3), "just finished one");
+        assert_eq!(
+            on(&[1, 2, 3], Some(2)),
+            Some(4),
+            "past those marked by hand"
+        );
+        assert_eq!(on(&[1, 2], None), Some(3), "marked by hand alone");
+        assert_eq!(on(&[1, 2, 3, 4], Some(4)), Some(1), "all finished");
+        assert_eq!(
+            on(&[2, 3, 4], Some(2)),
+            Some(1),
+            "nothing unfinished after it"
+        );
+        assert_eq!(
+            on(&[], Some(99)),
+            Some(1),
+            "read last in a book now elsewhere"
+        );
+        assert_eq!(book_on(vec![], Some(1)).map(|book| book.id), None);
     }
 
     #[test]

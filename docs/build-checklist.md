@@ -4,7 +4,7 @@
 |---|---|---|---|
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
 | Video from Plex, Jellyfin and Emby | F1 | in progress | [108-media-server-video](features/108-media-server-video.md) |
-| Continue from a card | F1 | not started | [120-continue-from-a-card](features/120-continue-from-a-card.md) |
+| Continue from a card | F1 | in progress | [120-continue-from-a-card](features/120-continue-from-a-card.md) |
 | Folders the book server doesn't scan | F1 | not started | [122-unscanned-folders](features/122-unscanned-folders.md) |
 | Watch together | F1 | not started | [121-watch-together](features/121-watch-together.md) |
 | Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
