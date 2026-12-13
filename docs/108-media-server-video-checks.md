@@ -1,0 +1,34 @@
+# 108 · Video from Plex, Jellyfin and Emby — checks
+
+- [ ] Settings → Media servers → Add media server → Plex: a code shows; entered at plex.tv/link with your Plex account, the screen moves on by itself and lists your servers, yours ticked; Add puts them under Media servers
+- [ ] On plex.tv → Account → Authorized Devices, the app shows as "Bookserver"; adding again and leaving the server list without adding leaves no second entry behind
+- [ ] Add media server → Jellyfin with your test Jellyfin's https address, a username and a password: it shows under Media servers by the name the server gives itself; a wrong password says so and keeps what you typed
+- [ ] The same with your test Emby
+- [ ] Quit and start the macOS app again: the media servers are still there, after one keychain prompt
+- [ ] A server's menu → Sign out: it says "Signed out", and the server's dashboard no longer lists the app's session; Sign in again brings it back
+- [ ] A server's menu → Remove asks first, then the server is gone
+- [ ] User menu → Sign out asks with the number of media servers beside the downloads; signed in again, no media server is left
+- [ ] The CI web job is green
+- [ ] Home: each media server has a section under your book libraries — its name, its libraries' cards (Jellyfin's with their pictures, Plex's with a film or TV icon) — also with the book server stopped, under why and Reload
+- [ ] A section's fold button hides its libraries on Home and in a library's sidebar; quit and start the app again: still hidden. The sidebar's book group folds the same way
+- [ ] Stop one media server (or pull its network): its section says why with Reload while the others show; start it again, Reload brings the cards back
+- [ ] On the server, end the app's session (Jellyfin: Dashboard → Devices → delete it; Plex: Authorized Devices → remove it), then Reload on Home: the section says "Signed out" with Sign in again, which signs in to the same server
+- [ ] The sidebar beside a book library lists each media server's libraries under its name; tapping one opens it in place, marked, and Back leads Home
+- [ ] A movie library shows posters with the year, a bar on a movie you stopped in the middle of and a check on one you watched; a show opens its seasons with their episode counts, a season its episode rows with pictures, numbers and lengths
+- [ ] A movie you stopped in the middle of shows "Resume from" with the place your server has, and "Play from the start"; one you watched shows only Play; its summary shows under the buttons
+- [ ] In the macOS app, an MKV with subtitles plays from your Jellyfin and from your Plex: Resume starts at the place your server has, Play from the start at 0:00
+- [ ] While it plays, the audio menu switches between the file's audio tracks, and the subtitle menu turns subtitles on, switches them and turns them off
+- [ ] A subtitle the server has to draw into the picture (a PGS subtitle, for instance) comes on after a short reload at the same place, and goes again the same way
+- [ ] Full screen keeps the controls; Back, or Escape, leaves full screen, and Back again closes the player. Space pauses and plays, ← jumps 10 s back, → 30 s ahead, F fills the screen
+- [ ] Three seconds after the video plays untouched the controls hide; a click or a touch brings them back
+- [ ] Skip intro shows while an intro runs where the server has its times, and jumps past it; Skip credits the same. Without the times, no Skip button shows
+- [ ] Stop a movie in the middle and close the player: its screen shows "Resume from" the new place, and the server's own web app resumes it there too
+- [ ] While a video plays, the server's dashboard lists the app's session (a transcode for a converted track); once the player closes, the session is gone
+- [ ] The macOS release build plays a video too: its sandbox lets the player's proxy listen
+- [ ] In the macOS app, Settings' last entry, Licences, opens the list of the software the app is built with: mpv and FFmpeg are in it, and tapping mpv shows the GNU Lesser General Public License
+- [ ] On the web page (the server's `/admin`), Settings has no Licences entry
+- [ ] The Linux bundle ([`build-linux`](../../bookserver-front-end/docs/run-deploy/linux.md#commands)) plays a video on Debian 12 or Ubuntu 24.04 once `libmpv2` is installed; its Settings → Licences names neither mpv nor FFmpeg, as it plays through the distribution's libmpv
+- [ ] On the iPhone, a video's sound plays with the silent switch on; on the Android phone, music started in another app pauses the video
+- [ ] Your Desktop builds run is green, Windows included, and the Windows build plays a video
+- [ ] Quality → 4 Mbit/s while a video plays: it goes on at the same place, and the server's dashboard shows a transcode; Quality → Original goes back to the file at the same place, and the transcode is gone
+- [ ] With 4 Mbit/s picked, the next item you play plays at 4 Mbit/s too; quit and start the app again: it plays the original

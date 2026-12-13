@@ -1,12 +1,18 @@
 {
   "libraries": "Bibliotheken",
   "manage": "Verwalten",
+  "media_failed": "Nicht geladen",
   "settings": "Einstellungen",
   "sign_out": "Abmelden",
-  "sign_out_explanation": "Downloads gehören zum angemeldeten Konto, darum löscht das Abmelden sie von diesem Gerät.",
-  "sign_out_question": {
-    "one": "Abmelden und {count} Download löschen?",
-    "other": "Abmelden und {count} Downloads löschen?"
+  "sign_out_downloads": {
+    "one": "{count} Download wird von diesem Gerät gelöscht.",
+    "other": "{count} Downloads werden von diesem Gerät gelöscht."
   },
+  "sign_out_explanation": "Sie gehören zum angemeldeten Konto, nicht zum Gerät.",
+  "sign_out_media": {
+    "one": "{count} Medienserver wird abgemeldet und von diesem Gerät entfernt.",
+    "other": "{count} Medienserver werden abgemeldet und von diesem Gerät entfernt."
+  },
+  "sign_out_title": "Abmelden?",
   "user": "Konto"
 }

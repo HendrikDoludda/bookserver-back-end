@@ -1,0 +1,20 @@
+{
+  "audio": "Audio",
+  "back_10": "10 Sekunden zurück",
+  "exit_fullscreen": "Vollbild beenden",
+  "failed": "Das Video ließ sich nicht abspielen.",
+  "forward_30": "30 Sekunden vor",
+  "fullscreen": "Vollbild",
+  "pause": "Pausieren",
+  "play": "Abspielen",
+  "position": "{position} von {length}",
+  "quality": "Qualität",
+  "quality_bitrate": "{mbps} Mbit/s",
+  "quality_original": "Original",
+  "refused": "Der Server spielt das nicht in der App ab.",
+  "retry": "Erneut versuchen",
+  "skip_credits": "Abspann überspringen",
+  "skip_intro": "Intro überspringen",
+  "subtitles": "Untertitel",
+  "subtitles_off": "Aus"
+}

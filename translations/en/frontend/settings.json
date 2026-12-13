@@ -10,6 +10,11 @@
   },
   "change_public_explanation": "Changing it signs you out; then you sign in at the new address.",
   "@change_public_explanation": "Above the new server address in Settings.",
+  "change_public_media": {
+    "one": "It also signs out of the {count} media server added with your account and removes it from this device.",
+    "other": "It also signs out of the {count} media servers added with your account and removes them from this device.",
+    "@other": "After the explanation above the new server address in Settings, while Plex, Jellyfin or Emby servers are added; {count} is how many."
+  },
   "device_language": "Device language",
   "device_language_explanation": "Follows your device's language where the server offers it.",
   "@device_language_explanation": "Under \"Device language\" in the language list: the choice of someone who hasn't picked a language.",
@@ -19,6 +24,10 @@
   "@in_use": "Beside the address the app connects to at the moment; it can't be changed while in use.",
   "language": "Language",
   "left_handed": "Left-handed",
+  "licences": "Licences",
+  "@licences": "The last entry in Settings: opens the list of the software the app is built with, each with its licence.",
+  "licences_explanation": "The software the app is built with, and its licences",
+  "@licences_explanation": "Under \"Licences\" in Settings.",
   "local_address": "Local address",
   "@local_address": "The server's address on the home network, which the app uses at home.",
   "no_local_address": "None",

@@ -6,8 +6,11 @@
   "downloads_empty": "Noch nichts heruntergeladen. Lade Bücher oder Serien über das Menü ihrer Karten herunter, um sie ohne Verbindung zu lesen.",
   "downloads_series": "Serien",
   "empty": "Noch keine Bibliotheken. Sie erscheinen, sobald ein Admin die Buchordner scannt.",
+  "fold": "{name} ausblenden",
+  "media_empty": "Keine Film- oder Serienbibliotheken auf diesem Server.",
   "plan_empty": "Noch keine Serie auf deiner Leseliste. Füge eine über das Menü ihrer Karte hinzu oder mit dem Lesezeichen in ihrer oberen Leiste.",
   "plan_to_read": "Leseliste",
   "reload": "Neu laden",
-  "title": "Bibliotheken"
+  "title": "Bibliotheken",
+  "unfold": "{name} einblenden"
 }

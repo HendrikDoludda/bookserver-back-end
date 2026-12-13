@@ -1,10 +1,15 @@
 {
   "change_server": "Server wechseln",
-  "change_server_explanation": "Bücher, die von diesem Server heruntergeladen wurden, lassen sich nach dem Wechsel nicht mehr lesen, darum werden sie von diesem Gerät gelöscht.",
-  "change_server_question": {
-    "one": "Server wechseln und {count} Download löschen?",
-    "other": "Server wechseln und {count} Downloads löschen?"
+  "change_server_downloads": {
+    "one": "{count} von diesem Server heruntergeladenes Buch wird von diesem Gerät gelöscht.",
+    "other": "{count} von diesem Server heruntergeladene Bücher werden von diesem Gerät gelöscht."
   },
+  "change_server_explanation": "Sie gehören zu diesem Server und seinen Konten, die die App nach dem Wechsel vergisst.",
+  "change_server_media": {
+    "one": "{count} mit einem Konto auf diesem Server hinzugefügter Medienserver wird abgemeldet und von diesem Gerät entfernt.",
+    "other": "{count} mit einem Konto auf diesem Server hinzugefügte Medienserver werden abgemeldet und von diesem Gerät entfernt."
+  },
+  "change_server_title": "Server wechseln?",
   "create_account": "Konto erstellen",
   "forgot_password": "Passwort vergessen?",
   "password": "Passwort",

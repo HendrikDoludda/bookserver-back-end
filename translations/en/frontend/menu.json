@@ -3,15 +3,24 @@
   "@libraries": "Inside a library or a shortcut such as Continue reading: the button that shows or hides the sidebar, and the heading over the libraries in it.",
   "manage": "Manage",
   "@manage": "Admins only: opens the screen for libraries and series.",
+  "media_failed": "Didn't load",
+  "@media_failed": "In the sidebar, under a media server's name: its libraries didn't load. The button beside it loads them again.",
   "settings": "Settings",
   "sign_out": "Sign out",
-  "sign_out_explanation": "Downloads belong to the account signed in, so signing out deletes them from this device.",
-  "@sign_out_explanation": "Under the question before signing out while books are downloaded.",
-  "sign_out_question": {
-    "one": "Sign out and delete {count} download?",
-    "other": "Sign out and delete {count} downloads?",
-    "@other": "Asked before signing out while books are downloaded; {count} is how many."
+  "sign_out_downloads": {
+    "one": "{count} download is deleted from this device.",
+    "other": "{count} downloads are deleted from this device.",
+    "@other": "In the question before signing out, while books are downloaded; {count} is how many."
   },
+  "sign_out_explanation": "They belong to the account signed in, not to the device.",
+  "@sign_out_explanation": "Last line of the question before signing out, under what signing out deletes.",
+  "sign_out_media": {
+    "one": "{count} media server is signed out and removed from this device.",
+    "other": "{count} media servers are signed out and removed from this device.",
+    "@other": "In the question before signing out, while Plex, Jellyfin or Emby servers are added; {count} is how many."
+  },
+  "sign_out_title": "Sign out?",
+  "@sign_out_title": "Asked before signing out while books are downloaded or media servers added.",
   "user": "Account",
   "@user": "The button at the top right of the browse screens that opens Settings, Manage for admins, and Sign out."
 }

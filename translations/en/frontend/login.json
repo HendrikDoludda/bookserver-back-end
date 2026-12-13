@@ -1,12 +1,19 @@
 {
   "change_server": "Change server",
-  "change_server_explanation": "Books downloaded from this server can't be read once you change it, so they're deleted from this device.",
-  "@change_server_explanation": "Under the question before changing the server while books downloaded from it are on this device.",
-  "change_server_question": {
-    "one": "Change the server and delete {count} download?",
-    "other": "Change the server and delete {count} downloads?",
-    "@other": "Asked before changing the server while books downloaded from it are on this device; {count} is how many."
+  "change_server_downloads": {
+    "one": "{count} book downloaded from this server is deleted from this device.",
+    "other": "{count} books downloaded from this server are deleted from this device.",
+    "@other": "In the question before changing the server, while books downloaded from it are on this device; {count} is how many."
   },
+  "change_server_explanation": "They belong to this server and its accounts, which the app forgets once you change it.",
+  "@change_server_explanation": "Last line of the question before changing the server, under what changing it deletes.",
+  "change_server_media": {
+    "one": "{count} media server added with an account on this server is signed out and removed from this device.",
+    "other": "{count} media servers added with an account on this server are signed out and removed from this device.",
+    "@other": "In the question before changing the server, while Plex, Jellyfin or Emby servers added with an account on it are on this device; {count} is how many."
+  },
+  "change_server_title": "Change the server?",
+  "@change_server_title": "Asked before changing the server while books downloaded from it, or media servers added with an account on it, are on this device.",
   "create_account": "Create an account",
   "forgot_password": "Forgot your password?",
   "password": "Password",

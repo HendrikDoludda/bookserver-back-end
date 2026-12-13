@@ -10,9 +10,15 @@
   "downloads_series": "Series",
   "@downloads_series": "In Downloads, the heading over the series with a downloaded book.",
   "empty": "No libraries yet. They appear once an admin scans the book folders.",
+  "fold": "Hide {name}",
+  "@fold": "On Home and in the sidebar, the button beside a server's name that hides its libraries. {name}: the media server's name, or the book server's address.",
+  "media_empty": "No libraries of movies or shows on this server.",
+  "@media_empty": "On Home, under a media server's name, when it has no library of movies or shows.",
   "plan_empty": "No series planned yet. Add one from its card's menu, or with the bookmark in its top bar.",
   "plan_to_read": "Plan to read",
   "@plan_to_read": "The card after Continue reading on the home grid and in the sidebar's shortcuts, and the title of the screen it opens: the series the user means to read next.",
   "reload": "Reload",
-  "title": "Libraries"
+  "title": "Libraries",
+  "unfold": "Show {name}",
+  "@unfold": "The same button while the libraries are hidden: it shows them again."
 }
