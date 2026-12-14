@@ -7,7 +7,7 @@
 | Continue from a card | F1 | completed | [120-continue-from-a-card](features/120-continue-from-a-card.md) |
 | Folders the book server doesn't scan | F1 | completed | [122-unscanned-folders](features/122-unscanned-folders.md) |
 | Watch together | F1 | in progress | [121-watch-together](features/121-watch-together.md) |
-| Library counts | F1 | in progress | [123-library-counts](features/123-library-counts.md) |
+| Library counts | F1 | completed | [123-library-counts](features/123-library-counts.md) |
 | Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Volume descriptions | 3 | completed | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
