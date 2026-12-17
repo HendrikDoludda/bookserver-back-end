@@ -631,6 +631,23 @@ impl Database {
         )
     }
 
+    /// The latest time a book file of each of a library's series was modified on disk, in Unix
+    /// seconds, by series id; a series none of whose books has such a time is absent.
+    pub fn newest_modified_per_series_in_library_with_connection(
+        conn: &Connection,
+        library_id: i64,
+    ) -> Result<HashMap<i64, i64>, DatabaseError> {
+        counts_by_id(
+            conn,
+            "SELECT books.series, MAX(books.last_modified) FROM books \
+             JOIN library_elements ON library_elements.series_id = books.series \
+             WHERE library_elements.library_id = ?1 AND books.last_modified IS NOT NULL \
+             GROUP BY books.series",
+            rusqlite::params![library_id],
+            "books",
+        )
+    }
+
     /// The author and tags of each book of a library's series.
     pub fn authors_and_tags_in_library_with_connection(
         conn: &Connection,

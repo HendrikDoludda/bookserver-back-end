@@ -2941,6 +2941,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_library_s_series_sort_by_their_newest_file_either_way_the_undated_last() {
+        let temp = TempDatabase::open();
+        let library = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('/manga', 'manga')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                // Each series with its books' modification times; Akira and Monster tie on their
+                // newest, Dorohedoro has an undated book beside a dated one.
+                for (name, times) in [
+                    ("Monster", vec![Some(1_700_000_000), Some(1_700_000_500)]),
+                    ("Berserk", vec![Some(1_600_000_000)]),
+                    ("Pluto", vec![None]),
+                    ("Akira", vec![Some(1_700_000_500)]),
+                    ("Dorohedoro", vec![None, Some(1_650_000_000)]),
+                    ("Empty", vec![]),
+                ] {
+                    conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                        .unwrap();
+                    let series = conn.last_insert_rowid();
+                    conn.execute(
+                        "INSERT INTO library_elements (library_id, series_id) VALUES (?1, ?2)",
+                        [library, series],
+                    )
+                    .unwrap();
+                    for (volume, time) in times.into_iter().enumerate() {
+                        conn.execute(
+                            "INSERT INTO books (title, author, format, language, tags, \
+                             file_path, volume_number, series, last_modified) \
+                             VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, ?3, ?4, ?5)",
+                            rusqlite::params![
+                                name,
+                                format!("/manga/{name} {volume}.cbz"),
+                                volume as i64,
+                                series,
+                                time
+                            ],
+                        )
+                        .unwrap();
+                    }
+                }
+                Ok(library)
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let names = |query: &str| {
+            let uri = format!("/api/v1/libraries/{library}/series{query}");
+            let (app, member) = (app.clone(), member.clone());
+            async move { field_of_each(&app, &uri, &member, "name").await }
+        };
+
+        let newest_first = [
+            "Akira",
+            "Monster",
+            "Dorohedoro",
+            "Berserk",
+            "Empty",
+            "Pluto",
+        ];
+        assert_eq!(names("?sort=modified").await, newest_first);
+        assert_eq!(names("?sort=modified&direction=desc").await, newest_first);
+        assert_eq!(
+            names("?sort=modified&direction=asc").await,
+            [
+                "Berserk",
+                "Dorohedoro",
+                "Akira",
+                "Monster",
+                "Empty",
+                "Pluto"
+            ]
+        );
+        assert_eq!(
+            names("?sort=modified&limit=2&offset=1").await,
+            ["Monster", "Dorohedoro"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_series_books_sort_by_reading_order_title_or_newest_and_come_in_pages() {
         let temp = TempDatabase::open();
         let (series, [arger, zelda, berserk]) = temp
@@ -2996,6 +3080,66 @@ mod tests {
             [berserk, zelda, arger]
         );
         assert_eq!(ids("?direction=desc&limit=1&offset=1").await, [arger]);
+    }
+
+    #[tokio::test]
+    async fn a_series_books_sort_by_their_file_s_time_either_way_the_undated_last() {
+        let temp = TempDatabase::open();
+        let (series, [arger, zelda, berserk, dune, akira]) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('mixed')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                let book = |title: &str, volume: i64, modified: Option<i64>| {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         volume_number, series, last_modified) \
+                         VALUES (?1, 'Unknown Author', 'cbz', 'Unknown', '', ?2, ?3, ?4, ?5)",
+                        rusqlite::params![
+                            title,
+                            format!("/books/{title}.cbz"),
+                            volume,
+                            series,
+                            modified
+                        ],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                // Ärger and Zelda share a time, Dune and Akira have none; the reading order goes
+                // by volume.
+                Ok((
+                    series,
+                    [
+                        book("Ärger", 2, Some(1_700_000_000)),
+                        book("Zelda", 1, Some(1_700_000_000)),
+                        book("Berserk", 3, Some(1_600_000_000)),
+                        book("Dune", 4, None),
+                        book("Akira", 5, None),
+                    ],
+                ))
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let ids = |query: &str| {
+            let uri = format!("/api/v1/series/{series}/books{query}");
+            let (app, member) = (app.clone(), member.clone());
+            async move { field_of_each(&app, &uri, &member, "id").await }
+        };
+
+        let newest_first = [zelda, arger, berserk, dune, akira];
+        assert_eq!(ids("?sort=modified").await, newest_first);
+        assert_eq!(ids("?sort=modified&direction=desc").await, newest_first);
+        assert_eq!(
+            ids("?sort=modified&direction=asc").await,
+            [berserk, zelda, arger, dune, akira]
+        );
+        assert_eq!(
+            ids("?sort=modified&limit=2&offset=1").await,
+            [arger, berserk]
+        );
     }
 
     #[tokio::test]
@@ -3205,7 +3349,9 @@ mod tests {
             "/api/v1/libraries/1/series?direction=Desc",
             "/api/v1/libraries/1/series?direction=",
             "/api/v1/libraries/1/series?sort=year&direction=asc&direction=desc",
+            "/api/v1/libraries/1/series?sort=last_modified",
             "/api/v1/series/1/books?sort=name",
+            "/api/v1/series/1/books?sort=Modified",
             "/api/v1/series/1/books?limit=0",
             "/api/v1/series/1/books?finished=yes",
             "/api/v1/series/1/books?direction=down",

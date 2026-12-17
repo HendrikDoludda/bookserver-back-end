@@ -435,6 +435,9 @@ pub enum SeriesOrder {
     Score,
     /// By the calling user's own score; the series they didn't score last.
     MyScore,
+    /// By when its most recently changed book's file was last modified on disk; the series without
+    /// such a time last.
+    Modified,
 }
 
 impl SeriesOrder {
@@ -446,7 +449,8 @@ impl SeriesOrder {
             | SeriesOrder::Year
             | SeriesOrder::Books
             | SeriesOrder::Score
-            | SeriesOrder::MyScore => SortDirection::Desc,
+            | SeriesOrder::MyScore
+            | SeriesOrder::Modified => SortDirection::Desc,
         }
     }
 }
@@ -462,6 +466,9 @@ pub enum BookOrder {
     Title,
     /// By when the book was added.
     Added,
+    /// By when its file was last modified on disk; the books without such a time last, books of
+    /// one time in reading order.
+    Modified,
 }
 
 impl BookOrder {
@@ -469,7 +476,7 @@ impl BookOrder {
     pub fn start_direction(self) -> SortDirection {
         match self {
             BookOrder::ReadingOrder | BookOrder::Title => SortDirection::Asc,
-            BookOrder::Added => SortDirection::Desc,
+            BookOrder::Added | BookOrder::Modified => SortDirection::Desc,
         }
     }
 }

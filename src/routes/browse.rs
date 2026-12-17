@@ -98,6 +98,13 @@ pub async fn series_of_library(
                     my_scores: db_series_scores::of_user(conn, user_id)?,
                     ..SortValues::default()
                 },
+                SeriesOrder::Modified => SortValues {
+                    newest_modified:
+                        Database::newest_modified_per_series_in_library_with_connection(
+                            conn, library_id,
+                        )?,
+                    ..SortValues::default()
+                },
                 SeriesOrder::Name | SeriesOrder::Year | SeriesOrder::Books | SeriesOrder::Score => {
                     SortValues::default()
                 }
@@ -477,11 +484,14 @@ struct SortValues {
     newest_books: HashMap<i64, i64>,
     /// The calling user's own score for each series they scored, for [`SeriesOrder::MyScore`].
     my_scores: HashMap<i64, i64>,
+    /// When each series' most recently changed book file was modified, for
+    /// [`SeriesOrder::Modified`].
+    newest_modified: HashMap<i64, i64>,
 }
 
 /// Puts a library's series in `order`, running `direction`'s way, with `values` for the orders
-/// that need them. The series without what the order goes by — a book, a year, a score — come last
-/// either way.
+/// that need them. The series without what the order goes by — a book, a year, a score, a file's
+/// time — come last either way.
 fn order_series(
     series: &mut [WithId<LibrarySeries>],
     order: SeriesOrder,
@@ -491,6 +501,7 @@ fn order_series(
     let SortValues {
         newest_books,
         my_scores,
+        newest_modified,
     } = values;
     match order {
         SeriesOrder::Name => series.sort_by_cached_key(|one| Directed {
@@ -513,6 +524,9 @@ fn order_series(
         SeriesOrder::Books => by_value(series, direction, |one| Some(one.data.book_count)),
         SeriesOrder::Score => by_value(series, direction, |one| one.data.score),
         SeriesOrder::MyScore => by_value(series, direction, |one| my_scores.get(&one.id).copied()),
+        SeriesOrder::Modified => by_value(series, direction, |one| {
+            newest_modified.get(&one.id).copied()
+        }),
     }
 }
 
@@ -552,6 +566,17 @@ fn order_books(books: &mut [WithId<SeriesBook>], order: BookOrder, direction: So
         BookOrder::Added => books.sort_by_key(|book| Directed {
             key: book.id,
             direction,
+        }),
+        // Stable as well, so the books of one time stay in reading order either way.
+        BookOrder::Modified => books.sort_by_key(|book| {
+            let modified = book.data.book.last_modified;
+            (
+                modified.is_none(),
+                Directed {
+                    key: modified,
+                    direction,
+                },
+            )
         }),
     }
 }

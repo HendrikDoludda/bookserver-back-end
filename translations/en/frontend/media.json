@@ -173,6 +173,8 @@
   "@signed_out": "Settings: under a media server the app is signed out of.",
   "signed_out_by_server": "The server ended the app's sign-in. Sign in again in Settings.",
   "@signed_out_by_server": "When a media server no longer takes the app's sign-in.",
+  "sort_latest_episode": "Latest episode",
+  "@sort_latest_episode": "An order of a media library's shows: by when each show's newest episode was added to the server. Only show libraries offer it.",
   "sort_rating": "Rating",
   "@sort_rating": "An order of a media library's movies or shows: by their audience rating.",
   "username": "Username",

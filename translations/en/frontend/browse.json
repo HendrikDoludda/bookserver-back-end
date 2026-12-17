@@ -200,6 +200,8 @@
   "@sort_by": "Heads the orders in the sort and filter sheet.",
   "sort_descending": "Descending",
   "@sort_descending": "The other way an order runs: Z to A, newest first, most first, highest first.",
+  "sort_modified": "Last modified",
+  "@sort_modified": "An order: by when the book's file, or the file of the series' most recently changed book, was last changed on disk; the ones without such a date come last.",
   "sort_my_score": "Your score",
   "@sort_my_score": "An order of a library's series: by the score the user gave each; the series they didn't score come last.",
   "sort_name": "Name",

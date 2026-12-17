@@ -1042,7 +1042,7 @@ impl Reserved {
     /// `insufficient_storage` when it doesn't fit.
     fn take(&'static self, length: u64, room: u64) -> Result<Reservation, UploadError> {
         self.0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |reserved| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |reserved| {
                 (length <= room.saturating_sub(reserved)).then_some(reserved + length)
             })
             .map(|_| Reservation {
