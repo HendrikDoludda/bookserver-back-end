@@ -30,4 +30,5 @@ folder, so it runs from wherever it was unpacked. Docker and HTTPS inside the se
 - [x] 0.5 h · Check by hand on your Windows PC: the Windows download starts without a firewall prompt, keeps its data in `%LOCALAPPDATA%\hendrikdoludda\bookserver\data` and gives a PDF a cover
 - [x] ? h · Check by hand: someone who knows the project only roughly sets up a download from the draft release with nothing but its `README.txt`
 - [x] 0.5 h · Check by hand: the Linux download in a Linux container (Docker on the work Mac) starts, logs the version, the data folder, PDFium and the setup code, and gives a PDF a cover the app shows
+- [ ] ? h · The app's Licences page lists the AndroidX libraries Gradle links into the APK — Flutter's embedding's, `url_launcher_android`'s, `file_picker`'s, `audio_service`'s `androidx.media` — with their Apache 2.0 text, as `lib/licences.dart` lists the files bundled from outside the Dart packages [FE]
 - [ ] 0.5 h · Check by hand: the Windows download on a Windows without Visual Studio (Windows Sandbox, on Windows Pro) starts and gives a PDF a cover without the Visual C++ Redistributable

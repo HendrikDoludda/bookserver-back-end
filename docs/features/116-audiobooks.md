@@ -1,6 +1,8 @@
 # Audiobooks
 
-State: in progress
+State: blocked
+
+**Blocked:** the Android setup can't be built on this Mac, which has no Android toolchain: it is verified once `build-apk` builds it on a machine with Android Studio.
 
 The server hosts audiobooks as books — one audio file, or a folder of tracks — so series, authors,
 progress, read state, plan to read, search, metadata and offline download work for them as they do
@@ -24,15 +26,16 @@ transcodes nothing.
 - [x] 0.5 h · An audio book refuses chapters added by hand and checkpoints, as a flowing EPUB refuses a chapter (`book_chapters.rs`, `checkpoints.rs`) [BE]
 - [x] 0.5 h · `duration_ms` and `narrator` in `GET /books/{id}` and the book lists; the API version rises [BE]
 - [x] 0.5 h · Texts for the player, the Audiobooks type, durations, speed, the sleep timer and a chapter without a name ("Chapter {number}"), English and German [BE]
-- [ ] 1 h · `BrowseApi` reads the audio formats, `duration_ms`, `narrator` and the track list; `LibraryType.audiobooks` with its icon and name in the library form [FE]
-- [ ] 2 h · `audio_service` beside the app's `media_kit`, and `audio_service_mpris` on Linux, set up on Android, macOS, Windows and Linux; their licences join [85](85-downloadable-builds.md)'s notices [FE]
-- [ ] 5 h · The player screen: cover, title and chapter; play and pause, back 15 s and forward 30 s, one seek bar over the whole book — a folder's tracks as one timeline — and the chapter list to jump to; an audio book's card opens it where a reader opens (`open_book.dart`) [FE]
-- [ ] 2 h · Speed from 0.5× to 3× in steps of 0.1, kept on the device; a sleep timer — 5 to 120 minutes, or the chapter's end — that fades out [FE]
-- [ ] 3 h · Playing on with the screen off or the app in the background, with the system's controls — lock screen, notification, media keys — through `audio_service` on Android, macOS and Linux; Windows, which it doesn't serve, plays on without them [FE]
+- [x] 1 h · `BrowseApi` reads the audio formats, `duration_ms`, `narrator` and the track list; `LibraryType.audiobooks` with its name in the library form; uploads read the `track` and `cover` kinds; an audio book opens no reader and offers no download until the player and its downloads come [FE]
+- [x] 1.5 h · `audio_service` beside the app's `media_kit`, and `audio_service_mpris` on Linux; iOS declares background audio (`UIBackgroundModes`); macOS and Windows need nothing new; their licences come with the packages' in Flutter's notices, as [85](85-downloadable-builds.md)'s do [FE]
+- [ ] 0.5 h · Android: `MainActivity` extends `AudioServiceActivity`, keeping the audio-focus channel; the manifest declares the `AudioService` (`mediaPlayback`), the `MediaButtonReceiver`, and the `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MEDIA_PLAYBACK` permissions [FE]
+- [x] 5 h · The player screen: cover, title and chapter; play and pause, back 15 s and forward 30 s, one seek bar over the whole book — a folder's tracks as one timeline — and the chapter list to jump to; an audio book's card opens it where a reader opens (`open_book.dart`); it pauses when another app or a call takes the sound, or the headphones are unplugged (`audio_session`) [FE]
+- [x] 2 h · Speed from 0.5× to 3× in steps of 0.1, kept on the device; a sleep timer — 5 to 120 minutes of playing, or the chapter's end — that fades out over 10 s [FE]
+- [ ] 3 h · Playing on with the screen off or the app in the background, with the system's controls — lock screen, notification, media keys — through `audio_service` on Android, iOS, macOS and Linux; Windows, which it doesn't serve, plays on without them [FE]
 - [ ] 2 h · A mini player above every screen while a book plays — cover, title, play and pause; a tap opens the player [FE]
 - [ ] 1.5 h · The place saved through `ProgressSaver` as milliseconds of `duration_ms` — every 15 s while playing, on pause and on leaving — and the book opened at the server's place; finished at the end or by hand, as a reader's is [FE]
 - [ ] 1 h · At the end, the next volume, as a reader offers it [FE]
 - [ ] 1 h · The book menu shows the duration and the narrator where it shows a book's pages or words [FE]
 - [ ] 3 h · Offline download: a single file whole through `GET /books/{id}/file`, a folder track by track with its track list; the player plays a stored copy from its files [FE]
-- [ ] 2 h · Check by hand: an M4B with chapters, a folder of MP3s and one of FLACs, each scanned with cover, title, author, narrator and duration; played, sought and resumed on another device at the same place; speed, the sleep timer and the lock-screen controls on the phone; a downloaded book played in airplane mode; one file of each format — M4B, M4A, MP3, AAC, FLAC, Ogg, Opus, WAV, AIFF — played on Android, macOS, Windows and Linux
+- [ ] 2 h · Check by hand: an M4B with chapters, a folder of MP3s and one of FLACs, each scanned with cover, title, author, narrator and duration; played, sought and resumed on another device at the same place; speed, the sleep timer and the lock-screen controls on the phone; a downloaded book played in airplane mode; one file of each format — M4B, M4A, MP3, AAC, FLAC, Ogg, Opus, WAV, AIFF — played on Android, iOS, macOS, Windows and Linux
 
