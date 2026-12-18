@@ -39,7 +39,9 @@ natord = "1.0.9"
 # The PDFium binary must be this API build or newer; with `pdfium_latest`, a crate update can
 # demand functions an installed binary lacks, which panics only when a PDF is scanned.
 pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfium_7543", "image_latest", "thread_safe"] }
-image = "0.25.10"
+# Only the JPEG encoder a PDF's rendered first page needs: `guess_format` reads a table of magic
+# bytes without any codec, and no picture is ever decoded.
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 # Only the formats a page can be (`page_media_type`), so no other parser runs on a book's files.
 imagesize = { version = "0.15.0", default-features = false, features = ["jpeg", "png", "webp"] }
 zip = "9.9.0"
@@ -69,5 +71,7 @@ opt-level = 3
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["full", "test-util"] }
 flate2 = "1.1.9"
+# The encoders tests make their pictures with, BMP and TIFF among them as what no cover is kept as.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 
