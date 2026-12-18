@@ -218,6 +218,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0032_unscanned_directories.sql"),
         step: None,
     },
+    Migration {
+        version: 33,
+        name: "audiobooks",
+        sql: include_str!("../../migrations/0033_audiobooks.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -647,6 +653,8 @@ mod tests {
             ("books", "fingerprint"),
             ("books", "display_title"),
             ("books", "word_count"),
+            ("books", "duration_ms"),
+            ("books", "narrator"),
             ("library", "cover_image"),
             ("library", "description"),
             ("library", "metadata_provider"),
@@ -2446,7 +2454,12 @@ mod tests {
         run(&mut conn).unwrap();
 
         assert!(applied(&conn, 21));
-        assert_eq!(book_rows(&conn), before, "no book changed");
+        // Later migrations append columns; the ones this schema had come first.
+        let kept: Vec<_> = book_rows(&conn)
+            .into_iter()
+            .map(|row| row[..before[0].len()].to_vec())
+            .collect();
+        assert_eq!(kept, before, "no book changed");
         assert_eq!(found(&conn, "\"berserk\" \"miura\" \"dark\" \"3\""), [book]);
         assert!(found(&conn, "\"unknown\"").is_empty());
         assert_eq!(
@@ -2504,7 +2517,8 @@ mod tests {
             before[0][..],
             "every column kept"
         );
-        assert_eq!(after[0][before[0].len()..], [Value::Text(String::new())]);
+        // Later migrations append columns of their own after it.
+        assert_eq!(after[0][before[0].len()], Value::Text(String::new()));
         assert_eq!(series_columns(&conn).len(), series_before + 1);
         let marks: String = conn
             .query_row("SELECT hand_edited FROM series", [], |row| row.get(0))
@@ -3002,5 +3016,47 @@ mod tests {
         assert!(add("/books", 1).is_ok());
         assert!(add("/movies", 0).is_ok());
         assert!(add("/other", 2).is_err());
+    }
+
+    #[test]
+    fn a_book_of_the_thirty_second_schema_has_no_length_or_narrator() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        apply(&mut conn, &MIGRATIONS[..32]).unwrap();
+        conn.execute(
+            "INSERT INTO books (title, author, format, language, tags, file_path) \
+             VALUES ('Dune', 'Frank Herbert', 'epub', 'en', '', '/books/Dune.epub')",
+            [],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert!(applied(&conn, 33));
+        let (duration_ms, narrator): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT duration_ms, narrator FROM books WHERE title = 'Dune'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(duration_ms, None);
+        assert_eq!(narrator, None);
+    }
+
+    #[test]
+    fn a_book_lasts_no_less_than_nothing() {
+        let conn = migrated_connection();
+        let add = |path: &str, duration_ms: i64| {
+            conn.execute(
+                "INSERT INTO books (title, author, format, language, tags, file_path, duration_ms) \
+                 VALUES ('Dune', 'Frank Herbert', 'audio', 'en', '', ?1, ?2)",
+                params![path, duration_ms],
+            )
+        };
+
+        assert!(add("/books/Dune.m4b", 0).is_ok());
+        assert!(add("/books/Dune 2.m4b", 41_400_123).is_ok());
+        assert!(add("/books/Dune 3.m4b", -1).is_err());
     }
 }

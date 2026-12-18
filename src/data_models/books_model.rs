@@ -611,6 +611,8 @@ mod tests {
             language: BookLanguage::Other("Unknown".to_string()),
             page_count: None,
             word_count: None,
+            duration_ms: None,
+            narrator: None,
             series: Some(4),
             volume_number: Some(1),
             chapter_number: None,

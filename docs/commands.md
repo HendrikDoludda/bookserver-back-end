@@ -9,6 +9,7 @@ The database paths are the macOS default data folder; with `DATA_DIR` set, use t
 | `cargo test` | Run the automated tests | no |
 | `cargo clippy` | Lint | no |
 | `cargo fmt` | Format the code | no |
+| `cd tests/fixtures/audio && S="-n -f lavfi -i anullsrc=r=8000:cl=mono -t 1 -map_metadata -1 -fflags +bitexact -flags +bitexact" && ffmpeg $S silence.flac && ffmpeg $S -c:a libmp3lame -b:a 8k silence.mp3 && ffmpeg $S -c:a aac -b:a 8k -f ipod silence.m4b` | Make the audio tests' silent one-second fixtures, untagged; `-n` keeps a file that is already there. Needs ffmpeg with `libmp3lame` | no |
 | `cargo install cargo-about --locked --features cli` | Install `cargo about`, once per machine — without the `cli` feature it installs no command | no |
 | `cargo about generate --locked --fail about.hbs -o target/THIRD_PARTY_LICENSES.html` | Check every shipped crate's licence against `about.toml` and render their notices; stops, naming the crate, when a licence isn't accepted | no |
 | `cargo install cargo-audit --locked` | Install `cargo audit`, once per machine | no |

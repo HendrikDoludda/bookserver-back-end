@@ -9,6 +9,7 @@
 | Watch together | F1 | in progress | [121-watch-together](features/121-watch-together.md) |
 | Library counts | F1 | completed | [123-library-counts](features/123-library-counts.md) |
 | Sort by last modified | F1 | in progress | [124-sort-by-last-modified](features/124-sort-by-last-modified.md) |
+| Audiobooks | F1 | in progress | [116-audiobooks](features/116-audiobooks.md) |
 | Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Volume descriptions | 3 | completed | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
@@ -34,7 +35,6 @@
 | Reading statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | Per-library permissions | Phase 2 | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
-| Audiobooks | Phase 2 | not started | [116-audiobooks](features/116-audiobooks.md) |
 | Music | Phase 2 | blocked | [117-music](features/117-music.md) |
 | Photo library | Phase 2 | blocked | [118-photo-library](features/118-photo-library.md) |
 | Music, audiobooks and photos from media servers | Phase 2 | blocked | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |

@@ -39,9 +39,12 @@ pub fn mode_for(
         .or(in_manga_library.then_some(ReadingMode::Rtl))
         .unwrap_or(match book.format {
             BookFormat::Pdf => ReadingMode::Continuous,
-            BookFormat::Epub | BookFormat::Cbz | BookFormat::ImageComic | BookFormat::None => {
-                ReadingMode::Ltr
-            }
+            BookFormat::Epub
+            | BookFormat::Cbz
+            | BookFormat::ImageComic
+            | BookFormat::Audio
+            | BookFormat::AudioFolder
+            | BookFormat::None => ReadingMode::Ltr,
         }))
 }
 
@@ -152,6 +155,8 @@ mod tests {
             language: BookLanguage::Japanese,
             page_count: None,
             word_count: None,
+            duration_ms: None,
+            narrator: None,
             series,
             volume_number: Some(1),
             chapter_number: None,
@@ -177,6 +182,8 @@ mod tests {
             (BookFormat::Cbz, ReadingMode::Ltr),
             (BookFormat::ImageComic, ReadingMode::Ltr),
             (BookFormat::Epub, ReadingMode::Ltr),
+            (BookFormat::Audio, ReadingMode::Ltr),
+            (BookFormat::AudioFolder, ReadingMode::Ltr),
             (BookFormat::None, ReadingMode::Ltr),
         ] {
             let mode = mode_for(&conn, alice, &book(format.clone(), Some(series), None));

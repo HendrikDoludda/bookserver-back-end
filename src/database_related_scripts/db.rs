@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior
 use serde::Serialize;
 
 use crate::data_models::models::{
-    AuthorAndTags, Comparison, DatabaseTypes, LibraryMetadata, QuerySeparator, WithId,
+    AuthorAndTags, BookFormat, Comparison, DatabaseTypes, LibraryMetadata, QuerySeparator, WithId,
 };
 use crate::database_related_scripts::{
     db_delete::Delete,
@@ -727,20 +727,29 @@ impl Database {
     }
 
     /// The series whose match key is `key`, or that holds `key` among its extra keys, and that
-    /// holds a book of the directory — the oldest, should there be several — or `None`.
+    /// holds a book of the directory, an audio book when `audio` and another one otherwise — the
+    /// oldest, should there be several — or `None`.
     pub fn series_of_directory_by_match_key_with_connection(
         conn: &Connection,
         directory_id: i64,
         key: &str,
+        audio: bool,
     ) -> Result<Option<i64>, DatabaseError> {
         conn.query_row(
             "SELECT id FROM series WHERE (match_key = ?1 OR EXISTS \
              (SELECT 1 FROM series_match_keys \
               WHERE series_match_keys.series_id = series.id AND series_match_keys.match_key = ?1)) \
              AND EXISTS \
-             (SELECT 1 FROM books WHERE books.series = series.id AND books.directory_id = ?2) \
+             (SELECT 1 FROM books WHERE books.series = series.id AND books.directory_id = ?2 \
+              AND (books.format IN (?3, ?4)) = ?5) \
              ORDER BY id LIMIT 1",
-            rusqlite::params![key, directory_id],
+            rusqlite::params![
+                key,
+                directory_id,
+                BookFormat::Audio.as_str(),
+                BookFormat::AudioFolder.as_str(),
+                audio
+            ],
             |row| row.get(0),
         )
         .optional()
@@ -1768,7 +1777,7 @@ mod tests {
         }
         insert_book(&conn, unplaced, "Monster", None, None);
         let find = |directory: i64, key: &str| {
-            Database::series_of_directory_by_match_key_with_connection(&conn, directory, key)
+            Database::series_of_directory_by_match_key_with_connection(&conn, directory, key, false)
                 .unwrap()
         };
 
@@ -1781,6 +1790,48 @@ mod tests {
             None,
             "its book lies in no directory"
         );
+    }
+
+    #[test]
+    fn a_series_is_found_by_its_match_key_only_where_it_holds_a_book_of_the_same_kind() {
+        let conn = memory_connection();
+        let books = insert_directory(&conn, "/books");
+        let keyed = |name: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO series (name, match_key) VALUES (?1, lower(?1))",
+                [name],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let read = keyed("Dune");
+        let heard = keyed("Dune");
+        let ebook = insert_book(&conn, read, "Dune", Some(1), None);
+        let audio_book = insert_book(&conn, heard, "Dune", Some(2), None);
+        place(&conn, ebook, books);
+        place(&conn, audio_book, books);
+        let set_format = |book: i64, format: &str| {
+            conn.execute(
+                "UPDATE books SET format = ?1 WHERE id = ?2",
+                rusqlite::params![format, book],
+            )
+            .unwrap();
+        };
+        let find = |audio: bool| {
+            Database::series_of_directory_by_match_key_with_connection(&conn, books, "dune", audio)
+                .unwrap()
+        };
+
+        set_format(audio_book, "audio_folder");
+        assert_eq!(find(false), Some(read));
+        assert_eq!(find(true), Some(heard), "a folder of tracks");
+
+        set_format(audio_book, "audio");
+        assert_eq!(find(true), Some(heard), "an .m4b");
+
+        set_format(audio_book, "epub");
+        assert_eq!(find(true), None, "no audio book holds the title");
+        assert_eq!(find(false), Some(read), "the oldest");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The scan: each added directory walked once, each book file and image folder in it stored in a
-//! transaction of its own, and what couldn't be read or stored reported.
+//! The scan: each added directory walked once, each book file, image folder and folder of tracks
+//! in it stored in a transaction of its own, and what couldn't be read or stored reported.
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -20,6 +20,7 @@ use tracing::{debug, info, warn};
 use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
+use crate::audio_tracks;
 use crate::book_pages;
 use crate::data_models::models::{
     BookDatabaseColumns, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, DatabaseTypes,
@@ -44,9 +45,10 @@ pub(crate) const HASH_CHUNK: usize = 256 * 1024;
 
 /// Which details the scan reads from a book's file: 1 its title, author and description, 2 also
 /// its length and reading direction, and its cover tried once, 3 an EPUB's length without what
-/// its spine marks outside the reading order. A stored book read by an older version has its file
-/// read once more, without hashing it; raised whenever the scan reads more.
-const DETAILS_VERSION: i64 = 3;
+/// its spine marks outside the reading order, 4 an audio book's tags, narrator, length and cover.
+/// A stored book read by an older version has its file read once more, without hashing it; raised
+/// whenever the scan reads more.
+const DETAILS_VERSION: i64 = 4;
 
 // Filename patterns, compiled once on first use and then reused.
 // A keyword and its number may be joined by nothing, a space, `.`, `-` or — for a keyword of two
@@ -440,7 +442,7 @@ impl Found {
 /// reads every book it finds through this, and an upload's preview a file not written yet.
 pub(crate) fn parsed_name_at(path: &Path, format: &BookFormat) -> ParsedName {
     let name = match format {
-        BookFormat::ImageComic => path.file_name(),
+        BookFormat::ImageComic | BookFormat::AudioFolder => path.file_name(),
         _ => path.file_stem(),
     };
     let mut parsed = parse_name(&name.unwrap_or_default().to_string_lossy());
@@ -463,10 +465,10 @@ struct Walk {
     problems: Vec<(PathBuf, ScanProblem)>,
 }
 
-/// The book files and image folders in `folder` — the directory at `root`, or a folder inside it —
-/// in name order, and what couldn't be read on the way. A symlink is never followed and a hidden
-/// entry never read; images lying in `root` itself make no book, while a folder inside it can be
-/// one.
+/// The book files, image folders and folders of tracks in `folder` — the directory at `root`, or a
+/// folder inside it — in name order, and what couldn't be read on the way. A symlink is never
+/// followed and a hidden entry never read; images or tracks lying in `root` itself make no book,
+/// while a folder inside it can be one.
 fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
     let mut walk = Walk::default();
     // `walkdir` would report this as its first error, without telling a missing folder apart
@@ -503,7 +505,12 @@ fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
         // the directory, and a book read there would show its page 1 as a cover.
         let kind = entry.file_type();
         let format = if kind.is_dir() {
-            book_pages::holds_pages(entry.path()).then_some(BookFormat::ImageComic)
+            // Tracks first: the images of a folder of tracks are its cover, not pages.
+            if audio_tracks::holds_tracks(entry.path()) {
+                Some(BookFormat::AudioFolder)
+            } else {
+                book_pages::holds_pages(entry.path()).then_some(BookFormat::ImageComic)
+            }
         } else if kind.is_file() {
             book_format(entry.path())
         } else {
@@ -531,6 +538,7 @@ pub(crate) fn book_format(path: &Path) -> Option<BookFormat> {
         "pdf" => Some(BookFormat::Pdf),
         "epub" => Some(BookFormat::Epub),
         "cbz" => Some(BookFormat::Cbz),
+        "m4b" => Some(BookFormat::Audio),
         _ => None,
     }
 }
@@ -694,6 +702,8 @@ fn add(
         language: BookLanguage::Other("Unknown".to_string()),
         page_count: details.page_count,
         word_count: details.word_count,
+        duration_ms: details.duration_ms,
+        narrator: details.narrator,
         cover_image,
         series: None,
         volume_number: parsed.volume_number,
@@ -719,7 +729,7 @@ fn add(
         if stored.is_some() {
             return Ok(Stored::Unchanged);
         }
-        book.series = Some(series_for(conn, &book.title, directory_id)?);
+        book.series = Some(series_for(conn, &book.title, &book.format, directory_id)?);
         Database::insert_with_connection(conn, &book)?;
         Ok(Stored::Added)
     })
@@ -798,7 +808,7 @@ fn take_over(
         if row.file_path != old_path {
             return Ok(None);
         }
-        let series = series_for(conn, &parsed.title, place.directory_id)?;
+        let series = series_for(conn, &parsed.title, &place.found.format, place.directory_id)?;
         if row.series != Some(series) {
             db_checkpoints::cut_links_of(conn, id)?;
         }
@@ -824,15 +834,15 @@ fn take_over(
 
 /// Brings the stored book up to date with its file: one whose fingerprint is unchanged isn't read,
 /// one only touched takes its new fingerprint and time, and one changed its new contents — under
-/// the same id. The details its file states — title, author, description — are read on any change,
-/// each filling only while the book has none, so one set by hand or a provider stays; the facts of
-/// its contents — its length, reading direction and a cover it lacks — only when its hash changed.
-/// A book whose `details_version` is below `DETAILS_VERSION` has all of them read once more,
-/// without hashing its file. A name that parses differently than when it was stored — the rules
-/// changed since — gives the book its new title and numbers, in the series of `directory_id` that
-/// title finds; a number set by hand neither counts as parsing differently nor changes. A change
-/// the row no longer allows when it is written — a field filled or set by hand meanwhile — is left
-/// out.
+/// the same id. The details its file states — title, author, description, narrator — are read on
+/// any change, each filling only while the book has none, so one set by hand or a provider stays;
+/// the facts of its contents — its length, reading direction and a cover it lacks — only when its
+/// hash changed. A book whose `details_version` is below `DETAILS_VERSION` has all of them read
+/// once more, without hashing its file. A name that parses differently than when it was stored —
+/// the rules changed since — gives the book its new title and numbers, in the series of
+/// `directory_id` that title finds; a number set by hand neither counts as parsing differently nor
+/// changes. A change the row no longer allows when it is written — a field filled or set by hand
+/// meanwhile — is left out.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a separate piece of the scan; grouping them would only name the group"
@@ -901,6 +911,11 @@ fn refresh(
                     &book.word_count,
                     details.word_count,
                 );
+                changes.replace(
+                    BookDatabaseColumns::DurationMs,
+                    &book.duration_ms,
+                    details.duration_ms,
+                );
             }
             // A PDF read without PDFium stays unstamped, so its length comes once PDFium is there.
             let version = if details.measured { DETAILS_VERSION } else { 0 };
@@ -941,7 +956,7 @@ fn refresh(
         changes.retain(|column| still_holds(column, book, &row));
         let mut left = None;
         if reparsed {
-            let series = series_for(conn, &parsed.title, directory_id)?;
+            let series = series_for(conn, &parsed.title, &found.format, directory_id)?;
             if row.series != Some(series) {
                 db_checkpoints::cut_links_of(conn, stored.id)?;
             }
@@ -982,8 +997,8 @@ fn read_details(
         .map_err(|_| ScanProblem::FileUnreadable)
 }
 
-/// Sets in `changes` each detail its file states that `book` lacks: its title, author and
-/// description.
+/// Sets in `changes` each detail its file states that `book` lacks: its title, author,
+/// description and narrator.
 fn fill(changes: &mut Changes, book: &BookMetadata, details: &FileDetails) {
     if let (None, Some(title)) = (&book.display_title, &details.title) {
         changes.set(BookDatabaseColumns::DisplayTitle, Some(title.clone()));
@@ -993,6 +1008,9 @@ fn fill(changes: &mut Changes, book: &BookMetadata, details: &FileDetails) {
     }
     if let (None, Some(description)) = (&book.description, &details.description) {
         changes.set(BookDatabaseColumns::Description, Some(description.clone()));
+    }
+    if let (None, Some(narrator)) = (&book.narrator, &details.narrator) {
+        changes.set(BookDatabaseColumns::Narrator, Some(narrator.clone()));
     }
 }
 
@@ -1026,6 +1044,7 @@ fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMeta
         BookDatabaseColumns::DisplayTitle => row.display_title.is_none(),
         BookDatabaseColumns::Author => row.author == UNKNOWN_AUTHOR,
         BookDatabaseColumns::Description => row.description.is_none(),
+        BookDatabaseColumns::Narrator => row.narrator.is_none(),
         BookDatabaseColumns::VolumeNumber => !row.hand_edited.contains(HandField::VolumeNumber),
         BookDatabaseColumns::ChapterNumber => !row.hand_edited.contains(HandField::ChapterNumber),
         BookDatabaseColumns::DetailsVersion => {
@@ -1033,6 +1052,7 @@ fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMeta
                 && row.display_title == read.display_title
                 && row.author == read.author
                 && row.description == read.description
+                && row.narrator == read.narrator
         }
         _ => true,
     }
@@ -1142,10 +1162,12 @@ fn read_contents(
     let files = match found.format {
         BookFormat::ImageComic => book_pages::folder_pages(&found.path)
             .map_err(|error| unreadable(&found.path, &error))?,
+        BookFormat::AudioFolder => audio_tracks::folder_tracks(&found.path)
+            .map_err(|error| unreadable(&found.path, &error))?,
         _ => vec![found.path.clone()],
     };
     if files.is_empty() {
-        return Err(unreadable(&found.path, &"its pages are gone"));
+        return Err(unreadable(&found.path, &"its pages or tracks are gone"));
     }
     let mut hasher = Hasher::new();
     let mut size = Some(0);
@@ -1179,12 +1201,14 @@ fn read_contents(
 }
 
 /// What `found` looks like on disk, told without opening it: a file's size and modification time
-/// in nanoseconds — `last_modified` keeps whole seconds, which misses two saves within one — and an
-/// image folder's digest of its pages' and its `ComicInfo.xml`'s names, sizes and times. `None`
-/// when the system can't tell, which has it read every time.
+/// in nanoseconds — `last_modified` keeps whole seconds, which misses two saves within one — and a
+/// folder's digest of the names, sizes and times of its files that count: an image folder's pages
+/// and its `ComicInfo.xml`, a folder of tracks' tracks and its cover image. `None` when the system
+/// can't tell, which has it read every time.
 fn fingerprint(found: &Found) -> Option<String> {
     match found.format {
-        BookFormat::ImageComic => folder_fingerprint(&found.path),
+        BookFormat::ImageComic => folder_fingerprint(&found.path, counts_in_image_folder),
+        BookFormat::AudioFolder => folder_fingerprint(&found.path, counts_in_folder_of_tracks),
         _ => file_fingerprint(&fs::metadata(&found.path).ok()?),
     }
 }
@@ -1194,16 +1218,20 @@ fn file_fingerprint(metadata: &fs::Metadata) -> Option<String> {
     Some(format!("{}:{}", metadata.len(), modified.as_nanos()))
 }
 
-fn folder_fingerprint(folder: &Path) -> Option<String> {
+fn counts_in_image_folder(name: &str) -> bool {
+    book_pages::page_media_type(name).is_some() || name.eq_ignore_ascii_case(comic_info::FILE_NAME)
+}
+
+fn counts_in_folder_of_tracks(name: &str) -> bool {
+    audio_tracks::is_track(name) || audio_tracks::is_cover_image(name)
+}
+
+fn folder_fingerprint(folder: &Path, counts: fn(&str) -> bool) -> Option<String> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(folder).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name();
-        let counts = name.to_str().is_some_and(|name| {
-            book_pages::page_media_type(name).is_some()
-                || name.eq_ignore_ascii_case(comic_info::FILE_NAME)
-        });
-        if counts && entry.file_type().ok()?.is_file() {
+        if name.to_str().is_some_and(counts) && entry.file_type().ok()?.is_file() {
             entries.push((name, file_fingerprint(&entry.metadata().ok()?)?));
         }
     }
@@ -1226,26 +1254,34 @@ pub(crate) fn match_key(title: &str) -> String {
     title.to_lowercase().nfc().collect()
 }
 
-/// The series a book titled `title` in the directory `directory_id` joins: the one whose
-/// [`match_key`] — its own, or one a merge left it — is the title's and that holds a book of the
-/// same directory; none when no series does, and the book starts a new one.
+/// The series a book titled `title` in the directory `directory_id` joins, an audio book when
+/// `audio`: the one whose [`match_key`] — its own, or one a merge left it — is the title's and that
+/// holds a book of the same directory and kind; none when no series does, and the book starts a
+/// new one.
 pub(crate) fn series_by_title(
     conn: &Connection,
     title: &str,
+    audio: bool,
     directory_id: i64,
 ) -> Result<Option<i64>, DatabaseError> {
     Database::series_of_directory_by_match_key_with_connection(
         conn,
         directory_id,
         &match_key(title),
+        audio,
     )
 }
 
-/// The series a book titled `title` joins: [`series_by_title`]'s, else a new one named as found and
-/// put into the directory's library, if it has one. A failing lookup fails the book, as "none"
-/// would make a second series.
-fn series_for(conn: &Connection, title: &str, directory_id: i64) -> Result<i64, DatabaseError> {
-    if let Some(id) = series_by_title(conn, title, directory_id)? {
+/// The series a book titled `title` of `format` joins: [`series_by_title`]'s, else a new one named
+/// as found and put into the directory's library, if it has one. A failing lookup fails the book,
+/// as "none" would make a second series.
+fn series_for(
+    conn: &Connection,
+    title: &str,
+    format: &BookFormat,
+    directory_id: i64,
+) -> Result<i64, DatabaseError> {
+    if let Some(id) = series_by_title(conn, title, format.is_audio(), directory_id)? {
         return Ok(id);
     }
     let key = match_key(title);
@@ -1392,7 +1428,8 @@ mod tests {
     use crate::data_models::models::{LibraryMetadata, LibraryType};
     use crate::data_models::scan_model::ScanMeasures;
     use crate::error_types::ScanError;
-    use crate::test_support::{package_document, TempDatabase, TempDir};
+    use crate::test_support::{package_document, Silence, Tagging, TempDatabase, TempDir};
+    use lofty::{picture::PictureType, tag::ItemKey};
 
     const RIGHT_TO_LEFT: &[u8] = b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>";
 
@@ -1427,6 +1464,14 @@ mod tests {
         Found {
             path: path.to_path_buf(),
             format: BookFormat::ImageComic,
+        }
+    }
+
+    /// The folder of tracks at `path`, as the walk finds it.
+    fn tracks(path: &Path) -> Found {
+        Found {
+            path: path.to_path_buf(),
+            format: BookFormat::AudioFolder,
         }
     }
 
@@ -1539,6 +1584,103 @@ mod tests {
             ]),
             "the root's loose image makes no book, and `Series` holds no page of its own"
         );
+    }
+
+    #[test]
+    fn a_folder_of_tracks_is_one_audio_book_and_an_m4b_a_book_of_its_own() {
+        let dir = TempDir::new();
+        for name in [
+            "Dune v02/01 Opening.flac",
+            "Dune v02/02 Arrakis.FLAC",
+            "Dune v02/cover.jpg",
+            "Hyperion.m4b",
+            "Mixed/Foundation.m4b",
+            "Mixed/Interview.mp3",
+            "Only m4b/A.m4b",
+            "Only m4b/B.M4B",
+            "Pluto/1.jpg",
+            "loose.mp3",
+        ] {
+            dir.write(name, b"contents");
+        }
+
+        assert_eq!(
+            books_under(dir.path()),
+            expected(&[
+                ("Dune v02", "audio_folder"),
+                ("Hyperion.m4b", "audio"),
+                ("Mixed", "audio_folder"),
+                ("Mixed/Foundation.m4b", "audio"),
+                ("Only m4b/A.m4b", "audio"),
+                ("Only m4b/B.M4B", "audio"),
+                ("Pluto", "image_comic"),
+            ]),
+            "the root's loose track makes no book, a folder's image is no page beside tracks, and \
+             a folder of only `.m4b`s holds no tracks"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_tracks_is_stored_named_after_it_its_tracks_hashed_in_order() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        dir.write("Dune v02/Track 10.flac", b"ten");
+        dir.write("Dune v02/Track 2.flac", b"two");
+        dir.write("Dune v02/cover.jpg", b"not a track");
+        let dune = dir.path().join("Dune v02");
+
+        let stored = store(&temp.db, &covers, directory, &tracks(&dune));
+
+        assert_eq!(stored, Ok(Stored::Added));
+        assert_eq!(
+            title_and_volume(&temp.db, &dune),
+            ("Dune".to_string(), Some(2))
+        );
+        let (_, hash, _, _) = stored_row(&temp.db, &dune);
+        let mut in_order = blake3::Hasher::new();
+        in_order.update(b"two");
+        in_order.update(b"ten");
+        assert_eq!(hash, in_order.finalize().to_hex().to_string());
+        let (format, size): (String, i64) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row("SELECT format, file_size FROM books", [], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(format, "audio_folder");
+        assert_eq!(size, 6, "the tracks' bytes alone");
+    }
+
+    #[test]
+    fn an_m4b_is_stored_as_one_audio_book_named_by_its_file() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let hyperion = dir.write("Hyperion v01.m4b", b"audio");
+
+        let stored = store(&temp.db, &covers, directory, &found(&hyperion));
+
+        assert_eq!(stored, Ok(Stored::Added));
+        assert_eq!(
+            title_and_volume(&temp.db, &hyperion),
+            ("Hyperion".to_string(), Some(1))
+        );
+        let format: String = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row("SELECT format FROM books", [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(format, "audio");
     }
 
     #[test]
@@ -1923,6 +2065,7 @@ mod tests {
         let temp = TempDatabase::open();
         let directory = add_directory(&temp.db, dir.path(), None);
         dir.write("Mr. Robot/1.jpg", b"page");
+        dir.write("St. Elsewhere/01.mp3", b"track");
         let file = dir.write_cbz("Dr. Stone v01.cbz", &[("001.jpg", b"not a picture")]);
 
         store(
@@ -1932,12 +2075,20 @@ mod tests {
             &folder(&dir.path().join("Mr. Robot")),
         )
         .unwrap();
+        store(
+            &temp.db,
+            &covers,
+            directory,
+            &tracks(&dir.path().join("St. Elsewhere")),
+        )
+        .unwrap();
         store(&temp.db, &covers, directory, &found(&file)).unwrap();
 
         assert_eq!(
             series_rows(&temp.db),
             [
                 ("Mr. Robot".to_string(), "mr. robot".to_string()),
+                ("St. Elsewhere".to_string(), "st. elsewhere".to_string()),
                 ("Dr. Stone".to_string(), "dr. stone".to_string())
             ]
         );
@@ -2071,7 +2222,7 @@ mod tests {
         let comics_berserk = series_of(&temp.db, &elsewhere[0]).unwrap();
         let lookup = |title: &str, directory| {
             temp.db
-                .read_now(|conn| Ok(series_by_title(conn, title, directory)?))
+                .read_now(|conn| Ok(series_by_title(conn, title, false, directory)?))
                 .unwrap()
         };
 
@@ -2642,7 +2793,7 @@ mod tests {
         dir.write("Pluto/1.png", b"one");
         dir.write("Pluto/ComicInfo.xml", b"<ComicInfo/>");
         let pluto = dir.path().join("Pluto");
-        let print = || folder_fingerprint(&pluto).unwrap();
+        let print = || fingerprint(&folder(&pluto)).unwrap();
         let first = print();
 
         dir.write("Pluto/notes.txt", b"not a page");
@@ -2661,6 +2812,73 @@ mod tests {
         let before = print();
         set_time(&pluto.join("1.png"), 300);
         assert_ne!(print(), before, "a page touched");
+    }
+
+    #[test]
+    fn an_image_folders_fingerprint_is_the_digest_stored_ones_were_made_with() {
+        let dir = TempDir::new();
+        let page = dir.write("Pluto/1.png", b"one");
+        set_time(&page, 0);
+        let mut digest = Hasher::new();
+        digest.update(b"1.png\0");
+        digest.update(format!("3:{}", 946_684_800_u128 * 1_000_000_000).as_bytes());
+        digest.update(b"\n");
+
+        assert_eq!(
+            fingerprint(&folder(&dir.path().join("Pluto"))),
+            Some(digest.finalize().to_hex().to_string()),
+            "another digest would have every stored image folder read again"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_tracks_fingerprint_follows_its_tracks_and_its_cover_only() {
+        let dir = TempDir::new();
+        dir.write("Dune/01.flac", b"one");
+        dir.write("Dune/cover.jpg", b"cover");
+        let dune = dir.path().join("Dune");
+        let print = || fingerprint(&tracks(&dune)).unwrap();
+        let first = print();
+
+        dir.write("Dune/scan.jpg", b"not its cover");
+        dir.write("Dune/notes.txt", b"not a track");
+        dir.write("Dune/.hidden.flac", b"hidden");
+        dir.write("Dune/CD2/02.flac", b"a book of its own");
+        assert_eq!(print(), first, "nothing that counts changed");
+
+        for (change, path) in [
+            ("a track added", "Dune/02.mp3"),
+            ("a track rewritten", "Dune/01.flac"),
+            ("the cover replaced", "Dune/cover.jpg"),
+            ("a folder picture added", "Dune/Folder.PNG"),
+        ] {
+            let before = print();
+            dir.write(path, b"something else entirely");
+            assert_ne!(print(), before, "{change}");
+        }
+        let before = print();
+        set_time(&dune.join("01.flac"), 300);
+        assert_ne!(print(), before, "a track touched");
+    }
+
+    #[test]
+    fn a_track_rewritten_in_place_reads_its_folder_again() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let track = dir.write("Dune/01.flac", b"first take");
+        let dune = dir.path().join("Dune");
+        store(&temp.db, &covers, directory, &tracks(&dune)).unwrap();
+        let (id, hash, _, _) = stored_row(&temp.db, &dune);
+
+        fs::write(&track, b"second take, a little longer").unwrap();
+        let again = store(&temp.db, &covers, directory, &tracks(&dune));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        let (id_after, hash_after, _, _) = stored_row(&temp.db, &dune);
+        assert_eq!(id_after, id);
+        assert_ne!(hash_after, hash);
     }
 
     #[test]
@@ -3132,6 +3350,93 @@ mod tests {
         assert_eq!(row_id(&temp.db, &renamed), Some(id), "the same row");
         assert_eq!(series_of(&temp.db, &renamed), series);
         assert_eq!(count(&temp.db, "books"), 2);
+    }
+
+    #[test]
+    fn an_ebook_and_an_audio_book_of_one_title_make_two_series() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let v01 = dir.write_cbz("Dune v01.cbz", &[("001.jpg", b"one")]);
+        dir.write("Dune v02/01.flac", b"two");
+        dir.write("Dune v03/01.flac", b"three");
+        let v04 = dir.write_cbz("Dune v04.cbz", &[("001.jpg", b"four")]);
+        let (v02, v03) = (dir.path().join("Dune v02"), dir.path().join("Dune v03"));
+
+        for book in [found(&v01), tracks(&v02), tracks(&v03), found(&v04)] {
+            store(&temp.db, &covers, directory, &book).unwrap();
+        }
+
+        let read = series_of(&temp.db, &v01);
+        let heard = series_of(&temp.db, &v02);
+        assert_ne!(read, heard);
+        assert_eq!(series_of(&temp.db, &v04), read);
+        assert_eq!(series_of(&temp.db, &v03), heard);
+        assert_eq!(
+            series_rows(&temp.db),
+            [
+                ("Dune".to_string(), "dune".to_string()),
+                ("Dune".to_string(), "dune".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_moved_audio_book_keeps_its_row_and_its_audio_series() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        let ebook = own_cbz(&dir, "Dune v01.cbz");
+        dir.write("Dune v02/01.flac", b"two");
+        let audio_book = dir.path().join("Dune v02");
+        scan_all(&temp.db, &covers);
+        let id = row_id(&temp.db, &audio_book).unwrap();
+        let heard = series_of(&temp.db, &audio_book);
+        assert_ne!(heard, series_of(&temp.db, &ebook));
+
+        let moved = dir.path().join("Audio").join("Dune v02");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&audio_book, &moved).unwrap();
+        let report = scan_all(&temp.db, &covers);
+
+        assert_eq!(changes_of(&report), (0, 1, 0));
+        assert_eq!(row_id(&temp.db, &moved), Some(id), "the same row");
+        assert_eq!(series_of(&temp.db, &moved), heard);
+    }
+
+    #[test]
+    fn an_audio_book_whose_name_parses_differently_now_joins_the_audio_series() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        let ebook = own_cbz(&dir, "Dune v01.cbz");
+        dir.write("Dune v02/01.flac", b"two");
+        dir.write("Dune v03/01.flac", b"three");
+        let (v02, v03) = (dir.path().join("Dune v02"), dir.path().join("Dune v03"));
+        scan_all(&temp.db, &covers);
+        let heard = series_of(&temp.db, &v02);
+        // As if older name rules had stored v03 under another title, in a series of its own.
+        sql(
+            &temp.db,
+            "INSERT INTO series (name, match_key) VALUES ('Dune Messiah', 'dune messiah')",
+        );
+        sql(
+            &temp.db,
+            "UPDATE books SET title = 'Dune Messiah', series = \
+             (SELECT id FROM series WHERE match_key = 'dune messiah') \
+             WHERE file_path LIKE '%Dune v03'",
+        );
+
+        let report = scan_all(&temp.db, &covers);
+
+        assert_eq!(report.updated, 1);
+        assert_eq!(series_of(&temp.db, &v03), heard);
+        assert_ne!(series_of(&temp.db, &v03), series_of(&temp.db, &ebook));
     }
 
     #[test]
@@ -4513,6 +4818,137 @@ mod tests {
         assert_eq!(next, Ok(Stored::Updated(None)));
         assert_eq!(stored_author(&temp.db, &epub), "Frank Herbert");
         assert_eq!(stored_details(&temp.db, &epub), titled("Dune"));
+    }
+
+    /// The narrator and the length stored for the book at `file_path`.
+    fn narrator_and_length(db: &Database, file_path: &Path) -> (Option<String>, Option<i64>) {
+        db.setup_new_transaction(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT narrator, duration_ms FROM books WHERE file_path = ?1",
+                    [file_path.to_string_lossy()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap())
+        })
+        .unwrap()
+    }
+
+    const NARRATED: Tagging = Tagging {
+        items: &[
+            (ItemKey::AlbumTitle, "Dune"),
+            (ItemKey::AlbumArtist, "Frank Herbert"),
+            (ItemKey::Comment, "Spice."),
+        ],
+        pictures: &[],
+        narrators: &["Scott Brick"],
+    };
+
+    #[test]
+    fn a_folder_of_tracks_is_stored_with_what_its_tags_state_its_length_and_its_cover() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let front = png(2, 3);
+        let pictured = Tagging {
+            pictures: &[(PictureType::CoverFront, &front)],
+            ..NARRATED
+        };
+        dir.write_audio("Dune v01/1.flac", Silence::Flac, &pictured);
+        dir.write_audio("Dune v01/2.flac", Silence::Flac, &Tagging::default());
+        let dune = dir.path().join("Dune v01");
+
+        let stored = store(&temp.db, &covers, directory, &tracks(&dune));
+
+        assert_eq!(stored, Ok(Stored::Added));
+        assert_eq!(stored_details(&temp.db, &dune), titled("Dune"));
+        assert_eq!(stored_author(&temp.db, &dune), "Frank Herbert");
+        assert_eq!(
+            stored_description(&temp.db, &dune).as_deref(),
+            Some("Spice.")
+        );
+        assert_eq!(
+            narrator_and_length(&temp.db, &dune),
+            (Some("Scott Brick".to_string()), Some(2000))
+        );
+        let cover = stored_cover(&temp.db, &dune).expect("a cover");
+        assert_eq!(fs::read(covers.path_of(&cover)).unwrap(), front);
+    }
+
+    #[test]
+    fn a_folder_of_tracks_that_gains_a_track_plays_longer() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        dir.write_audio("Dune v01/1.flac", Silence::Flac, &NARRATED);
+        let dune = dir.path().join("Dune v01");
+        store(&temp.db, &covers, directory, &tracks(&dune)).unwrap();
+
+        dir.write_audio("Dune v01/2.flac", Silence::Flac, &Tagging::default());
+        let again = store(&temp.db, &covers, directory, &tracks(&dune));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        assert_eq!(
+            narrator_and_length(&temp.db, &dune),
+            (Some("Scott Brick".to_string()), Some(2000)),
+            "its length replaced, as a page count is"
+        );
+    }
+
+    #[test]
+    fn stale_details_give_an_audio_book_its_length_and_only_the_tags_it_lacks() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let m4b = dir.write_audio("Dune v01.m4b", Silence::M4b, &NARRATED);
+        store(&temp.db, &covers, directory, &found(&m4b)).unwrap();
+        // As the scan before this one stored it, without reading its tags.
+        sql(
+            &temp.db,
+            "UPDATE books SET display_title = 'Set By Hand', author = 'Unknown Author',              narrator = NULL, duration_ms = NULL, details_version = 3",
+        );
+
+        let again = store(&temp.db, &covers, directory, &found(&m4b));
+
+        assert_eq!(again, Ok(Stored::Updated(None)));
+        assert_eq!(stored_details(&temp.db, &m4b), titled("Set By Hand"));
+        assert_eq!(stored_author(&temp.db, &m4b), "Frank Herbert");
+        let (narrator, length) = narrator_and_length(&temp.db, &m4b);
+        assert_eq!(narrator.as_deref(), Some("Scott Brick"));
+        let length = length.expect("a length");
+        assert!((1000..=1200).contains(&length), "{length} ms");
+    }
+
+    #[test]
+    fn a_narrator_set_while_the_file_was_read_keeps_its_value() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let m4b = dir.write_audio("Dune v01.m4b", Silence::M4b, &NARRATED);
+        store(&temp.db, &covers, directory, &found(&m4b)).unwrap();
+        sql(
+            &temp.db,
+            "UPDATE books SET narrator = NULL, details_version = 0",
+        );
+        let read = row_as_read(&temp.db, &m4b);
+        sql(&temp.db, "UPDATE books SET narrator = 'Meanwhile'");
+
+        let outcome = refresh_from(&temp.db, &covers, directory, &m4b, read);
+
+        assert_eq!(outcome, Ok(Stored::Unchanged));
+        assert_eq!(
+            narrator_and_length(&temp.db, &m4b).0.as_deref(),
+            Some("Meanwhile")
+        );
+        assert_eq!(
+            stored_details(&temp.db, &m4b).1,
+            0,
+            "details changed since they were read count as unread"
+        );
     }
 
     /// The volume, chapter and page stored for the book at `file_path`.

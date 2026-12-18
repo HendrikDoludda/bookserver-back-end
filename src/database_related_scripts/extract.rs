@@ -127,7 +127,8 @@ impl Extract for BookMetadata {
     const COLUMNS: &'static str = "id, title, author, format, language, cover_image, \
         description, tags, file_path, page_count, volume_number, chapter_number, \
         page_number, file_hash, last_modified, file_size, series, reading_direction, \
-        directory_id, fingerprint, display_title, word_count, details_version, hand_edited";
+        directory_id, fingerprint, display_title, word_count, details_version, hand_edited, \
+        duration_ms, narrator";
 }
 
 impl Extract for BookChapter {

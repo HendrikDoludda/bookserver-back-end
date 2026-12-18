@@ -181,11 +181,14 @@ pub enum BookFileError {
     #[error("its chapters hold more than {0} bytes")]
     TextTooLong(u64),
 
-    #[error("its first page is no JPEG, PNG, WebP or GIF")]
+    #[error("it is no JPEG, PNG, WebP or GIF")]
     NoPicture,
 
     #[error("PDFium can't read it: {0}")]
     Pdf(String),
+
+    #[error("lofty can't read it: {0}")]
+    Audio(String),
 }
 
 /// Reading the pages of an image-folder or CBZ book.

@@ -131,6 +131,11 @@ impl UploadKind {
             UploadKind::Media => FileKind::Media,
         }
     }
+
+    /// Whether it makes an audio book.
+    fn is_audio(&self) -> bool {
+        matches!(self, UploadKind::Book(format) if format.is_audio())
+    }
 }
 
 /// What a file named `name` is to the scan, by the scanner's own lists, so an upload is only ever
@@ -684,26 +689,32 @@ pub async fn preview(
     })
     .await?;
 
-    let checked: Vec<Result<(FileKind, ParsedName), UploadError>> =
+    let checked: Vec<Result<(FileKind, ParsedName, bool), UploadError>> =
         check_names(&folder, takes, contents, &request.names)
             .into_iter()
             .zip(&request.names)
             .map(|(checked, name)| {
-                checked.map(|kind| (kind.answered(), book_of(&folder, name, &kind)))
+                checked.map(|kind| {
+                    (
+                        kind.answered(),
+                        book_of(&folder, name, &kind),
+                        kind.is_audio(),
+                    )
+                })
             })
             .collect();
-    let titles: HashSet<String> = checked
+    let titles: HashSet<(String, bool)> = checked
         .iter()
         .flatten()
-        .filter(|(kind, _)| *kind != FileKind::Media)
-        .map(|(_, book)| book.title.clone())
+        .filter(|(kind, _, _)| *kind != FileKind::Media)
+        .map(|(_, book, audio)| (book.title.clone(), *audio))
         .collect();
     let series = db
         .read(move |conn| {
             titles
                 .into_iter()
-                .map(|title| {
-                    let series = match series_by_title(conn, &title, directory_id)? {
+                .map(|(title, audio)| {
+                    let series = match series_by_title(conn, &title, audio, directory_id)? {
                         Some(id) => Some(PreviewSeries {
                             id,
                             name: Database::get_entry_with_connection::<BookSeriesMetadata>(
@@ -713,7 +724,7 @@ pub async fn preview(
                         }),
                         None => None,
                     };
-                    Ok((title, series))
+                    Ok(((title, audio), series))
                 })
                 .collect::<Result<HashMap<_, _>, AppErrors>>()
         })
@@ -728,10 +739,10 @@ pub async fn preview(
                 name,
                 problem: problem.key(),
             },
-            Ok((kind, book)) => FilePreview::Accepted {
+            Ok((kind, book, audio)) => FilePreview::Accepted {
                 name,
                 kind,
-                series: series.get(&book.title).cloned().flatten(),
+                series: series.get(&(book.title.clone(), audio)).cloned().flatten(),
                 title: book.title,
                 volume: book.volume_number,
                 chapter: book.chapter_number,
@@ -1370,6 +1381,10 @@ mod tests {
             file_kind("Report.PDF"),
             Ok(UploadKind::Book(BookFormat::Pdf))
         ));
+        assert!(matches!(
+            file_kind("Hyperion v01.M4B"),
+            Ok(UploadKind::Book(BookFormat::Audio))
+        ));
         for name in ["001.jpg", "002.JPEG", "003.png", "004.WebP"] {
             assert!(matches!(file_kind(name), Ok(UploadKind::Page)), "{name}");
         }
@@ -1386,6 +1401,7 @@ mod tests {
         for name in [
             "Berserk v01.cbr",
             "Berserk v01.cbz.part",
+            "Track 01.flac",
             "README",
             "cover.gif",
             "Info.xml",
@@ -2188,6 +2204,40 @@ mod tests {
         assert_eq!(fresh.new_folders, ["Vinland Saga"]);
         assert!(fresh.room <= fs4::available_space(dir.path()).unwrap());
         assert_eq!(everything_in(&dir), before, "a preview writes nothing");
+    }
+
+    #[tokio::test]
+    async fn a_preview_names_each_book_the_series_of_its_own_kind() {
+        let dir = TempDir::new();
+        let covers = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write_cbz("Dune/Dune v01.cbz", &[("001.jpg", b"read")]);
+        dir.write("Dune/Dune v02/01.flac", b"heard");
+        let directory = add_directory(&temp, dir.path());
+        scan_now(&temp, &covers).await;
+        sql(
+            &temp,
+            "UPDATE series SET name = 'Dune (Audio)' WHERE id = \
+             (SELECT series FROM books WHERE format = 'audio_folder')",
+        );
+        let read = series_named(&temp, "Dune");
+        let heard = series_named(&temp, "Dune (Audio)");
+
+        let answer = preview(
+            Arc::clone(&temp.db),
+            directory,
+            request("Dune", &["Dune v03.cbz", "Dune v03.m4b"]),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            answer.files,
+            [
+                accepted("Dune v03.cbz", FileKind::Book, "Dune", Some(read), Some(3)),
+                accepted("Dune v03.m4b", FileKind::Book, "Dune", Some(heard), Some(3)),
+            ]
+        );
     }
 
     #[tokio::test]

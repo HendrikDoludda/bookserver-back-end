@@ -141,7 +141,11 @@ fn checked_tags(tags: Vec<String>) -> Result<Option<String>, AppErrors> {
 fn states_details(format: &BookFormat) -> bool {
     matches!(
         format,
-        BookFormat::Epub | BookFormat::Cbz | BookFormat::ImageComic
+        BookFormat::Epub
+            | BookFormat::Cbz
+            | BookFormat::ImageComic
+            | BookFormat::Audio
+            | BookFormat::AudioFolder
     )
 }
 
@@ -576,6 +580,8 @@ mod tests {
             ("pdf", "/books/Berserk v02.pdf", false),
             ("cbz", "/books/Berserk v03.cbz", true),
             ("image_comic", "/books/Berserk v04", true),
+            ("audio", "/books/Berserk v05.m4b", true),
+            ("audio_folder", "/books/Berserk v06", true),
         ] {
             let emptied = [
                 BookChanges {

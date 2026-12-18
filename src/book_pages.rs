@@ -53,7 +53,11 @@ pub fn page_sizes(format: &BookFormat, path: &Path) -> Result<Vec<Option<ImageSi
                 .map(|(name, _)| entry_size(&mut archive, name))
                 .collect())
         }
-        BookFormat::Pdf | BookFormat::Epub | BookFormat::None => Err(PageError::NotAnImageBook),
+        BookFormat::Pdf
+        | BookFormat::Epub
+        | BookFormat::Audio
+        | BookFormat::AudioFolder
+        | BookFormat::None => Err(PageError::NotAnImageBook),
     }
 }
 
@@ -71,7 +75,11 @@ pub fn page(
             let (bytes, media_type) = archive_page(path, number, max_bytes)?;
             Ok(PageContent::Bytes { bytes, media_type })
         }
-        BookFormat::Pdf | BookFormat::Epub | BookFormat::None => Err(PageError::NotAnImageBook),
+        BookFormat::Pdf
+        | BookFormat::Epub
+        | BookFormat::Audio
+        | BookFormat::AudioFolder
+        | BookFormat::None => Err(PageError::NotAnImageBook),
     }
 }
 
@@ -386,7 +394,13 @@ mod tests {
     fn a_book_that_is_not_made_of_images_has_no_pages() {
         let dir = TempDir::new();
         let pdf = dir.write("book.pdf", b"%PDF-1.7");
-        for format in [BookFormat::Pdf, BookFormat::Epub, BookFormat::None] {
+        for format in [
+            BookFormat::Pdf,
+            BookFormat::Epub,
+            BookFormat::Audio,
+            BookFormat::AudioFolder,
+            BookFormat::None,
+        ] {
             assert!(matches!(
                 page_sizes(&format, &pdf),
                 Err(PageError::NotAnImageBook)

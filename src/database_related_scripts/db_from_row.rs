@@ -44,6 +44,8 @@ impl FromRow for BookMetadata {
             file_path: row.get("file_path")?,
             page_count: row.get("page_count")?,
             word_count: row.get("word_count")?,
+            duration_ms: row.get("duration_ms")?,
+            narrator: row.get("narrator")?,
             volume_number: row.get("volume_number")?,
             chapter_number: row.get("chapter_number")?,
             page_number: row.get("page_number")?,

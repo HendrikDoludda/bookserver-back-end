@@ -19,9 +19,10 @@ impl Insert for BookMetadata {
         let query = "INSERT INTO books (title, author, format, language, cover_image, \
             description, tags, file_path, page_count, volume_number, chapter_number, \
             page_number, file_hash, last_modified, file_size, series, reading_direction, \
-            directory_id, fingerprint, display_title, word_count, details_version, hand_edited) \
+            directory_id, fingerprint, display_title, word_count, details_version, hand_edited, \
+            duration_ms, narrator) \
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-            ?18, ?19, ?20, ?21, ?22, ?23)";
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)";
 
         let params = params![
             self.title.clone(),
@@ -46,7 +47,9 @@ impl Insert for BookMetadata {
             self.display_title.clone(),
             self.word_count,
             self.details_version,
-            self.hand_edited.stored()
+            self.hand_edited.stored(),
+            self.duration_ms,
+            self.narrator.clone()
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -414,6 +417,8 @@ mod tests {
             language: BookLanguage::Other("unknown".to_string()),
             page_count: None,
             word_count: None,
+            duration_ms: None,
+            narrator: None,
             series: None,
             volume_number: None,
             chapter_number: None,
@@ -450,6 +455,8 @@ mod tests {
             language: BookLanguage::German,
             page_count: Some(240),
             word_count: Some(81_250),
+            duration_ms: Some(41_400_123),
+            narrator: Some("A. Reader".to_string()),
             series: Some(series_id),
             volume_number: Some(3),
             chapter_number: Some(12.0),
@@ -472,6 +479,8 @@ mod tests {
             Some("A Quiet Sea, Book Three: The Tide")
         );
         assert_eq!(stored.word_count, Some(81_250));
+        assert_eq!(stored.duration_ms, Some(41_400_123));
+        assert_eq!(stored.narrator.as_deref(), Some("A. Reader"));
         assert_eq!(stored.details_version, 3);
         assert_eq!(stored.hand_edited.stored(), "authors,tags");
         assert_eq!(stored.author, "R. Writer");
@@ -520,6 +529,8 @@ mod tests {
         assert_eq!(stored.fingerprint, None);
         assert_eq!(stored.display_title, None);
         assert_eq!(stored.word_count, None);
+        assert_eq!(stored.duration_ms, None);
+        assert_eq!(stored.narrator, None);
         assert_eq!(stored.details_version, 0);
         assert_eq!(stored.hand_edited, HandEdited::default());
     }

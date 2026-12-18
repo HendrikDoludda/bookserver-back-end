@@ -153,6 +153,10 @@ pub enum BookFormat {
     Epub,
     Cbz,
     ImageComic,
+    /// One `.m4b` file.
+    Audio,
+    /// A folder of tracks (`audio_tracks.rs`).
+    AudioFolder,
     None,
 }
 
@@ -167,6 +171,8 @@ impl BookFormat {
             "epub" => BookFormat::Epub,
             "cbz" => BookFormat::Cbz,
             "image_comic" => BookFormat::ImageComic,
+            "audio" => BookFormat::Audio,
+            "audio_folder" => BookFormat::AudioFolder,
             _ => BookFormat::None,
         }
     }
@@ -176,8 +182,15 @@ impl BookFormat {
             BookFormat::Epub => "epub",
             BookFormat::Cbz => "cbz",
             BookFormat::ImageComic => "image_comic",
+            BookFormat::Audio => "audio",
+            BookFormat::AudioFolder => "audio_folder",
             BookFormat::None => "none",
         }
+    }
+
+    /// Whether the book is listened to rather than read.
+    pub fn is_audio(&self) -> bool {
+        matches!(self, BookFormat::Audio | BookFormat::AudioFolder)
     }
 }
 
@@ -417,6 +430,10 @@ pub struct BookMetadata {
     pub page_count: Option<i32>,
     /// A flowing EPUB's words; `None` for any other book, or one not counted yet.
     pub word_count: Option<i64>,
+    /// An audio book's length in milliseconds, over all its tracks; `None` for any other book.
+    pub duration_ms: Option<i64>,
+    /// An audio book's narrator, as its tags state one; `None` for any other book.
+    pub narrator: Option<String>,
     pub series: Option<i64>,
     pub volume_number: Option<i64>,
     pub chapter_number: Option<f64>,
@@ -459,6 +476,8 @@ pub enum BookDatabaseColumns {
     Language,
     PageCount,
     WordCount,
+    DurationMs,
+    Narrator,
     Series,
     VolumeNumber,
     ChapterNumber,
@@ -487,6 +506,8 @@ impl AsRef<str> for BookDatabaseColumns {
             BookDatabaseColumns::Language => "language",
             BookDatabaseColumns::PageCount => "page_count",
             BookDatabaseColumns::WordCount => "word_count",
+            BookDatabaseColumns::DurationMs => "duration_ms",
+            BookDatabaseColumns::Narrator => "narrator",
             BookDatabaseColumns::Series => "series",
             BookDatabaseColumns::VolumeNumber => "volume_number",
             BookDatabaseColumns::ChapterNumber => "chapter_number",
