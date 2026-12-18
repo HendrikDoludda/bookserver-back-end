@@ -66,8 +66,9 @@ fn type_rank(library_type: LibraryType) -> u8 {
         LibraryType::Comics => 1,
         LibraryType::Magazines => 2,
         LibraryType::Books => 3,
-        LibraryType::Documents => 4,
-        LibraryType::Others => 5,
+        LibraryType::Audiobooks => 4,
+        LibraryType::Documents => 5,
+        LibraryType::Others => 6,
     }
 }
 
@@ -376,6 +377,7 @@ mod tests {
             LibraryType::Comics,
             LibraryType::Magazines,
             LibraryType::Books,
+            LibraryType::Audiobooks,
             LibraryType::Documents,
             LibraryType::Others,
         ];

@@ -28,6 +28,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::{
+    audio_tracks,
     book_pages::{self, natural_order},
     data_models::{
         scan_model::{ScanScope, ScanTrigger},
@@ -111,12 +112,17 @@ pub enum Takes {
 /// What a file is to the scan, by its name.
 #[derive(Debug)]
 pub enum UploadKind {
-    /// A PDF, EPUB or CBZ, which the scan stores as a book of its own.
+    /// A PDF, EPUB, CBZ or M4B, which the scan stores as a book of its own.
     Book(BookFormat),
     /// A JPEG, PNG or WebP image, which makes the folder it lies in a book of pages.
     Page,
     /// A folder of pages' `ComicInfo.xml`, which the scan reads with the pages.
     ComicInfo,
+    /// An audio file, which makes the folder it lies in — or the book a disc folder is part of —
+    /// an audio book of tracks.
+    Track,
+    /// A `cover` or `folder` image beside tracks: their book's cover, never a page.
+    Cover,
     /// A file of [`MEDIA_EXTENSIONS`] in a directory the server doesn't scan.
     Media,
 }
@@ -128,13 +134,19 @@ impl UploadKind {
             UploadKind::Book(_) => FileKind::Book,
             UploadKind::Page => FileKind::Page,
             UploadKind::ComicInfo => FileKind::ComicInfo,
+            UploadKind::Track => FileKind::Track,
+            UploadKind::Cover => FileKind::Cover,
             UploadKind::Media => FileKind::Media,
         }
     }
 
-    /// Whether it makes an audio book.
+    /// Whether it makes an audio book, or is part of one.
     fn is_audio(&self) -> bool {
-        matches!(self, UploadKind::Book(format) if format.is_audio())
+        match self {
+            UploadKind::Book(format) => format.is_audio(),
+            UploadKind::Track | UploadKind::Cover => true,
+            UploadKind::Page | UploadKind::ComicInfo | UploadKind::Media => false,
+        }
     }
 }
 
@@ -147,6 +159,8 @@ pub fn file_kind(name: &str) -> Result<UploadKind, UploadError> {
     }
     if let Some(format) = folder_scanner::book_format(Path::new(name)) {
         Ok(UploadKind::Book(format))
+    } else if audio_tracks::is_track(name) {
+        Ok(UploadKind::Track)
     } else if book_pages::page_media_type(name).is_some() {
         Ok(UploadKind::Page)
     } else if name.eq_ignore_ascii_case(comic_info::FILE_NAME) {
@@ -458,12 +472,42 @@ pub struct Contents {
     taken: HashSet<String>,
     /// Whether a book file lies directly in it.
     books: bool,
-    /// Whether a page image lies directly in it.
+    /// Whether a page image other than a `cover` or `folder` image lies directly in it.
     pages: bool,
+    /// Whether a `cover` or `folder` image lies directly in it: a page, unless tracks lie beside it.
+    covers: bool,
+    /// Whether a track lies directly in it.
+    tracks: bool,
 }
 
-/// What `folder` holds, read as the walk reads it: a hidden entry or a symlink is neither a book
-/// nor a page, but every name is taken.
+impl Contents {
+    /// Whether the scan reads it as a book of pages, once it lies below the root.
+    fn holds_pages(&self) -> bool {
+        self.pages || (self.covers && !self.tracks)
+    }
+
+    /// Notes a file named `name` of `kind` as arrived.
+    fn add(&mut self, name: &str, kind: &UploadKind) {
+        self.taken.insert(match_key(name));
+        match kind {
+            UploadKind::Book(_) => self.books = true,
+            UploadKind::Page | UploadKind::Cover => self.add_image(name),
+            UploadKind::Track => self.tracks = true,
+            UploadKind::ComicInfo | UploadKind::Media => {}
+        }
+    }
+
+    fn add_image(&mut self, name: &str) {
+        if audio_tracks::is_cover_image(name) {
+            self.covers = true;
+        } else {
+            self.pages = true;
+        }
+    }
+}
+
+/// What `folder` holds, read as the walk reads it: a hidden entry or a symlink is neither a book,
+/// a page nor a track, but every name is taken.
 pub fn contents_of(folder: &Path) -> Result<Contents, UploadError> {
     let mut contents = Contents::default();
     for entry in fs::read_dir(folder).map_err(disk_error)?.flatten() {
@@ -473,7 +517,10 @@ pub fn contents_of(folder: &Path) -> Result<Contents, UploadError> {
         let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
         if is_file && !folder_scanner::is_hidden(OsStr::new(&name)) {
             contents.books |= folder_scanner::book_format(Path::new(&name)).is_some();
-            contents.pages |= book_pages::page_media_type(&name).is_some();
+            contents.tracks |= audio_tracks::is_track(&name);
+            if book_pages::page_media_type(&name).is_some() {
+                contents.add_image(&name);
+            }
         }
         contents.taken.insert(match_key(&name));
     }
@@ -489,31 +536,36 @@ fn check_names(
     mut contents: Contents,
     names: &[String],
 ) -> Vec<Result<UploadKind, UploadError>> {
-    names
+    let mut checked: Vec<Result<UploadKind, UploadError>> = names
         .iter()
         .map(|name| {
             let kind = check_name(folder, takes, &contents, name)?;
-            contents.taken.insert(match_key(name));
-            match kind {
-                UploadKind::Book(_) => contents.books = true,
-                UploadKind::Page => contents.pages = true,
-                UploadKind::ComicInfo | UploadKind::Media => {}
-            }
+            contents.add(name, &kind);
             Ok(kind)
         })
-        .collect()
+        .collect();
+    // A cover image named before the tracks is theirs once all of them arrived.
+    if contents.tracks {
+        for (kind, name) in checked.iter_mut().zip(names) {
+            if matches!(kind, Ok(UploadKind::Page)) && audio_tracks::is_cover_image(name) {
+                *kind = Ok(UploadKind::Cover);
+            }
+        }
+    }
+    checked
 }
 
 /// The kind of a file named `name` going into `folder` of a directory that `takes` it, the folder
-/// holding `contents`, or why it can't go there: where the server scans, a folder holds book files
-/// or a book's pages, never both; anywhere, a name is taken by any entry it folds to.
+/// holding `contents`, or why it can't go there: where the server scans, a folder holds book files,
+/// a book's pages or its tracks, never two of them, and only a cover image beside tracks; anywhere,
+/// a name is taken by any entry it folds to.
 fn check_name(
     folder: &Folder,
     takes: Takes,
     contents: &Contents,
     name: &str,
 ) -> Result<UploadKind, UploadError> {
-    let kind = match takes {
+    let mut kind = match takes {
         Takes::Books => file_kind(name)?,
         Takes::Media => media_kind(name)?,
     };
@@ -521,12 +573,21 @@ fn check_name(
         return Err(UploadError::PathTooLong);
     }
     match kind {
-        // Images in the root make no book, so a book file may lie beside them there.
-        UploadKind::Book(_) if contents.pages && !folder.is_root() => {
-            return Err(UploadError::FolderHoldsPages)
-        }
+        // Images and tracks in the root make no book, so a book file may lie beside them there.
+        UploadKind::Book(_) if folder.is_root() => {}
+        UploadKind::Book(_) if contents.tracks => return Err(UploadError::FolderHoldsTracks),
+        UploadKind::Book(_) if contents.holds_pages() => return Err(UploadError::FolderHoldsPages),
+        UploadKind::Track if folder.is_root() => return Err(UploadError::TracksInRoot),
+        UploadKind::Track if contents.books => return Err(UploadError::FolderHoldsBooks),
+        UploadKind::Track if contents.pages => return Err(UploadError::FolderHoldsPages),
         UploadKind::Page | UploadKind::ComicInfo if folder.is_root() => {
             return Err(UploadError::PagesInRoot)
+        }
+        UploadKind::Page if contents.tracks && audio_tracks::is_cover_image(name) => {
+            kind = UploadKind::Cover;
+        }
+        UploadKind::Page | UploadKind::ComicInfo if contents.tracks => {
+            return Err(UploadError::FolderHoldsTracks)
         }
         UploadKind::Page | UploadKind::ComicInfo if contents.books => {
             return Err(UploadError::FolderHoldsBooks)
@@ -540,13 +601,28 @@ fn check_name(
 }
 
 /// The title and numbers of the book a file named `name` of `kind` is part of once in `folder`:
-/// a book file is a book of its own, a page or `ComicInfo.xml` part of its folder's. A media file
-/// is no book: its title is its name.
+/// a book file is a book of its own, a page or `ComicInfo.xml` part of its folder's, a track or a
+/// cover its folder's — or, in a disc folder below another, that folder's. A media file is no book:
+/// its title is its name.
 fn book_of(folder: &Folder, name: &str, kind: &UploadKind) -> ParsedName {
     match kind {
         UploadKind::Book(format) => parsed_name_at(&folder.path().join(name), format),
         UploadKind::Page | UploadKind::ComicInfo => {
             parsed_name_at(&folder.path(), &BookFormat::ImageComic)
+        }
+        UploadKind::Track | UploadKind::Cover => {
+            let path = folder.path();
+            // Judged by the name alone: the book folder above may not exist yet.
+            let on_disc = folder.names.len() > 1
+                && folder
+                    .names
+                    .last()
+                    .is_some_and(|name| audio_tracks::is_disc_name(name));
+            let book = match path.parent() {
+                Some(parent) if on_disc => parent.to_path_buf(),
+                _ => path,
+            };
+            parsed_name_at(&book, &BookFormat::AudioFolder)
         }
         UploadKind::Media => ParsedName {
             title: name.to_string(),
@@ -1276,7 +1352,7 @@ mod tests {
     use crate::{
         data_models::scan_model::ScanScope,
         scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
-        test_support::{TempDatabase, TempDir},
+        test_support::{Silence, Tagging, TempDatabase, TempDir},
     };
 
     #[test]
@@ -1394,6 +1470,17 @@ mod tests {
                 "{name}"
             );
         }
+        for name in [
+            "Track 01.flac",
+            "02.MP3",
+            "03.m4a",
+            "04.opus",
+            "05.ogg",
+            "06.wav",
+            "07.aiff",
+        ] {
+            assert!(matches!(file_kind(name), Ok(UploadKind::Track)), "{name}");
+        }
     }
 
     #[test]
@@ -1401,7 +1488,8 @@ mod tests {
         for name in [
             "Berserk v01.cbr",
             "Berserk v01.cbz.part",
-            "Track 01.flac",
+            "Track 01.wma",
+            "Track 01.flac.part",
             "README",
             "cover.gif",
             "Info.xml",
@@ -1757,6 +1845,17 @@ mod tests {
             taken: names.iter().map(|name| match_key(name)).collect(),
             books,
             pages,
+            ..Contents::default()
+        }
+    }
+
+    /// A folder holding the tracks `names`, and a cover image when `cover`.
+    fn holding_tracks(names: &[&str], cover: bool) -> Contents {
+        Contents {
+            taken: names.iter().map(|name| match_key(name)).collect(),
+            tracks: true,
+            covers: cover,
+            ..Contents::default()
         }
     }
 
@@ -1847,6 +1946,198 @@ mod tests {
         assert_eq!(
             checked(&deep, Contents::default(), &["v01.cbz"]),
             [Err("path_too_long")]
+        );
+    }
+
+    #[test]
+    fn a_track_goes_into_a_folder_of_its_own_beside_tracks_and_their_cover_alone() {
+        let book = || folder_at(&["Dune v01"], 1);
+
+        assert_eq!(
+            checked(
+                &folder_at(&[], 0),
+                Contents::default(),
+                &["01.flac", "Dune v01.m4b"]
+            ),
+            [Err("tracks_in_root"), Ok(FileKind::Book)],
+            "an .m4b is a book of its own, anywhere"
+        );
+        assert_eq!(
+            checked(
+                &book(),
+                holding(&["Dune v01.cbz"], true, false),
+                &["01.flac"]
+            ),
+            [Err("folder_holds_books")]
+        );
+        assert_eq!(
+            checked(&book(), holding(&["001.jpg"], false, true), &["01.flac"]),
+            [Err("folder_holds_pages")]
+        );
+        assert_eq!(
+            checked(
+                &book(),
+                holding_tracks(&["01.flac"], false),
+                &[
+                    "02.flac",
+                    "cover.jpg",
+                    "Folder.PNG",
+                    "001.jpg",
+                    "ComicInfo.xml",
+                    "Dune v01.epub",
+                    "Dune v01.m4b",
+                    "01.FLAC"
+                ]
+            ),
+            [
+                Ok(FileKind::Track),
+                Ok(FileKind::Cover),
+                Ok(FileKind::Cover),
+                Err("folder_holds_tracks"),
+                Err("folder_holds_tracks"),
+                Err("folder_holds_tracks"),
+                Err("folder_holds_tracks"),
+                Err("file_taken"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cover_image_without_tracks_is_a_page_and_with_them_their_cover() {
+        let book = || folder_at(&["Dune v01"], 1);
+        let covered = || Contents {
+            covers: true,
+            ..holding(&["cover.jpg"], false, false)
+        };
+
+        assert_eq!(
+            checked(&book(), covered(), &["Dune v01.cbz", "01.flac"]),
+            [Err("folder_holds_pages"), Ok(FileKind::Track)],
+            "a cover alone makes a book of pages, which tracks may still join"
+        );
+        assert_eq!(
+            checked(
+                &book(),
+                holding_tracks(&["01.flac"], true),
+                &["Dune v01.cbz"]
+            ),
+            [Err("folder_holds_tracks")]
+        );
+        assert_eq!(
+            checked(
+                &folder_at(&[], 0),
+                holding_tracks(&[], false),
+                &["cover.jpg"]
+            ),
+            [Err("pages_in_root")],
+            "tracks lying in the root make no book to cover"
+        );
+    }
+
+    #[test]
+    fn tracks_and_their_cover_pass_in_either_order_and_the_cover_is_theirs() {
+        let new = || folder_at(&["Dune v01"], 0);
+        let order = |names: &[&str]| checked(&new(), Contents::default(), names);
+
+        assert_eq!(
+            order(&["01.flac", "cover.jpg", "02.flac"]),
+            [
+                Ok(FileKind::Track),
+                Ok(FileKind::Cover),
+                Ok(FileKind::Track)
+            ]
+        );
+        assert_eq!(
+            order(&["cover.jpg", "01.flac"]),
+            [Ok(FileKind::Cover), Ok(FileKind::Track)]
+        );
+        assert_eq!(
+            order(&["cover.jpg", "001.jpg"]),
+            [Ok(FileKind::Page), Ok(FileKind::Page)],
+            "without tracks, a cover image is a page"
+        );
+        assert_eq!(
+            order(&["01.flac", "001.jpg"]),
+            [Ok(FileKind::Track), Err("folder_holds_tracks")]
+        );
+        assert_eq!(
+            order(&["001.jpg", "01.flac"]),
+            [Ok(FileKind::Page), Err("folder_holds_pages")]
+        );
+        assert_eq!(
+            order(&["Dune v01.cbz", "01.flac"]),
+            [Ok(FileKind::Book), Err("folder_holds_books")]
+        );
+        assert_eq!(
+            order(&["01.flac", "Dune v01.cbz"]),
+            [Ok(FileKind::Track), Err("folder_holds_tracks")]
+        );
+        assert_eq!(
+            order(&["cover.jpg", "01.flac", "001.jpg"]),
+            [
+                Ok(FileKind::Cover),
+                Ok(FileKind::Track),
+                Err("folder_holds_tracks")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_on_disk_holds_tracks_and_a_cover_as_the_walk_reads_them() {
+        let dir = TempDir::new();
+        dir.write("Dune/01.flac", b"track");
+        dir.write("Dune/cover.jpg", b"cover");
+        dir.write("Dune/.02.flac", b"hidden");
+        dir.write("Hidden/._01.flac", b"hidden");
+        dir.write("Hidden/cover.jpg", b"cover");
+        let contents = |name: &str| contents_of(&dir.path().join(name)).unwrap();
+
+        let dune = contents("Dune");
+        assert!(dune.tracks && dune.covers && !dune.pages && !dune.books);
+        assert!(!dune.holds_pages());
+        let hidden = contents("Hidden");
+        assert!(!hidden.tracks && hidden.covers);
+        assert!(hidden.holds_pages(), "a lone cover image is a page");
+        assert_eq!(
+            checked(
+                &folder_at(&["Dune"], 1),
+                contents("Dune"),
+                &["02.flac", "002.jpg"]
+            ),
+            [Ok(FileKind::Track), Err("folder_holds_tracks")]
+        );
+    }
+
+    #[test]
+    fn a_track_is_part_of_its_folders_book_or_on_a_disc_of_the_folder_above() {
+        let track = |names: &[&str]| book_of(&folder_at(names, 0), "01.flac", &UploadKind::Track);
+
+        let own = track(&["Audio", "Dune v02"]);
+        assert_eq!((own.title.as_str(), own.volume_number), ("Dune", Some(2)));
+        for disc in [
+            &["Audio", "Dune v02", "CD1"][..],
+            &["Audio", "Dune v02", "Disc 2"],
+        ] {
+            let on_disc = track(disc);
+            assert_eq!(
+                (on_disc.title.as_str(), on_disc.volume_number),
+                ("Dune", Some(2)),
+                "{disc:?}"
+            );
+        }
+        let cover = book_of(
+            &folder_at(&["Dune v02", "CD1"], 0),
+            "cover.jpg",
+            &UploadKind::Cover,
+        );
+        assert_eq!(
+            (cover.title.as_str(), cover.volume_number),
+            ("Dune", Some(2))
+        );
+        assert_eq!(
+            track(&["CD1"]).title,
+            parsed_name_at(Path::new("/books/CD1"), &BookFormat::AudioFolder).title,
+            "a disc folder right in the root is a book of its own"
         );
     }
 
@@ -2236,6 +2527,50 @@ mod tests {
             [
                 accepted("Dune v03.cbz", FileKind::Book, "Dune", Some(read), Some(3)),
                 accepted("Dune v03.m4b", FileKind::Book, "Dune", Some(heard), Some(3)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_names_a_tracks_book_and_the_audio_series_it_joins() {
+        let dir = TempDir::new();
+        let covers = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write_cbz("Dune/Dune v01.cbz", &[("001.jpg", b"read")]);
+        dir.write("Dune/Dune v01 Audio/Dune v01.m4b", b"heard");
+        let directory = add_directory(&temp, dir.path());
+        scan_now(&temp, &covers).await;
+        sql(
+            &temp,
+            "UPDATE series SET name = 'Dune (Audio)' WHERE id = \
+             (SELECT series FROM books WHERE format = 'audio')",
+        );
+        let heard = series_named(&temp, "Dune (Audio)");
+
+        let answer = preview(
+            Arc::clone(&temp.db),
+            directory,
+            request("Dune/Dune v02/CD1", &["01.flac", "cover.jpg", "002.jpg"]),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(answer.new_folders, ["Dune v02", "CD1"]);
+        assert_eq!(
+            answer.files,
+            [
+                accepted(
+                    "01.flac",
+                    FileKind::Track,
+                    "Dune",
+                    Some(heard.clone()),
+                    Some(2)
+                ),
+                accepted("cover.jpg", FileKind::Cover, "Dune", Some(heard), Some(2)),
+                FilePreview::Refused {
+                    name: "002.jpg".to_string(),
+                    problem: "folder_holds_tracks",
+                },
             ]
         );
     }
@@ -2862,6 +3197,65 @@ mod tests {
         assert!(
             scans.status().pending.is_some(),
             "a scanned directory's upload is scanned"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_track_uploaded_onto_a_disc_is_placed_and_its_book_scanned_as_one() {
+        let dir = TempDir::new();
+        let covers = TempDir::new();
+        let temp = TempDatabase::open();
+        dir.write_audio("Dune v01/CD1/01.flac", Silence::Flac, &Tagging::default());
+        let scanned = add_directory(&temp, dir.path());
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let scans = ScanJobs::without_worker();
+
+        let stored = store(
+            Arc::clone(&temp.db),
+            FolderWatch::off(),
+            scans.clone(),
+            upload_of(scanned, "dune v01/CD2/01.flac", Silence::Flac.bytes().len()),
+            futures::stream::iter([Ok::<_, io::Error>(Bytes::from_static(
+                Silence::Flac.bytes(),
+            ))]),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stored, "Dune v01/CD2/01.flac");
+        let pending = scans.status().pending.expect("a scan waits");
+        assert_eq!(pending.scope, ScanScope::folder(root.join("Dune v01/CD2")));
+        let db = Arc::clone(&temp.db);
+        let covers = Covers::unmade(covers.path().to_path_buf());
+        let report = tokio::task::spawn_blocking(move || {
+            folder_scanner::scan(
+                &db,
+                &covers,
+                &pending.scope,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!((report.added, report.failures.len()), (1, 0));
+        let stored_paths: Vec<String> = temp
+            .db
+            .read_now(|conn| {
+                let mut stmt = conn.prepare("SELECT file_path FROM books").unwrap();
+                let paths = stmt
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                Ok(paths)
+            })
+            .unwrap();
+        assert_eq!(
+            stored_paths,
+            [root.join("Dune v01").to_string_lossy().into_owned()],
+            "the scan of the disc stored its book"
         );
     }
 

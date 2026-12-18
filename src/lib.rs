@@ -1,6 +1,7 @@
 pub mod app_state;
 pub mod audio_tracks;
 pub mod book_pages;
+pub mod book_tracks;
 pub mod config;
 pub mod data_models;
 pub mod database_related_scripts;

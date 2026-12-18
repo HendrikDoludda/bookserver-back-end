@@ -95,7 +95,9 @@ fn kind(library_type: LibraryType) -> (&'static [&'static str], &'static [&'stat
     // A book's illustrator drew its cover; a comic's or a manga's draws the story.
     const DRAWN: &[&str] = &[AUTHOR, SCREENWRITER, ILLUSTRATOR, CREATOR];
     match library_type {
-        LibraryType::Books => (
+        // An audiobook is read from a written work, which Wikidata describes rather than the
+        // recording.
+        LibraryType::Books | LibraryType::Audiobooks => (
             &[
                 LITERARY_WORK,
                 WRITTEN_WORK,
@@ -1504,6 +1506,12 @@ mod tests {
                 request.uri
             );
         }
+    }
+
+    #[test]
+    fn an_audiobook_is_looked_for_as_the_written_work_a_book_is() {
+        assert_eq!(kind(LibraryType::Audiobooks), kind(LibraryType::Books));
+        assert!(kind(LibraryType::Books).0.contains(&LITERARY_WORK));
     }
 
     #[test]

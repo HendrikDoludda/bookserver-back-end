@@ -1,5 +1,6 @@
-//! What an audio file's tags state and how long it plays, read with `lofty`: the one place the
-//! server parses an audio file.
+//! What an audio file's tags state, how long it plays and the chapters it marks, read with `lofty`
+//! — an MP4's chapters with [`mp4_chapters`], which `lofty` doesn't read: the one place the server
+//! parses an audio file.
 
 use std::{
     error::Error,
@@ -23,7 +24,17 @@ use lofty::{
     tag::{ItemKey, Tag},
 };
 
+use tracing::warn;
+
+use super::mp4_chapters;
 use crate::error_types::BookFileError;
+
+/// The most chapters one file's are read.
+// A long audio book marks a few hundred; a crafted file could mark millions.
+pub const MAX_CHAPTERS: usize = 2_000;
+
+/// The most characters a chapter's name keeps.
+pub const MAX_CHAPTER_NAME_CHARS: usize = 500;
 
 /// The name of a Vorbis comment or an ID3v2 `TXXX` frame that holds a narrator, in any case.
 const NARRATOR: &str = "NARRATOR";
@@ -31,12 +42,21 @@ const NARRATOR: &str = "NARRATOR";
 /// MP4's narrator atom, `©nrt`.
 const MP4_NARRATOR: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9nrt");
 
-/// What of an audio file is read: its tags, its length, and the pictures its tags hold.
+/// What of an audio file is read: its tags, its length, the pictures its tags hold, and its
+/// chapters — an MP3's only with its tags, which hold them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reading {
     pub tags: bool,
     pub length: bool,
     pub pictures: bool,
+    pub chapters: bool,
+}
+
+/// A chapter a file marks: where it starts, from the file's start, and its name, if it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    pub start_ms: u64,
+    pub name: Option<String>,
 }
 
 /// What an audio file's tags state, each as written, and how long it plays; empty or `None` for
@@ -52,6 +72,8 @@ pub struct AudioTags {
     /// Its front cover, else its first picture.
     pub picture: Option<Vec<u8>>,
     pub length: Option<Duration>,
+    /// By their start.
+    pub chapters: Vec<Chapter>,
 }
 
 /// What the audio file `reader` holds states, as `reading` asks: its format told by what it
@@ -70,38 +92,38 @@ pub fn read<R: Read + Seek>(reader: R, reading: Reading) -> Result<AudioTags, Bo
     };
     let mut reader = probe.into_inner();
     let reader = &mut reader;
-    let (file, narrators) = match file_type {
+    let (file, own) = match file_type {
         FileType::Flac => concrete(reader, options, |file: &FlacFile| {
-            vorbis_narrators(file.vorbis_comments())
+            vorbis_own(file.vorbis_comments())
         }),
         FileType::Opus => concrete(reader, options, |file: &OpusFile| {
-            vorbis_narrators(Some(file.vorbis_comments()))
+            vorbis_own(Some(file.vorbis_comments()))
         }),
         FileType::Vorbis => concrete(reader, options, |file: &VorbisFile| {
-            vorbis_narrators(Some(file.vorbis_comments()))
+            vorbis_own(Some(file.vorbis_comments()))
         }),
         FileType::Speex => concrete(reader, options, |file: &SpeexFile| {
-            vorbis_narrators(Some(file.vorbis_comments()))
+            vorbis_own(Some(file.vorbis_comments()))
         }),
-        FileType::Mpeg => concrete(reader, options, |file: &MpegFile| {
-            id3v2_narrators(file.id3v2())
+        FileType::Mpeg => concrete(reader, options, |file: &MpegFile| id3v2_own(file.id3v2())),
+        FileType::Aac => concrete(reader, options, |file: &AacFile| id3v2_own(file.id3v2())),
+        FileType::Wav => concrete(reader, options, |file: &WavFile| id3v2_own(file.id3v2())),
+        FileType::Aiff => concrete(reader, options, |file: &AiffFile| id3v2_own(file.id3v2())),
+        FileType::Mp4 => concrete(reader, options, |file: &Mp4File| Own {
+            narrators: mp4_narrators(file.ilst()),
+            chapters: Vec::new(),
         }),
-        FileType::Aac => concrete(reader, options, |file: &AacFile| {
-            id3v2_narrators(file.id3v2())
-        }),
-        FileType::Wav => concrete(reader, options, |file: &WavFile| {
-            id3v2_narrators(file.id3v2())
-        }),
-        FileType::Aiff => concrete(reader, options, |file: &AiffFile| {
-            id3v2_narrators(file.id3v2())
-        }),
-        FileType::Mp4 => concrete(reader, options, |file: &Mp4File| mp4_narrators(file.ilst())),
-        other => Probe::with_file_type(reader, other)
+        other => Probe::with_file_type(&mut *reader, other)
             .options(options)
             .read()
-            .map(|file| (file, Vec::new())),
+            .map(|file| (file, Own::default())),
     }
     .map_err(unparsable)?;
+    let chapters = match file_type {
+        _ if !reading.chapters => Vec::new(),
+        FileType::Mp4 => mp4_chapters_of(reader),
+        _ => own.chapters,
+    };
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let mut artists = all(tag, ItemKey::AlbumArtist);
     if artists.is_empty() {
@@ -112,23 +134,46 @@ pub fn read<R: Read + Seek>(reader: R, reading: Reading) -> Result<AudioTags, Bo
         title: first(tag, ItemKey::TrackTitle),
         artists,
         comment: first(tag, ItemKey::Comment),
-        narrators,
+        narrators: own.narrators,
         picture: tag.and_then(|tag| cover(tag.pictures())),
         // lofty answers a length of zero for a file whose length it can't tell.
         length: Some(file.properties().duration()).filter(|length| !length.is_zero()),
+        chapters,
     })
 }
 
-/// The file `reader` holds read as an `F`, and the narrators `narrators` finds in its own tags:
-/// its generic tag drops every key `lofty` has no `ItemKey` for, the narrator's among them.
+/// What a format's own tag states that its generic one drops: `lofty` has no `ItemKey` for a
+/// narrator, and keeps an ID3v2 `CHAP` frame in the ID3v2 tag alone.
+#[derive(Default)]
+struct Own {
+    narrators: Vec<String>,
+    chapters: Vec<Chapter>,
+}
+
+/// The file `reader` holds read as an `F`, and what `own` finds in its own tags.
 fn concrete<F: AudioFile, R: Read + Seek>(
     reader: &mut R,
     options: ParseOptions,
-    narrators: impl FnOnce(&F) -> Vec<String>,
-) -> Result<(TaggedFile, Vec<String>), FileParseError> {
+    own: impl FnOnce(&F) -> Own,
+) -> Result<(TaggedFile, Own), FileParseError> {
     let file = F::read_from(reader, options)?;
-    let narrators = narrators(&file);
-    Ok((file.into(), narrators))
+    let own = own(&file);
+    Ok((file.into(), own))
+}
+
+/// `name` as a chapter's name: trimmed, cut to [`MAX_CHAPTER_NAME_CHARS`]; none when blank.
+pub(crate) fn chapter_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.chars().take(MAX_CHAPTER_NAME_CHARS).collect())
+}
+
+/// The MP4 file `reader` holds's chapters, none — with a log line — when they can't be read: the
+/// rest of what it states still holds.
+fn mp4_chapters_of<R: Read + Seek>(reader: &mut R) -> Vec<Chapter> {
+    mp4_chapters::read(reader).unwrap_or_else(|error| {
+        warn!("an MP4's chapters can't be read: {error}");
+        Vec::new()
+    })
 }
 
 fn first(tag: Option<&Tag>, key: ItemKey) -> Option<String> {
@@ -149,10 +194,41 @@ fn cover(pictures: &[Picture]) -> Option<Vec<u8>> {
         .map(|picture| picture.data().to_vec())
 }
 
-fn vorbis_narrators(comments: Option<&VorbisComments>) -> Vec<String> {
-    comments
-        .map(|comments| comments.get_all(NARRATOR).map(str::to_owned).collect())
-        .unwrap_or_default()
+fn vorbis_own(comments: Option<&VorbisComments>) -> Own {
+    Own {
+        narrators: comments
+            .map(|comments| comments.get_all(NARRATOR).map(str::to_owned).collect())
+            .unwrap_or_default(),
+        chapters: Vec::new(),
+    }
+}
+
+fn id3v2_own(tag: Option<&Id3v2Tag>) -> Own {
+    Own {
+        narrators: id3v2_narrators(tag),
+        chapters: id3v2_chapters(tag),
+    }
+}
+
+/// The chapters an ID3v2 tag's `CHAP` frames mark, by their start, each named by its `TIT2`.
+fn id3v2_chapters(tag: Option<&Id3v2Tag>) -> Vec<Chapter> {
+    let mut chapters: Vec<Chapter> = tag
+        .into_iter()
+        .flatten()
+        .filter_map(|frame| match frame {
+            Frame::Chapter(chapter) => Some(Chapter {
+                start_ms: u64::from(chapter.times.start),
+                name: chapter.children.iter().find_map(|child| match child {
+                    Frame::Text(text) if child.id_str() == "TIT2" => chapter_name(&text.value),
+                    _ => None,
+                }),
+            }),
+            _ => None,
+        })
+        .collect();
+    chapters.sort_by_key(|chapter| chapter.start_ms);
+    chapters.truncate(MAX_CHAPTERS);
+    chapters
 }
 
 fn id3v2_narrators(tag: Option<&Id3v2Tag>) -> Vec<String> {
@@ -192,18 +268,27 @@ fn unparsable(error: FileParseError) -> BookFileError {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::File, io::BufReader, path::Path};
+    use std::{
+        fs::File,
+        io::{BufReader, Cursor},
+        path::Path,
+    };
 
     use image::ImageFormat;
-    use lofty::{id3::v2::ExtendedTextFrame, mp4::Atom, TextEncoding};
+    use lofty::{
+        id3::v2::{ChapterFrame, ExtendedTextFrame, FrameId, FrameList, TextInformationFrame},
+        mp4::Atom,
+        TextEncoding,
+    };
 
     use super::*;
-    use crate::test_support::{encoded_image, Silence, Tagging, TempDir};
+    use crate::test_support::{encoded_image, Chaptered, Silence, Tagging, TempDir};
 
     const EVERYTHING: Reading = Reading {
         tags: true,
         length: true,
         pictures: true,
+        chapters: true,
     };
 
     fn read_at(path: &Path, reading: Reading) -> Result<AudioTags, BookFileError> {
@@ -212,6 +297,41 @@ mod tests {
 
     fn png(width: u32) -> Vec<u8> {
         encoded_image(ImageFormat::Png, width, 3)
+    }
+
+    fn named(chapters: &[(u64, Option<&str>)]) -> Vec<Chapter> {
+        chapters
+            .iter()
+            .map(|(start_ms, name)| Chapter {
+                start_ms: *start_ms,
+                name: name.map(str::to_string),
+            })
+            .collect()
+    }
+
+    fn text_frame(id: &str, text: &str) -> Frame<'static> {
+        let id = FrameId::new(id.to_string()).unwrap();
+        Frame::Text(TextInformationFrame::new(
+            id,
+            TextEncoding::UTF8,
+            text.to_string(),
+        ))
+    }
+
+    /// A `CHAP` frame of element `id`, a second long from `start` ms, holding `texts` frames.
+    fn chapter_frame(id: &str, start: u32, texts: &[(&str, &str)]) -> Frame<'static> {
+        let mut children = FrameList::new();
+        for (frame, text) in texts {
+            children.insert(text_frame(frame, text));
+        }
+        // An offset of all ones says the times alone place the chapter.
+        let offsets = u32::MAX..u32::MAX;
+        Frame::Chapter(ChapterFrame::new(
+            id.to_string(),
+            start..start + 1000,
+            offsets,
+            children,
+        ))
     }
 
     #[test]
@@ -248,6 +368,7 @@ mod tests {
                 narrators: vec!["Scott Brick".to_string(), "Simon Vance".to_string()],
                 picture: Some(front),
                 length: Some(Duration::from_secs(1)),
+                chapters: Vec::new(),
             }
         );
     }
@@ -353,6 +474,7 @@ mod tests {
                 tags: true,
                 length: false,
                 pictures: false,
+                chapters: false,
             },
         )
         .unwrap();
@@ -362,6 +484,7 @@ mod tests {
                 tags: false,
                 length: true,
                 pictures: false,
+                chapters: false,
             },
         )
         .unwrap();
@@ -422,10 +545,10 @@ mod tests {
         comments.push("NARRATORS".to_string(), "Not one".to_string());
 
         assert_eq!(
-            vorbis_narrators(Some(&comments)),
+            vorbis_own(Some(&comments)).narrators,
             ["Scott Brick", "Simon Vance"]
         );
-        assert!(vorbis_narrators(None).is_empty());
+        assert!(vorbis_own(None).narrators.is_empty());
     }
 
     #[test]
@@ -468,5 +591,118 @@ mod tests {
 
         assert_eq!(mp4_narrators(Some(&ilst)), ["Andy Serkis", "Rob Inglis"]);
         assert!(mp4_narrators(None).is_empty());
+    }
+
+    #[test]
+    fn an_m4b_and_an_mp3_state_their_chapters_by_start_each_named() {
+        for chaptered in [Chaptered::M4b, Chaptered::Mp3] {
+            let tags = read(Cursor::new(chaptered.bytes()), EVERYTHING).unwrap();
+
+            assert_eq!(tags.chapters, Chaptered::chapters(), "{chaptered:?}");
+            assert!(tags.length.is_some(), "{chaptered:?}");
+        }
+    }
+
+    #[test]
+    fn chapters_are_read_only_when_asked_for_an_mp3s_only_with_its_tags() {
+        let chapters_only = Reading {
+            tags: false,
+            length: false,
+            pictures: false,
+            chapters: true,
+        };
+        let all_but_chapters = Reading {
+            chapters: false,
+            ..EVERYTHING
+        };
+        let chapters = |chaptered: Chaptered, reading| {
+            read(Cursor::new(chaptered.bytes()), reading)
+                .unwrap()
+                .chapters
+        };
+
+        assert_eq!(
+            chapters(Chaptered::M4b, chapters_only),
+            Chaptered::chapters()
+        );
+        assert!(chapters(Chaptered::Mp3, chapters_only).is_empty());
+        assert!(chapters(Chaptered::M4b, all_but_chapters).is_empty());
+        assert!(chapters(Chaptered::Mp3, all_but_chapters).is_empty());
+    }
+
+    #[test]
+    fn an_mp4_whose_chapters_cant_be_read_states_the_rest_and_no_chapters() {
+        let mut m4b = Chaptered::M4b.bytes().to_vec();
+        // The chapter track's time table, the last in the file, and the list that would stand in.
+        for kind in [b"stts", b"chpl"] {
+            let at = m4b.windows(4).rposition(|bytes| bytes == kind).unwrap();
+            m4b[at + 3] = b'X';
+        }
+
+        let tags = read(Cursor::new(m4b.as_slice()), EVERYTHING).unwrap();
+
+        assert!(mp4_chapters::read(&mut Cursor::new(m4b.as_slice())).is_err());
+        assert!(tags.chapters.is_empty());
+        assert!(tags.length.is_some());
+    }
+
+    #[test]
+    fn an_id3v2_tags_chapters_come_by_start_each_named_by_its_title_frame() {
+        let mut tag = Id3v2Tag::new();
+        for frame in [
+            chapter_frame("ch2", 2000, &[("TIT3", "A subtitle"), ("TIT2", "  Dune  ")]),
+            chapter_frame("ch0", 0, &[("TIT2", "Opening")]),
+            chapter_frame("ch1", 1000, &[]),
+            chapter_frame("ch3", 3000, &[("TIT3", "A subtitle")]),
+            chapter_frame("ch4", 4000, &[("TIT2", " ")]),
+            text_frame("TIT2", "The book's title"),
+        ] {
+            tag.insert(frame);
+        }
+
+        assert_eq!(
+            id3v2_chapters(Some(&tag)),
+            named(&[
+                (0, Some("Opening")),
+                (1000, None),
+                (2000, Some("Dune")),
+                (3000, None),
+                (4000, None),
+            ])
+        );
+        assert!(id3v2_chapters(None).is_empty());
+    }
+
+    #[test]
+    fn an_id3v2_tag_gives_its_earliest_chapters_up_to_the_cap() {
+        let cap = u32::try_from(MAX_CHAPTERS).unwrap();
+        let mut tag = Id3v2Tag::new();
+        for number in (0..cap + 100).rev() {
+            tag.insert(chapter_frame(&format!("ch{number}"), number * 10, &[]));
+        }
+
+        let starts: Vec<u64> = id3v2_chapters(Some(&tag))
+            .iter()
+            .map(|chapter| chapter.start_ms)
+            .collect();
+
+        assert_eq!(
+            starts,
+            (0..u64::from(cap)).map(|n| n * 10).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_chapter_name_is_trimmed_cut_to_its_cap_and_none_when_blank() {
+        let cap = "é".repeat(MAX_CHAPTER_NAME_CHARS);
+
+        assert_eq!(chapter_name("  Arrakis \n").as_deref(), Some("Arrakis"));
+        assert_eq!(chapter_name(" \t\n"), None);
+        assert_eq!(chapter_name(""), None);
+        assert_eq!(chapter_name(&cap).as_deref(), Some(cap.as_str()));
+        assert_eq!(
+            chapter_name(&format!("{cap}é and more")).as_deref(),
+            Some(cap.as_str())
+        );
     }
 }

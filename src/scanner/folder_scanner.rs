@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeSet, HashSet},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read},
     mem,
@@ -300,8 +300,9 @@ impl Target<'_> {
     }
 }
 
-/// The folders `scope` reads, each with its directory. A folder in no directory is left out, and
-/// so is one that is gone, is a symlink or lies behind one, or is spelled in another case.
+/// The folders `scope` reads, each with its directory, and the book a disc folder is part of in its
+/// place. A folder in no directory is left out, and so is one that is gone, is a symlink or lies
+/// behind one, or is spelled in another case.
 fn targets<'a>(
     directories: &'a [WithId<Directory>],
     scope: &ScanScope,
@@ -315,29 +316,47 @@ fn targets<'a>(
                 folder: PathBuf::from(&directory.data.path),
             })
             .collect(),
-        ScanScope::Folders(folders) => folders
-            .iter()
-            .filter_map(|folder| {
-                let directory = directories
+        ScanScope::Folders(folders) => {
+            let mut targets: Vec<Target> = Vec::new();
+            for folder in folders {
+                let Some(directory) = directories
                     .iter()
-                    .find(|directory| folder.starts_with(&directory.data.path))?;
-                heartbeat.in_directory(directory.id, Path::new(&directory.data.path));
+                    .find(|directory| folder.starts_with(&directory.data.path))
+                else {
+                    continue;
+                };
+                let root = Path::new(&directory.data.path);
+                heartbeat.in_directory(directory.id, root);
                 heartbeat.at(folder);
                 // The root is stored canonical, so a folder inside it reached without a symlink is
                 // canonical too; macOS's canonical form also carries each name's case on disk.
-                let plain = folder == Path::new(&directory.data.path)
-                    || fs::canonicalize(folder).is_ok_and(|real| real == *folder);
+                let plain =
+                    folder == root || fs::canonicalize(folder).is_ok_and(|real| real == *folder);
                 if !plain {
                     debug!("not scanning {folder:?}: gone, or reached through a symlink");
-                    return None;
+                    continue;
                 }
-                Some(Target {
-                    directory,
-                    folder: folder.clone(),
-                })
-            })
-            .collect(),
+                let folder = book_of_disc(root, folder).unwrap_or_else(|| folder.clone());
+                // Two discs of one book name it twice, and a book walked twice is stored twice.
+                if !targets.iter().any(|target| target.folder == folder) {
+                    targets.push(Target { directory, folder });
+                }
+            }
+            targets
+        }
     }
+}
+
+/// The book `folder` is a disc of, when it is one inside `root`: a scan of the disc alone would make
+/// it a book of its own.
+fn book_of_disc(root: &Path, folder: &Path) -> Option<PathBuf> {
+    let name = folder.file_name()?.to_str()?;
+    let book = folder.parent()?;
+    let is_disc = audio_tracks::is_disc_name(name)
+        && book != root
+        && book.starts_with(root)
+        && audio_tracks::holds_discs(book);
+    is_disc.then(|| book.to_path_buf())
 }
 
 /// Whether the folder at `path` holds anything: an unplugged drive leaves its mount point missing
@@ -465,10 +484,10 @@ struct Walk {
     problems: Vec<(PathBuf, ScanProblem)>,
 }
 
-/// The book files, image folders and folders of tracks in `folder` — the directory at `root`, or a
-/// folder inside it — in name order, and what couldn't be read on the way. A symlink is never
-/// followed and a hidden entry never read; images or tracks lying in `root` itself make no book,
-/// while a folder inside it can be one.
+/// The book files, image folders and folders of tracks or of discs in `folder` — the directory at
+/// `root`, or a folder inside it — in name order, and what couldn't be read on the way. A symlink
+/// is never followed and a hidden entry never read; images or tracks lying in `root` itself make no
+/// book, while a folder inside it can be one.
 fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
     let mut walk = Walk::default();
     // `walkdir` would report this as its first error, without telling a missing folder apart
@@ -482,12 +501,14 @@ fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
         walk.problems.push((root.to_path_buf(), problem));
         return walk;
     }
-    let entries = WalkDir::new(folder)
+    let mut entries = WalkDir::new(folder)
         .min_depth(if folder == root { 1 } else { 0 })
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| !is_hidden(entry.file_name()));
-    for entry in entries {
+    // The discs of the books of discs met so far, each passed over once the walk reaches it.
+    let mut discs: Vec<PathBuf> = Vec::new();
+    while let Some(entry) = entries.next() {
         let entry = match entry {
             Ok(entry) => {
                 heartbeat.at(entry.path());
@@ -505,11 +526,23 @@ fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
         // the directory, and a book read there would show its page 1 as a cover.
         let kind = entry.file_type();
         let format = if kind.is_dir() {
+            if let Some(at) = discs.iter().position(|disc| disc == entry.path()) {
+                // A disc's tracks are its book's, never a book of their own.
+                discs.swap_remove(at);
+                entries.skip_current_dir();
+                continue;
+            }
             // Tracks first: the images of a folder of tracks are its cover, not pages.
             if audio_tracks::holds_tracks(entry.path()) {
                 Some(BookFormat::AudioFolder)
             } else {
-                book_pages::holds_pages(entry.path()).then_some(BookFormat::ImageComic)
+                let book_discs = audio_tracks::disc_folders(entry.path()).unwrap_or_default();
+                if book_discs.is_empty() {
+                    book_pages::holds_pages(entry.path()).then_some(BookFormat::ImageComic)
+                } else {
+                    discs.extend(book_discs);
+                    Some(BookFormat::AudioFolder)
+                }
             }
         } else if kind.is_file() {
             book_format(entry.path())
@@ -1203,12 +1236,27 @@ fn read_contents(
 /// What `found` looks like on disk, told without opening it: a file's size and modification time
 /// in nanoseconds — `last_modified` keeps whole seconds, which misses two saves within one — and a
 /// folder's digest of the names, sizes and times of its files that count: an image folder's pages
-/// and its `ComicInfo.xml`, a folder of tracks' tracks and its cover image. `None` when the system
-/// can't tell, which has it read every time.
+/// and its `ComicInfo.xml`, a folder of tracks' tracks and its cover image, its discs' too. `None`
+/// when the system can't tell, which has it read every time.
 fn fingerprint(found: &Found) -> Option<String> {
     match found.format {
-        BookFormat::ImageComic => folder_fingerprint(&found.path, counts_in_image_folder),
-        BookFormat::AudioFolder => folder_fingerprint(&found.path, counts_in_folder_of_tracks),
+        BookFormat::ImageComic => Some(folder_fingerprint(counted_files(
+            &found.path,
+            counts_in_image_folder,
+        )?)),
+        BookFormat::AudioFolder => {
+            let mut files = counted_files(&found.path, counts_in_folder_of_tracks)?;
+            for disc in audio_tracks::disc_folders(&found.path).ok()? {
+                let disc_name = disc.file_name()?.to_os_string();
+                for (name, print) in counted_files(&disc, counts_in_folder_of_tracks)? {
+                    let mut named = disc_name.clone();
+                    named.push("/");
+                    named.push(name);
+                    files.push((named, print));
+                }
+            }
+            Some(folder_fingerprint(files))
+        }
         _ => file_fingerprint(&fs::metadata(&found.path).ok()?),
     }
 }
@@ -1226,15 +1274,21 @@ fn counts_in_folder_of_tracks(name: &str) -> bool {
     audio_tracks::is_track(name) || audio_tracks::is_cover_image(name)
 }
 
-fn folder_fingerprint(folder: &Path, counts: fn(&str) -> bool) -> Option<String> {
-    let mut entries = Vec::new();
+/// The files directly in `folder` whose name `counts`, each with its [`file_fingerprint`].
+fn counted_files(folder: &Path, counts: fn(&str) -> bool) -> Option<Vec<(OsString, String)>> {
+    let mut files = Vec::new();
     for entry in fs::read_dir(folder).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name();
         if name.to_str().is_some_and(counts) && entry.file_type().ok()?.is_file() {
-            entries.push((name, file_fingerprint(&entry.metadata().ok()?)?));
+            files.push((name, file_fingerprint(&entry.metadata().ok()?)?));
         }
     }
+    Some(files)
+}
+
+/// A digest of `entries`, each a file's name and its [`file_fingerprint`], in any order.
+fn folder_fingerprint(mut entries: Vec<(OsString, String)>) -> String {
     entries.sort();
     let mut hasher = Hasher::new();
     for (name, print) in &entries {
@@ -1243,7 +1297,7 @@ fn folder_fingerprint(folder: &Path, counts: fn(&str) -> bool) -> Option<String>
         hasher.update(print.as_bytes());
         hasher.update(b"\n");
     }
-    Some(hasher.finalize().to_hex().to_string())
+    hasher.finalize().to_hex().to_string()
 }
 
 /// The key a series is found by: `title` lowercased, then composed — every letter with an accent
@@ -1617,6 +1671,39 @@ mod tests {
             ]),
             "the root's loose track makes no book, a folder's image is no page beside tracks, and \
              a folder of only `.m4b`s holds no tracks"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_disc_folders_is_one_audio_book_and_its_discs_none() {
+        let dir = TempDir::new();
+        for name in [
+            "Dune v01/CD1/01.flac",
+            "Dune v01/CD2/01.flac",
+            "Dune v01/CD2/Pictures/1.jpg",
+            "Dune v01/cover.jpg",
+            "Dune v01/booklet.pdf",
+            "Dune v02/Disc 1/01.mp3",
+            "Dune v02/Extras/01.mp3",
+            "Dune v03/01.mp3",
+            "Dune v03/CD1/01.mp3",
+        ] {
+            dir.write(name, b"contents");
+        }
+
+        assert_eq!(
+            books_under(dir.path()),
+            expected(&[
+                ("Dune v01", "audio_folder"),
+                ("Dune v01/booklet.pdf", "pdf"),
+                ("Dune v02/Disc 1", "audio_folder"),
+                ("Dune v02/Extras", "audio_folder"),
+                ("Dune v03", "audio_folder"),
+                ("Dune v03/CD1", "audio_folder"),
+            ]),
+            "a disc's own subfolder is part of the disc, while a book file beside the discs is a \
+             book of its own; beside another subfolder, or beside tracks of the folder's own, a \
+             disc is a book of its own"
         );
     }
 
@@ -2859,6 +2946,53 @@ mod tests {
         let before = print();
         set_time(&dune.join("01.flac"), 300);
         assert_ne!(print(), before, "a track touched");
+    }
+
+    #[test]
+    fn a_folder_of_discs_fingerprint_follows_each_discs_tracks_and_cover() {
+        let dir = TempDir::new();
+        dir.write("Dune/CD1/01.flac", b"one");
+        dir.write("Dune/CD2/01.flac", b"two");
+        let dune = dir.path().join("Dune");
+        let print = || fingerprint(&tracks(&dune)).unwrap();
+        let first = print();
+
+        dir.write("Dune/CD2/rip.log", b"not a track");
+        dir.write("Dune/CD2/Scans/01.flac", b"no track of the disc");
+        assert_eq!(print(), first, "nothing that counts changed");
+
+        for (change, path) in [
+            ("a track added to a disc", "Dune/CD2/02.flac"),
+            ("a disc's track rewritten", "Dune/CD1/01.flac"),
+            ("a disc's cover added", "Dune/CD1/cover.jpg"),
+            ("the book's cover added", "Dune/cover.jpg"),
+            ("a disc added", "Dune/CD3/01.flac"),
+        ] {
+            let before = print();
+            dir.write(path, b"something else entirely");
+            assert_ne!(print(), before, "{change}");
+        }
+        let before = print();
+        fs::rename(dune.join("CD3/01.flac"), dune.join("CD3/02.flac")).unwrap();
+        assert_ne!(print(), before, "a disc's track renamed");
+    }
+
+    #[test]
+    fn a_folder_of_tracks_fingerprint_is_the_digest_stored_ones_were_made_with() {
+        let dir = TempDir::new();
+        let track = dir.write("Dune/1.flac", b"one");
+        set_time(&track, 0);
+        dir.write("Dune/CD2/1.flac", b"a book of its own");
+        let mut digest = Hasher::new();
+        digest.update(b"1.flac\0");
+        digest.update(format!("3:{}", 946_684_800_u128 * 1_000_000_000).as_bytes());
+        digest.update(b"\n");
+
+        assert_eq!(
+            fingerprint(&tracks(&dir.path().join("Dune"))),
+            Some(digest.finalize().to_hex().to_string()),
+            "another digest would have every stored folder of tracks read again"
+        );
     }
 
     #[test]
@@ -4874,6 +5008,77 @@ mod tests {
         );
         let cover = stored_cover(&temp.db, &dune).expect("a cover");
         assert_eq!(fs::read(covers.path_of(&cover)).unwrap(), front);
+    }
+
+    #[test]
+    fn a_folder_of_discs_is_stored_as_one_book_its_length_over_every_disc() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let root = canonical(&dir);
+        add_directory(&temp.db, &root, None);
+        dir.write_audio("Dune v01/CD1/1.flac", Silence::Flac, &NARRATED);
+        dir.write_audio("Dune v01/CD2/1.flac", Silence::Flac, &Tagging::default());
+        dir.write_audio("Dune v01/CD2/2.mp3", Silence::Mp3, &Tagging::default());
+        let dune = root.join("Dune v01");
+
+        let report = scan_all(&temp.db, &covers);
+
+        assert_eq!((report.added, report.failures.len()), (1, 0));
+        assert_eq!(stored_details(&temp.db, &dune), titled("Dune"));
+        let (narrator, length) = narrator_and_length(&temp.db, &dune);
+        assert_eq!(narrator.as_deref(), Some("Scott Brick"));
+        assert!(
+            (3000..=3200).contains(&length.unwrap()),
+            "three tracks of a second, the MP3's to its last whole frame: {length:?}"
+        );
+    }
+
+    #[test]
+    fn a_scan_of_one_disc_reads_its_whole_book_and_adds_no_book_of_the_disc() {
+        let dir = TempDir::new();
+        let covers = covers_in(&dir);
+        let temp = TempDatabase::open();
+        let root = canonical(&dir);
+        add_directory(&temp.db, &root, None);
+        dir.write_audio("Dune v01/CD1/1.flac", Silence::Flac, &Tagging::default());
+        dir.write_audio("Dune v01/CD2/1.flac", Silence::Flac, &Tagging::default());
+        dir.write_audio("Hyperion/CD1/1.flac", Silence::Flac, &Tagging::default());
+        dir.write_audio("Hyperion/Extras/1.flac", Silence::Flac, &Tagging::default());
+        let dune = root.join("Dune v01");
+        scan_all(&temp.db, &covers);
+        let (id, _, _, _) = stored_row(&temp.db, &dune);
+
+        dir.write_audio("Dune v01/CD2/2.flac", Silence::Flac, &Tagging::default());
+        let report = scan(
+            &temp.db,
+            &covers,
+            &ScanScope::Folders(BTreeSet::from([dune.join("CD1"), dune.join("CD2")])),
+            &Heartbeat::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(
+            (
+                report.added,
+                report.updated,
+                report.unchanged,
+                report.removed
+            ),
+            (0, 1, 0, 0),
+            "both discs name one book, read once"
+        );
+        assert_eq!(stored_row(&temp.db, &dune).0, id);
+        assert_eq!(narrator_and_length(&temp.db, &dune).1, Some(3000));
+        assert!(row_id(&temp.db, &dune.join("CD2")).is_none());
+        let beside_other = scan_folder(&temp.db, &covers, &root.join("Hyperion/CD1"));
+        assert_eq!(
+            (beside_other.added, beside_other.unchanged),
+            (0, 1),
+            "a disc beside another subfolder is a book of its own"
+        );
+        assert!(row_id(&temp.db, &root.join("Hyperion/CD1")).is_some());
     }
 
     #[test]

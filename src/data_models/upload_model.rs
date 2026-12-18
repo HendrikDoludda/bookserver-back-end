@@ -61,12 +61,16 @@ pub enum FilePreview {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileKind {
-    /// A PDF, EPUB or CBZ: a book of its own.
+    /// A PDF, EPUB, CBZ or M4B: a book of its own.
     Book,
     /// A page image: a page of its folder's book.
     Page,
     /// A folder of pages' `ComicInfo.xml`, read with its pages.
     ComicInfo,
+    /// An audio file: a track of its folder's audio book.
+    Track,
+    /// A `cover` or `folder` image beside tracks: their book's cover.
+    Cover,
     /// A video, subtitle, artwork or `.nfo` file, in a directory the server doesn't scan.
     Media,
 }

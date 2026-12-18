@@ -351,6 +351,8 @@ mod tests {
         let fixed_layout = stored(&temp, book(&temp, "epub", Some(3), None, None));
         let flowing = stored(&temp, book(&temp, "epub", None, None, None));
         let comic = stored(&temp, book(&temp, "cbz", Some(1), None, None));
+        let m4b = stored(&temp, book(&temp, "audio", None, None, None));
+        let tracks = stored(&temp, book(&temp, "audio_folder", None, None, None));
 
         for (book, position, total, fits) in [
             (&pdf, 0, None, true),
@@ -369,6 +371,10 @@ mod tests {
             (&flowing, 0, Some(0), false),
             (&comic, 0, None, true),
             (&comic, 1, None, false),
+            (&m4b, 0, None, false),
+            (&m4b, 0, Some(60_000), false),
+            (&tracks, 0, None, false),
+            (&tracks, 1_000, Some(60_000), false),
         ] {
             assert_eq!(
                 checked_place(book, position, total).is_ok(),
@@ -430,6 +436,11 @@ mod tests {
         ));
         assert!(refused(
             add_checkpoint(temp.db.clone(), volume, new("Eclipse", 200, None)).await,
+            LibraryError::InvalidCheckpointPosition
+        ));
+        let audio = book(&temp, "audio", None, None, None);
+        assert!(refused(
+            add_checkpoint(temp.db.clone(), audio, new("Heard", 0, None)).await,
             LibraryError::InvalidCheckpointPosition
         ));
         assert!(not_found(

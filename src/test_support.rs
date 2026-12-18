@@ -45,7 +45,10 @@ use crate::{
         totp_cipher::TotpCipher,
         watch_rooms::WatchRooms,
     },
-    scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
+    scanner::{
+        audio_tags::Chapter, cover_image_retriever::Covers, folder_watch::FolderWatch,
+        scan_jobs::ScanJobs,
+    },
 };
 
 /// The setup code of every test router; first sign-ups in tests send it.
@@ -702,6 +705,33 @@ impl Silence {
             Silence::Mp3 => TagType::Id3v2,
             Silence::M4b => TagType::Mp4Ilst,
         }
+    }
+}
+
+/// Three seconds of silence that mark three chapters, from `tests/fixtures/audio`: an M4B's in a
+/// QuickTime chapter track and a `chpl` list, an MP3's in `CHAP` frames.
+#[derive(Debug, Clone, Copy)]
+pub enum Chaptered {
+    M4b,
+    Mp3,
+}
+
+impl Chaptered {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            Chaptered::M4b => include_bytes!("../tests/fixtures/audio/chapters.m4b"),
+            Chaptered::Mp3 => include_bytes!("../tests/fixtures/audio/chapters.mp3"),
+        }
+    }
+
+    /// The chapters each marks, by their start.
+    pub fn chapters() -> Vec<Chapter> {
+        [(0, "Opening"), (1000, "Arrakis"), (2000, "Dune")]
+            .map(|(start_ms, name)| Chapter {
+                start_ms,
+                name: Some(name.to_string()),
+            })
+            .into()
     }
 }
 

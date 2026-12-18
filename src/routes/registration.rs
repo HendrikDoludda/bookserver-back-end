@@ -484,6 +484,7 @@ mod tests {
             Err(AppErrors::Settings(_)) => "settings error",
             Err(AppErrors::Translation(_)) => "translation error",
             Err(AppErrors::Pages(_)) => "pages error",
+            Err(AppErrors::Tracks(_)) => "tracks error",
             Err(AppErrors::ReadingMode(_)) => "reading mode error",
             Err(AppErrors::Score(_)) => "score error",
             Err(AppErrors::Library(_)) => "library error",

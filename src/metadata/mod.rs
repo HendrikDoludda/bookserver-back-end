@@ -193,7 +193,9 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::Wikidata,
             MetadataProvider::ComicVine,
         ],
-        LibraryType::Books => &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata],
+        LibraryType::Books | LibraryType::Audiobooks => {
+            &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata]
+        }
         LibraryType::Comics => &[
             MetadataProvider::Wikidata,
             MetadataProvider::Metron,
@@ -207,7 +209,7 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
 /// whatever the series was matched through.
 pub fn volume_sources_for(library_type: LibraryType) -> &'static [MetadataProvider] {
     match library_type {
-        LibraryType::Manga | LibraryType::Books | LibraryType::Comics => {
+        LibraryType::Manga | LibraryType::Books | LibraryType::Audiobooks | LibraryType::Comics => {
             &[MetadataProvider::Wikidata, MetadataProvider::OpenLibrary]
         }
         LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
@@ -1218,6 +1220,10 @@ mod tests {
                 &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata][..],
             ),
             (
+                LibraryType::Audiobooks,
+                &[MetadataProvider::OpenLibrary, MetadataProvider::Wikidata],
+            ),
+            (
                 LibraryType::Comics,
                 &[
                     MetadataProvider::Wikidata,
@@ -1343,6 +1349,8 @@ mod tests {
             (LibraryType::Manga, Some(Wikidata), Some(Wikidata)),
             (LibraryType::Books, None, Some(OpenLibrary)),
             (LibraryType::Books, Some(AniList), Some(OpenLibrary)),
+            (LibraryType::Audiobooks, None, Some(OpenLibrary)),
+            (LibraryType::Audiobooks, Some(Wikidata), Some(Wikidata)),
             (LibraryType::Comics, None, Some(Wikidata)),
             (LibraryType::Comics, Some(AniList), Some(Wikidata)),
             (LibraryType::Magazines, Some(Wikidata), None),
@@ -1369,13 +1377,41 @@ mod tests {
                     MetadataProvider::ComicVine,
                     vec![LibraryType::Comics, LibraryType::Manga]
                 ),
-                (MetadataProvider::OpenLibrary, vec![LibraryType::Books]),
+                (
+                    MetadataProvider::OpenLibrary,
+                    vec![LibraryType::Books, LibraryType::Audiobooks]
+                ),
                 (
                     MetadataProvider::Wikidata,
-                    vec![LibraryType::Books, LibraryType::Comics, LibraryType::Manga]
+                    vec![
+                        LibraryType::Books,
+                        LibraryType::Audiobooks,
+                        LibraryType::Comics,
+                        LibraryType::Manga
+                    ]
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn books_audiobooks_comics_and_manga_take_volumes_from_wikidata_and_open_library_alone() {
+        for library_type in LibraryType::ALL {
+            let expected: &[MetadataProvider] = match library_type {
+                LibraryType::Books
+                | LibraryType::Audiobooks
+                | LibraryType::Comics
+                | LibraryType::Manga => {
+                    &[MetadataProvider::Wikidata, MetadataProvider::OpenLibrary]
+                }
+                LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
+            };
+            assert_eq!(
+                volume_sources_for(library_type),
+                expected,
+                "{library_type:?}"
+            );
+        }
     }
 
     #[test]

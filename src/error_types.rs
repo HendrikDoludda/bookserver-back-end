@@ -230,6 +230,36 @@ impl PageError {
     }
 }
 
+/// Listing and serving the tracks of an audio book.
+#[derive(Error, Debug)]
+pub enum TrackError {
+    #[error("the book is no audio book")]
+    NotAnAudioBook,
+
+    #[error("the book has no track with this number")]
+    NoSuchTrack,
+
+    #[error("the book's folder is gone")]
+    BookMissing,
+
+    #[error("reading the book's folder failed: {0}")]
+    Unreadable(std::io::Error),
+
+    #[error("the track-reading task did not finish")]
+    TaskFailed,
+}
+
+impl TrackError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            TrackError::NotAnAudioBook | TrackError::NoSuchTrack | TrackError::BookMissing => {
+                (StatusCode::NOT_FOUND, "not_found")
+            }
+            TrackError::Unreadable(_) | TrackError::TaskFailed => INTERNAL,
+        }
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum RoutingErrors {
     #[error("Failed to start Axum")]
@@ -513,17 +543,21 @@ pub enum LibraryError {
     InvalidReleaseYears,
     #[error("The series still has books")]
     SeriesNotEmpty,
+    #[error("A merge would put audio books and other books into one series")]
+    MixedSeries,
     #[error("A book's details are past their limits, or a number is below 0")]
     InvalidBookDetails,
     #[error("A library's or a series' description is longer than 10 000 characters")]
     InvalidDescription,
-    #[error("A chapter's page lies outside its book, or the book is a flowing EPUB")]
+    #[error(
+        "A chapter's page lies outside its book, or the book is a flowing EPUB or an audio book"
+    )]
     InvalidChapterPage,
     #[error("A checkpoint's description is longer than 300 characters")]
     InvalidCheckpointDescription,
     #[error(
         "A checkpoint's place lies outside its book, or a flowing EPUB's comes without its block \
-         count, or another book's with one"
+         count, or another book's with one, or the book is an audio book"
     )]
     InvalidCheckpointPosition,
     #[error(
@@ -539,6 +573,7 @@ impl LibraryError {
             LibraryError::InvalidName => (StatusCode::BAD_REQUEST, "invalid_name"),
             LibraryError::InvalidReleaseYears => (StatusCode::BAD_REQUEST, "invalid_release_years"),
             LibraryError::SeriesNotEmpty => (StatusCode::CONFLICT, "series_not_empty"),
+            LibraryError::MixedSeries => (StatusCode::CONFLICT, "mixed_series"),
             LibraryError::InvalidBookDetails => (StatusCode::BAD_REQUEST, "invalid_book_details"),
             LibraryError::InvalidDescription => (StatusCode::BAD_REQUEST, "invalid_description"),
             LibraryError::InvalidChapterPage => (StatusCode::BAD_REQUEST, "invalid_chapter_page"),
@@ -599,6 +634,8 @@ pub enum UploadError {
         "A page image or ComicInfo.xml would go into the directory's root, where it makes no book"
     )]
     PagesInRoot,
+    #[error("A track would go into the directory's root, where it makes no book")]
+    TracksInRoot,
     #[error("The file is empty")]
     EmptyFile,
     #[error("The file arrived shorter or longer than announced, or stopped arriving")]
@@ -611,10 +648,12 @@ pub enum UploadError {
     FolderAmbiguous,
     #[error("A file of that name, case and accents folded, is there already")]
     FileTaken,
-    #[error("The folder holds book files, so it takes no page images")]
+    #[error("The folder holds book files, so it takes no page images or tracks")]
     FolderHoldsBooks,
-    #[error("The folder holds page images, so it takes no book files")]
+    #[error("The folder holds page images, so it takes no book files or tracks")]
     FolderHoldsPages,
+    #[error("The folder holds tracks, so it takes no book files or page images but their cover")]
+    FolderHoldsTracks,
     #[error("The server may not write into the folder")]
     FolderNotWritable,
     #[error("The upload didn't announce its length")]
@@ -645,6 +684,7 @@ impl UploadError {
             UploadError::NotAMediaFile => (StatusCode::BAD_REQUEST, "not_a_media_file"),
             UploadError::PathTooLong => (StatusCode::BAD_REQUEST, "path_too_long"),
             UploadError::PagesInRoot => (StatusCode::BAD_REQUEST, "pages_in_root"),
+            UploadError::TracksInRoot => (StatusCode::BAD_REQUEST, "tracks_in_root"),
             UploadError::EmptyFile => (StatusCode::BAD_REQUEST, "empty_file"),
             UploadError::Incomplete => (StatusCode::BAD_REQUEST, "upload_incomplete"),
             UploadError::FolderNotFound => (StatusCode::NOT_FOUND, "not_found"),
@@ -653,6 +693,7 @@ impl UploadError {
             UploadError::FileTaken => (StatusCode::CONFLICT, "file_taken"),
             UploadError::FolderHoldsBooks => (StatusCode::CONFLICT, "folder_holds_books"),
             UploadError::FolderHoldsPages => (StatusCode::CONFLICT, "folder_holds_pages"),
+            UploadError::FolderHoldsTracks => (StatusCode::CONFLICT, "folder_holds_tracks"),
             // Not 403, which the app reads as a role it lacks.
             UploadError::FolderNotWritable => (StatusCode::CONFLICT, "folder_not_writable"),
             UploadError::LengthRequired => (StatusCode::LENGTH_REQUIRED, "length_required"),
@@ -873,6 +914,8 @@ pub enum AppErrors {
     #[error(transparent)]
     Pages(#[from] PageError),
     #[error(transparent)]
+    Tracks(#[from] TrackError),
+    #[error(transparent)]
     ReadingMode(#[from] ReadingModeError),
     #[error(transparent)]
     Score(#[from] ScoreError),
@@ -901,6 +944,7 @@ impl AppErrors {
             AppErrors::Settings(err) => err.status_and_key(),
             AppErrors::Translation(err) => err.status_and_key(),
             AppErrors::Pages(err) => err.status_and_key(),
+            AppErrors::Tracks(err) => err.status_and_key(),
             AppErrors::ReadingMode(err) => err.status_and_key(),
             AppErrors::Score(err) => err.status_and_key(),
             AppErrors::Library(err) => err.status_and_key(),
@@ -1225,6 +1269,11 @@ mod tests {
                 "series_not_empty",
             ),
             (
+                LibraryError::MixedSeries.into(),
+                StatusCode::CONFLICT,
+                "mixed_series",
+            ),
+            (
                 LibraryError::InvalidBookDetails.into(),
                 StatusCode::BAD_REQUEST,
                 "invalid_book_details",
@@ -1300,6 +1349,11 @@ mod tests {
                 "pages_in_root",
             ),
             (
+                UploadError::TracksInRoot.into(),
+                StatusCode::BAD_REQUEST,
+                "tracks_in_root",
+            ),
+            (
                 UploadError::EmptyFile.into(),
                 StatusCode::BAD_REQUEST,
                 "empty_file",
@@ -1338,6 +1392,11 @@ mod tests {
                 UploadError::FolderHoldsPages.into(),
                 StatusCode::CONFLICT,
                 "folder_holds_pages",
+            ),
+            (
+                UploadError::FolderHoldsTracks.into(),
+                StatusCode::CONFLICT,
+                "folder_holds_tracks",
             ),
             (
                 UploadError::FolderNotWritable.into(),
@@ -1503,6 +1562,21 @@ mod tests {
                 "not_found",
             ),
             (
+                TrackError::NotAnAudioBook.into(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                TrackError::NoSuchTrack.into(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                TrackError::BookMissing.into(),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
                 WatchRoomError::Full.into(),
                 StatusCode::CONFLICT,
                 "room_full",
@@ -1590,6 +1664,8 @@ mod tests {
             DatabaseError::InvalidParameters.into(),
             DirectoryError::TaskFailed.into(),
             UploadError::TaskFailed.into(),
+            TrackError::TaskFailed.into(),
+            TrackError::Unreadable(std::io::ErrorKind::PermissionDenied.into()).into(),
             ScanError::GivenUp.into(),
             TranslationError::MissingText {
                 key: "email.verify_email.body".to_string(),

@@ -314,7 +314,8 @@ pub async fn delete_series(db: Arc<Database>, series_id: i64) -> Result<(), AppE
 /// Merges series `series_id` into series `into_id` and answers the kept series as a library's
 /// series list sends it. The merged series' books, libraries, reading modes, plans, scores and keys
 /// move over, its fields fill only what the kept series leaves empty, and it is deleted. Merging a
-/// series into itself is refused.
+/// series into itself is refused, and so is one that would mix audio books with other books: 409
+/// `mixed_series`.
 pub async fn merge_series(
     db: Arc<Database>,
     into_id: i64,
@@ -326,6 +327,10 @@ pub async fn merge_series(
     db.transact(move |conn| {
         let merged = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         let kept = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, into_id)?;
+        // The scan keeps each series to one kind, and finds an audio book's series among those.
+        if Database::book_kinds_in_series_with_connection(conn, series_id, into_id)? > 1 {
+            return Err(LibraryError::MixedSeries.into());
+        }
 
         // Before the delete below, which `books.series` (`ON DELETE RESTRICT`) would refuse.
         for book_id in Database::get_books_in_series_with_connection(conn, series_id)? {
@@ -1834,6 +1839,82 @@ mod tests {
         assert_eq!(keys(merged), Vec::<String>::new());
         let stored = temp.db.get_entry::<BookSeriesMetadata>(kept).unwrap();
         assert_eq!(stored.match_key, "hellboy bprd");
+    }
+
+    fn add_book_of_format(temp: &TempDatabase, series_id: i64, file_path: &str, format: &str) {
+        add_book_row(temp, series_id, file_path);
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "UPDATE books SET format = ?1 WHERE file_path = ?2",
+                    rusqlite::params![format, file_path],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_merge_that_would_mix_audio_books_with_other_books_is_refused_both_ways() {
+        let temp = TempDatabase::open();
+        let ebooks = add_series_row(&temp, "Dune");
+        let audio = add_series_row(&temp, "dune");
+        let folders = add_series_row(&temp, "DUNE");
+        add_book_of_format(&temp, ebooks, "/books/Dune v01.epub", "epub");
+        add_book_of_format(&temp, ebooks, "/books/Dune v02.cbz", "cbz");
+        add_book_of_format(&temp, audio, "/books/Dune v01.m4b", "audio");
+        add_book_of_format(&temp, folders, "/books/Dune v02", "audio_folder");
+
+        for (into_id, series_id) in [(ebooks, audio), (audio, ebooks), (ebooks, folders)] {
+            let mixed = merge_series(temp.db.clone(), into_id, series_id).await;
+            assert!(
+                matches!(mixed, Err(AppErrors::Library(LibraryError::MixedSeries))),
+                "into {into_id}, merging {series_id}: {mixed:?}"
+            );
+        }
+        for (series_id, count) in [(ebooks, 2), (audio, 1), (folders, 1)] {
+            assert_eq!(
+                temp.db.get_books_in_series(series_id).unwrap().len(),
+                count,
+                "a refused merge changes nothing"
+            );
+        }
+
+        let audio_only = merge_series(temp.db.clone(), audio, folders).await.unwrap();
+        assert_eq!(
+            audio_only.data.book_count, 2,
+            "an .m4b and a folder of tracks are both audio"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_series_merges_with_either_kind_and_either_kind_into_it() {
+        let temp = TempDatabase::open();
+        let audio = add_series_row(&temp, "Dune");
+        let ebooks = add_series_row(&temp, "Hyperion");
+        add_book_of_format(&temp, audio, "/books/Dune v01.m4b", "audio");
+        add_book_of_format(&temp, ebooks, "/books/Hyperion v01.epub", "epub");
+
+        for kept in [audio, ebooks] {
+            let empty = add_series_row(&temp, "Empty");
+            merge_series(temp.db.clone(), kept, empty).await.unwrap();
+            let empty_kept = add_series_row(&temp, "Kept empty");
+            let moved = add_series_row(&temp, "Moved");
+            let path = format!("/books/{kept} moved.m4b");
+            add_book_of_format(
+                &temp,
+                moved,
+                &path,
+                if kept == audio { "audio" } else { "pdf" },
+            );
+            merge_series(temp.db.clone(), empty_kept, moved)
+                .await
+                .unwrap();
+            assert_eq!(temp.db.get_books_in_series(empty_kept).unwrap().len(), 1);
+        }
+        let pair = (add_series_row(&temp, "A"), add_series_row(&temp, "B"));
+        merge_series(temp.db.clone(), pair.0, pair.1).await.unwrap();
     }
 
     #[tokio::test]

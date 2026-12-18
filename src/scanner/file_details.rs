@@ -272,6 +272,7 @@ fn first_track(wanted: Wanted) -> Reading {
         tags: true,
         length: wanted.facts,
         pictures: wanted.cover,
+        chapters: false,
     }
 }
 
@@ -279,6 +280,7 @@ const LENGTH_ONLY: Reading = Reading {
     tags: false,
     length: true,
     pictures: false,
+    chapters: false,
 };
 
 /// What the audio file at `path` states, read as `reading`; `None`, logged, when it can't be

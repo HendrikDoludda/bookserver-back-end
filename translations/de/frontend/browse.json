@@ -73,6 +73,7 @@
   "my_score_choose": "Deine Wertung",
   "my_score_not_saved": "Deine Wertung konnte nicht gespeichert werden.",
   "my_score_remove": "Wertung entfernen",
+  "narrator": "Gelesen von {names}",
   "page_count": {
     "one": "{count} Seite",
     "other": "{count} Seiten"

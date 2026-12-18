@@ -249,7 +249,10 @@ pub struct BookSummary {
     /// The title the book's file or its online match gives it; `None` while nothing does.
     pub display_title: Option<String>,
     pub author: String,
-    /// `pdf`, `epub`, `cbz`, `image_comic` or `none`, as `BookFormat::as_str` writes it.
+    /// An audio book's narrators, as its tags state them; `None` for any other book.
+    pub narrator: Option<String>,
+    /// `pdf`, `epub`, `cbz`, `image_comic`, `audio`, `audio_folder` or `none`, as
+    /// `BookFormat::as_str` writes it.
     pub format: String,
     pub tags: Vec<String>,
     /// Whether it has a description, which only `GET /books/{id}` sends: lists of hundreds of
@@ -260,6 +263,9 @@ pub struct BookSummary {
     pub page_count: Option<i32>,
     /// A flowing EPUB's words, where a PDF, a comic or a fixed-layout EPUB has its pages.
     pub word_count: Option<i64>,
+    /// An audio book's length, where other books have their pages or words; `None` while it can't
+    /// be read.
+    pub duration_ms: Option<i64>,
     pub series: Option<i64>,
     pub volume_number: Option<i64>,
     /// A whole chapter goes out as an integer — `12`, not `12.0` — which app versions that read
@@ -560,6 +566,33 @@ pub struct PageSummary {
     pub height: Option<usize>,
 }
 
+/// An audio book's tracks in play order, and the chapters they mark by their start.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct BookTracks {
+    pub tracks: Vec<TrackSummary>,
+    pub chapters: Vec<TrackChapter>,
+}
+
+/// One track of an audio book.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct TrackSummary {
+    /// Counted from 1, as `GET /books/{id}/tracks/{number}` takes it.
+    pub number: usize,
+    /// Its file's name, after its disc folder's in a book of discs: `CD1/01.flac`.
+    pub file_name: String,
+    /// `None` when its length can't be read.
+    pub duration_ms: Option<u64>,
+}
+
+/// A chapter of an audio book: the track it starts in, and where from that track's start.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct TrackChapter {
+    pub track: usize,
+    pub start_ms: u64,
+    /// `None` for a chapter without a name, which the app names by its number.
+    pub name: Option<String>,
+}
+
 impl From<BookMetadata> for BookSummary {
     fn from(book: BookMetadata) -> Self {
         let language = if book.language.is_unknown() {
@@ -571,6 +604,7 @@ impl From<BookMetadata> for BookSummary {
             title: book.title,
             display_title: book.display_title,
             author: book.author,
+            narrator: book.narrator,
             format: book.format.as_str().to_string(),
             tags: book.tags,
             has_description: book
@@ -580,6 +614,7 @@ impl From<BookMetadata> for BookSummary {
             language,
             page_count: book.page_count,
             word_count: book.word_count,
+            duration_ms: book.duration_ms,
             series: book.series,
             volume_number: book.volume_number,
             chapter_number: book.chapter_number,
@@ -662,6 +697,22 @@ mod tests {
             with_language(BookLanguage::Other("ko".to_string())).as_deref(),
             Some("ko")
         );
+    }
+
+    #[test]
+    fn an_audio_book_goes_out_with_its_length_and_narrator_and_other_books_without() {
+        let audio = BookSummary::from(BookMetadata {
+            format: BookFormat::AudioFolder,
+            duration_ms: Some(1_440_806),
+            narrator: Some("Scott Brick, Simon Vance".to_string()),
+            ..scanned_book()
+        });
+        let comic = BookSummary::from(scanned_book());
+
+        assert_eq!(audio.format, "audio_folder");
+        assert_eq!(audio.duration_ms, Some(1_440_806));
+        assert_eq!(audio.narrator.as_deref(), Some("Scott Brick, Simon Vance"));
+        assert_eq!((comic.duration_ms, comic.narrator), (None, None));
     }
 
     #[test]

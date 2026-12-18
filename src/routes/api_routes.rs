@@ -35,13 +35,13 @@ use crate::{
             choose_series_cover, clear_library_reading_mode, delete_chapter, delete_checkpoint,
             delete_library, delete_series, get_cover, get_current_book, get_libraries,
             get_library_authors, get_library_tags, get_next_book, get_page, get_pages,
-            get_progress, get_series, get_series_children, get_series_in_library, list_chapters,
-            list_checkpoints, list_series, merge_series, plan_series, planned_series,
-            remove_series_from_library, remove_series_score, request_file, reset_library_cover,
-            reset_series_cover, retrieve_metadata, save_progress, search_catalog,
-            set_library_reading_mode, set_reading_mode, set_series_score, started_books,
-            unplan_series, update_book, update_chapter, update_checkpoint, update_library,
-            update_series,
+            get_progress, get_series, get_series_children, get_series_in_library, get_track,
+            get_tracks, list_chapters, list_checkpoints, list_series, merge_series, plan_series,
+            planned_series, remove_series_from_library, remove_series_score, request_file,
+            reset_library_cover, reset_series_cover, retrieve_metadata, save_progress,
+            search_catalog, set_library_reading_mode, set_reading_mode, set_series_score,
+            started_books, unplan_series, update_book, update_chapter, update_checkpoint,
+            update_library, update_series,
         },
         locales::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
@@ -174,6 +174,8 @@ pub fn set_up_routes() -> Router<AppState> {
         .route("/books/{id}/file", get(request_file))
         .route("/books/{id}/pages", get(get_pages))
         .route("/books/{id}/pages/{number}", get(get_page))
+        .route("/books/{id}/tracks", get(get_tracks))
+        .route("/books/{id}/tracks/{number}", get(get_track))
         .route(
             "/books/{id}/progress",
             get(get_progress).patch(save_progress),
@@ -313,8 +315,8 @@ mod tests {
         scanner::folder_watch::FolderWatch,
         test_support::{
             capture_logs_of, code_in, encoded_image, insert_texts, insert_user, test_provider_keys,
-            unreachable_mailer, unused_port, ProviderStub, SmtpStub, SmtpStubAnswer, TempDatabase,
-            TempDir, TEST_SETUP_CODE,
+            unreachable_mailer, unused_port, Chaptered, ProviderStub, Silence, SmtpStub,
+            SmtpStubAnswer, TempDatabase, TempDir, TEST_SETUP_CODE,
         },
     };
 
@@ -3872,12 +3874,14 @@ mod tests {
                 "title": "The Long Road",
                 "display_title": null,
                 "author": "Unknown Author",
+                "narrator": null,
                 "format": "cbz",
                 "tags": [],
                 "has_description": false,
                 "language": null,
                 "page_count": null,
                 "word_count": null,
+                "duration_ms": null,
                 "series": series,
                 "volume_number": 1,
                 "chapter_number": null,
@@ -3924,6 +3928,7 @@ mod tests {
                 "title": "A Quiet Sea",
                 "display_title": "A Quiet Sea, Book Three: The Tide",
                 "author": "R. Writer",
+                "narrator": null,
                 "format": "epub",
                 "tags": ["sea", "quiet"],
                 "has_description": true,
@@ -3933,6 +3938,7 @@ mod tests {
                 "language": "de",
                 "page_count": 240,
                 "word_count": 81250,
+                "duration_ms": null,
                 "series": null,
                 "volume_number": 3,
                 "chapter_number": 12,
@@ -4005,6 +4011,53 @@ mod tests {
                 (&listed["book_count"], &listed["finished_count"]),
                 (&3.into(), &finished.into())
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_audio_book_is_listed_and_answered_with_its_length_and_narrator() {
+        let temp = TempDatabase::open();
+        let alice = logged_in(&temp, "alice", "member");
+        let (series, book) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO series (name) VALUES ('Dune')", [])
+                    .unwrap();
+                let series = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO books (title, author, format, language, tags, file_path, \
+                     series, duration_ms, narrator) \
+                     VALUES ('Dune', 'Frank Herbert', 'audio_folder', 'Unknown', '', \
+                     '/books/Dune', ?1, 1440806, 'Scott Brick, Simon Vance')",
+                    [series],
+                )
+                .unwrap();
+                let book = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO reading_progress \
+                     (user_id, book_id, position, total, finished, last_read_at) \
+                     SELECT id, ?1, 60000, 1440806, 0, 100 FROM users WHERE username = 'alice'",
+                    [book],
+                )
+                .unwrap();
+                Ok((series, book))
+            })
+            .unwrap();
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let get = |uri: String| authorized("GET", &uri, &alice, None);
+
+        let (_, _, one) = call(&app, get(format!("/api/v1/books/{book}"))).await;
+        let (_, _, of_series) = call(&app, get(format!("/api/v1/series/{series}/books"))).await;
+        let (_, _, started) = call(&app, get("/api/v1/books/started".to_string())).await;
+
+        for answer in [
+            json(&one),
+            json(&of_series)[0].clone(),
+            json(&started)[0].clone(),
+        ] {
+            assert_eq!(answer["format"], "audio_folder", "{answer}");
+            assert_eq!(answer["duration_ms"], 1_440_806, "{answer}");
+            assert_eq!(answer["narrator"], "Scott Brick, Simon Vance", "{answer}");
         }
     }
 
@@ -5413,6 +5466,165 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_audio_books_tracks_are_listed_and_each_served_as_its_audio_media_type() {
+        let temp = TempDatabase::open();
+        let files = TempDir::new();
+        files.write("Dune/CD1/01 Opening.mp3", Silence::Mp3.bytes());
+        files.write("Dune/CD2/01 Arrakis.flac", Silence::Flac.bytes());
+        let m4b = files.write("Hyperion.m4b", Chaptered::M4b.bytes());
+        let (folder, m4b) = (
+            files.path().join("Dune").to_string_lossy().into_owned(),
+            m4b.to_string_lossy().into_owned(),
+        );
+        let books = files.path().to_path_buf();
+        let (folder_book, m4b_book) = temp
+            .db
+            .setup_new_transaction(move |conn| {
+                let directory = insert_directory_row(conn, &books);
+                Ok((
+                    insert_book_file(conn, directory, "audio_folder", &folder),
+                    insert_book_file(conn, directory, "audio", &m4b),
+                ))
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let get = |uri: String| authorized("GET", &uri, &member, None);
+        // A lossy codec's length runs to its last whole frame, past its seconds of sound.
+        let lasts = |listed: &serde_json::Value, seconds: u64| {
+            listed
+                .as_u64()
+                .is_some_and(|ms| (seconds * 1000..=seconds * 1000 + 200).contains(&ms))
+        };
+
+        let (status, _, body) =
+            call(&app, get(format!("/api/v1/books/{folder_book}/tracks"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let listing = json(&body);
+        assert_eq!(listing["tracks"][0]["number"], 1);
+        assert_eq!(listing["tracks"][0]["file_name"], "CD1/01 Opening.mp3");
+        assert!(lasts(&listing["tracks"][0]["duration_ms"], 1), "{listing}");
+        assert_eq!(
+            listing["tracks"][1],
+            serde_json::json!({ "number": 2, "file_name": "CD2/01 Arrakis.flac", "duration_ms": 1000 })
+        );
+        assert_eq!(listing["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            listing["chapters"],
+            serde_json::json!([
+                { "track": 1, "start_ms": 0, "name": null },
+                { "track": 2, "start_ms": 0, "name": null },
+            ])
+        );
+
+        let (status, _, body) = call(&app, get(format!("/api/v1/books/{m4b_book}/tracks"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let listing = json(&body);
+        assert_eq!(listing["tracks"][0]["file_name"], "Hyperion.m4b");
+        assert!(lasts(&listing["tracks"][0]["duration_ms"], 3), "{listing}");
+        assert_eq!(
+            listing["chapters"],
+            serde_json::json!([
+                { "track": 1, "start_ms": 0, "name": "Opening" },
+                { "track": 1, "start_ms": 1000, "name": "Arrakis" },
+                { "track": 1, "start_ms": 2000, "name": "Dune" },
+            ])
+        );
+
+        for (uri, content_type, contents) in [
+            (
+                format!("/api/v1/books/{folder_book}/tracks/1"),
+                "audio/mpeg",
+                Silence::Mp3.bytes(),
+            ),
+            (
+                format!("/api/v1/books/{m4b_book}/tracks/1"),
+                "audio/mp4",
+                Chaptered::M4b.bytes(),
+            ),
+            (
+                format!("/api/v1/books/{m4b_book}/file"),
+                "audio/mp4",
+                Chaptered::M4b.bytes(),
+            ),
+        ] {
+            let (status, headers, body) = call(&app, get(uri.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(headers["content-type"], content_type, "{uri}");
+            assert_eq!(body, contents, "{uri}");
+        }
+        let mut ranged = get(format!("/api/v1/books/{folder_book}/tracks/2"));
+        ranged
+            .headers_mut()
+            .insert("range", "bytes=0-3".parse().unwrap());
+        let (status, headers, body) = call(&app, ranged).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers["content-type"], "audio/flac");
+        assert_eq!(body, b"fLaC");
+    }
+
+    #[tokio::test]
+    async fn a_track_that_is_not_there_answers_404_json() {
+        let temp = TempDatabase::open();
+        let files = TempDir::new();
+        let path = |relative: &str| files.path().join(relative).to_string_lossy().into_owned();
+        files.write("Dune/1.flac", Silence::Flac.bytes());
+        let deleted = files.write("Dune/2.flac", Silence::Flac.bytes());
+        files.write("A Quiet Sea.epub", b"not audio");
+        let (folder, epub, gone) = (path("Dune"), path("A Quiet Sea.epub"), path("Gone"));
+        let books = files.path().to_path_buf();
+        let (folder_book, epub_book, gone_book) = temp
+            .db
+            .setup_new_transaction(move |conn| {
+                let directory = insert_directory_row(conn, &books);
+                Ok((
+                    insert_book_file(conn, directory, "audio_folder", &folder),
+                    insert_book_file(conn, directory, "epub", &epub),
+                    insert_book_file(conn, directory, "audio_folder", &gone),
+                ))
+            })
+            .unwrap();
+        let member = logged_in(&temp, "bob", "member");
+        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let not_found = (
+            StatusCode::NOT_FOUND,
+            serde_json::json!({ "error": "not_found" }),
+        );
+        let invalid = (
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": "invalid_request" }),
+        );
+
+        let cases = [
+            (format!("/api/v1/books/{folder_book}/tracks/0"), &not_found),
+            (format!("/api/v1/books/{folder_book}/tracks/3"), &not_found),
+            (format!("/api/v1/books/{epub_book}/tracks"), &not_found),
+            (format!("/api/v1/books/{epub_book}/tracks/1"), &not_found),
+            (format!("/api/v1/books/{gone_book}/tracks"), &not_found),
+            (format!("/api/v1/books/{gone_book}/tracks/1"), &not_found),
+            ("/api/v1/books/999/tracks".to_string(), &not_found),
+            ("/api/v1/books/999/tracks/1".to_string(), &not_found),
+            (format!("/api/v1/books/{folder_book}/tracks/abc"), &invalid),
+            (format!("/api/v1/books/{folder_book}/tracks/-1"), &invalid),
+        ];
+        for (uri, (expected_status, expected_body)) in cases {
+            let (status, _, body) = call(&app, authorized("GET", &uri, &member, None)).await;
+            assert_eq!(status, *expected_status, "{uri}");
+            assert_eq!(json(&body), *expected_body, "{uri}");
+        }
+
+        std::fs::remove_file(deleted).unwrap();
+        let uri = format!("/api/v1/books/{folder_book}/tracks");
+        let (status, _, body) = call(&app, authorized("GET", &uri, &member, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&body)["tracks"].as_array().unwrap().len(), 1);
+        let uri = format!("/api/v1/books/{folder_book}/tracks/2");
+        let (status, _, body) = call(&app, authorized("GET", &uri, &member, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&body), not_found.1);
+    }
+
+    #[tokio::test]
     async fn a_file_outside_where_the_server_serves_from_answers_404_json_on_every_route() {
         let temp = TempDatabase::open();
         let files = TempDir::new();
@@ -5448,7 +5660,7 @@ mod tests {
 
         let mut uris = vec![format!("/api/v1/covers/book/{outside_book}")];
         for book in [unplaced_book, outside_book] {
-            for route in ["file", "pages", "pages/1"] {
+            for route in ["file", "pages", "pages/1", "tracks", "tracks/1"] {
                 uris.push(format!("/api/v1/books/{book}/{route}"));
             }
         }
@@ -6191,6 +6403,8 @@ mod tests {
         ("GET", "/api/v1/books/1/file"),
         ("GET", "/api/v1/books/1/pages"),
         ("GET", "/api/v1/books/1/pages/1"),
+        ("GET", "/api/v1/books/1/tracks"),
+        ("GET", "/api/v1/books/1/tracks/1"),
         ("GET", "/api/v1/books/1/progress"),
         ("PATCH", "/api/v1/books/1/progress"),
         ("GET", "/api/v1/books/1/chapters"),
@@ -9665,10 +9879,10 @@ mod tests {
                 { "name": "mangaupdates", "library_types": ["manga"], "needs_key": false, "key_set": false },
                 { "name": "metron", "library_types": ["comics"], "needs_key": true, "key_set": false },
                 { "name": "comicvine", "library_types": ["comics", "manga"], "needs_key": true, "key_set": false },
-                { "name": "openlibrary", "library_types": ["books"], "needs_key": false, "key_set": false },
+                { "name": "openlibrary", "library_types": ["books", "audiobooks"], "needs_key": false, "key_set": false },
                 {
                     "name": "wikidata",
-                    "library_types": ["books", "comics", "manga"],
+                    "library_types": ["books", "audiobooks", "comics", "manga"],
                     "needs_key": false,
                     "key_set": false
                 },

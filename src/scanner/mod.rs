@@ -10,6 +10,7 @@ pub mod folder_watch;
 pub mod heartbeat;
 pub mod lengths;
 pub(crate) mod measure;
+pub mod mp4_chapters;
 pub mod scan_jobs;
 pub mod titles;
 

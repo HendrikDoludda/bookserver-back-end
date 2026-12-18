@@ -16,8 +16,11 @@ use crate::{
 };
 
 /// Whether `book` has the page `page`: from 0, and below the book's `page_count` when it has one.
-/// A flowing EPUB — an EPUB without one — has no pages.
+/// A flowing EPUB — an EPUB without one — and an audio book have no pages.
 pub(crate) fn has_page(book: &BookMetadata, page: i64) -> bool {
+    if book.format.is_audio() {
+        return false;
+    }
     match book.page_count {
         Some(count) => (0..i64::from(count)).contains(&page),
         None => !is_flowing(book) && page >= 0,
@@ -186,6 +189,8 @@ mod tests {
         let fixed_layout = stored(&temp, book(&temp, "epub", Some(3)));
         let flowing = stored(&temp, book(&temp, "epub", None));
         let comic = stored(&temp, book(&temp, "cbz", Some(1)));
+        let m4b = stored(&temp, book(&temp, "audio", None));
+        let tracks = stored(&temp, book(&temp, "audio_folder", None));
 
         for (book, page, fits) in [
             (&pdf, 0, true),
@@ -200,6 +205,9 @@ mod tests {
             (&flowing, 0, false),
             (&comic, 0, true),
             (&comic, 1, false),
+            (&m4b, 0, false),
+            (&tracks, 0, false),
+            (&tracks, 5, false),
         ] {
             assert_eq!(
                 checked_page(book, page).is_ok(),
@@ -278,6 +286,7 @@ mod tests {
         let temp = TempDatabase::open();
         let scan = book(&temp, "pdf", Some(20));
         let flowing = book(&temp, "epub", None);
+        let audio = book(&temp, "audio_folder", None);
         let invalid_name = |result: Result<WithId<BookChapter>, AppErrors>| {
             matches!(result, Err(AppErrors::Library(LibraryError::InvalidName)))
         };
@@ -297,8 +306,11 @@ mod tests {
         assert!(refused_page(
             add_chapter(temp.db.clone(), flowing, new("Flowing", 0)).await
         ));
+        assert!(refused_page(
+            add_chapter(temp.db.clone(), audio, new("Heard", 0)).await
+        ));
         assert!(not_found(
-            add_chapter(temp.db.clone(), flowing + 1, new("Nowhere", 0)).await
+            add_chapter(temp.db.clone(), audio + 1, new("Nowhere", 0)).await
         ));
         assert_eq!(chapters_of(temp.db.clone(), scan).await.unwrap().len(), 1);
     }

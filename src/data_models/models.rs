@@ -98,11 +98,12 @@ impl DatabaseTypes {
 
 // === Library type ============================================================
 /// What a library holds; stored as text in `library.library_type`, and sent as `"books"`,
-/// `"comics"`, `"manga"`, `"magazines"`, `"documents"` or `"others"`.
+/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"` or `"others"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryType {
     Books,
+    Audiobooks,
     Comics,
     Manga,
     Magazines,
@@ -111,8 +112,9 @@ pub enum LibraryType {
 }
 
 impl LibraryType {
-    pub const ALL: [LibraryType; 6] = [
+    pub const ALL: [LibraryType; 7] = [
         LibraryType::Books,
+        LibraryType::Audiobooks,
         LibraryType::Comics,
         LibraryType::Manga,
         LibraryType::Magazines,
@@ -127,6 +129,7 @@ impl LibraryType {
     pub fn from_str(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "books" => LibraryType::Books,
+            "audiobooks" => LibraryType::Audiobooks,
             "comics" => LibraryType::Comics,
             "manga" => LibraryType::Manga,
             "magazines" => LibraryType::Magazines,
@@ -137,6 +140,7 @@ impl LibraryType {
     pub fn as_str(&self) -> &'static str {
         match self {
             LibraryType::Books => "books",
+            LibraryType::Audiobooks => "audiobooks",
             LibraryType::Comics => "comics",
             LibraryType::Manga => "manga",
             LibraryType::Magazines => "magazines",
@@ -1163,14 +1167,7 @@ mod tests {
 
     #[test]
     fn a_library_type_travels_in_json_under_the_name_the_database_stores() {
-        for library_type in [
-            LibraryType::Books,
-            LibraryType::Comics,
-            LibraryType::Manga,
-            LibraryType::Magazines,
-            LibraryType::Documents,
-            LibraryType::Others,
-        ] {
+        for library_type in LibraryType::ALL {
             let sent = serde_json::to_value(library_type).unwrap();
             assert_eq!(sent, serde_json::json!(library_type.as_str()));
             let read: LibraryType = serde_json::from_value(sent).unwrap();

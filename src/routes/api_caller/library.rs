@@ -13,18 +13,20 @@ use axum::{
 };
 
 use crate::{
+    audio_tracks,
     book_pages::{self, PageContent},
+    book_tracks,
     data_models::books_model::{
-        BookChanges, BookDetails, BookListQuery, BookSummary, ChapterChanges, CheckpointChanges,
-        FoundSeries, LibraryChanges, LibraryCoverChoice, LibraryOverview, LibrarySeries,
-        LibrarySummary, NewChapter, NewCheckpoint, NewLibrary, PageSummary, ProgressChange,
-        ReadingModeChange, ReadingModeSetting, ScoreChange, SearchQuery, SearchResults, SeriesBook,
-        SeriesChanges, SeriesCoverChoice, SeriesDetails, SeriesListQuery, SeriesListing,
-        SeriesMerge, SeriesScores, SeriesSummary, StartedBook,
+        BookChanges, BookDetails, BookListQuery, BookSummary, BookTracks, ChapterChanges,
+        CheckpointChanges, FoundSeries, LibraryChanges, LibraryCoverChoice, LibraryOverview,
+        LibrarySeries, LibrarySummary, NewChapter, NewCheckpoint, NewLibrary, PageSummary,
+        ProgressChange, ReadingModeChange, ReadingModeSetting, ScoreChange, SearchQuery,
+        SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
+        SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary, StartedBook,
     },
     database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
-    error_types::{AppErrors, DatabaseError, PageError},
+    error_types::{AppErrors, DatabaseError, PageError, TrackError},
     models::{
         BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, DatabaseTypes, LibraryMetadata,
         ReadingProgress, WithId,
@@ -175,7 +177,7 @@ pub async fn request_file(
 ) -> Result<Response<Body>, AppErrors> {
     // TODO: also serve partial books.
     let book = served_files::book_file(db, id).await?;
-    Ok(serve_file(&book.path, request).await)
+    Ok(serve_file(&book.path, audio_tracks::media_type(&book.path), request).await)
 }
 
 /// List the pages of an image-folder or CBZ book, numbered from 1, each with its size.
@@ -185,7 +187,10 @@ pub async fn get_pages(
     PathParams(id): PathParams<i64>,
 ) -> Result<Json<Vec<PageSummary>>, AppErrors> {
     let book = served_files::book_file(db, id).await?;
-    let sizes = blocking(move || book_pages::page_sizes(&book.format, &book.path)).await?;
+    let sizes = blocking(PageError::TaskFailed, move || {
+        book_pages::page_sizes(&book.format, &book.path)
+    })
+    .await?;
     Ok(Json(
         sizes
             .into_iter()
@@ -207,16 +212,46 @@ pub async fn get_page(
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let book = served_files::book_file(db, id).await?;
-    let page = blocking(move || {
+    let page = blocking(PageError::TaskFailed, move || {
         book_pages::page(&book.format, &book.path, number, book_pages::MAX_PAGE_BYTES)
     })
     .await?;
     Ok(match page {
-        PageContent::File(path) => serve_file(&path, request).await,
+        PageContent::File(path) => serve_file(&path, None, request).await,
         PageContent::Bytes { bytes, media_type } => {
             ([(header::CONTENT_TYPE, media_type)], bytes).into_response()
         }
     })
+}
+
+/// List an audio book's tracks, numbered from 1, each with its length, and the chapters they mark.
+pub async fn get_tracks(
+    _session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<BookTracks>, AppErrors> {
+    let book = served_files::book_file(db, id).await?;
+    Ok(Json(
+        blocking(TrackError::TaskFailed, move || {
+            book_tracks::listing(&book.format, &book.path)
+        })
+        .await?,
+    ))
+}
+
+/// Serve one track of an audio book, as its audio media type; tracks are numbered from 1.
+pub async fn get_track(
+    _session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams((id, number)): PathParams<(i64, usize)>,
+    request: Request<Body>,
+) -> Result<Response<Body>, AppErrors> {
+    let book = served_files::book_file(db, id).await?;
+    let track = blocking(TrackError::TaskFailed, move || {
+        book_tracks::track(&book.format, &book.path, number)
+    })
+    .await?;
+    Ok(serve_file(&track, audio_tracks::media_type(&track), request).await)
 }
 
 /// Return a single book's metadata, and the mode the calling user opens it in, without streaming
@@ -528,7 +563,7 @@ pub async fn get_cover(
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let path = served_files::cover_file(db, &cover_files, kind, id).await?;
-    Ok(serve_file(&path, request).await)
+    Ok(serve_file(&path, None, request).await)
 }
 
 /// `POST /api/v1/libraries` with `{"name", "library_type", "description"?}`: answers 201 and the
@@ -685,13 +720,16 @@ pub async fn delete_library(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Runs a book's file or archive reading on Tokio's blocking pool.
-async fn blocking<T, F>(work: F) -> Result<T, PageError>
+/// Runs a book's file or archive reading on Tokio's blocking pool; `failed` when the task doesn't
+/// finish.
+async fn blocking<T, E, F>(failed: E, work: F) -> Result<T, AppErrors>
 where
-    F: FnOnce() -> Result<T, PageError> + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
     T: Send + 'static,
+    E: Into<AppErrors> + Send + 'static,
 {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| PageError::TaskFailed)?
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => done.map_err(Into::into),
+        Err(_) => Err(failed.into()),
+    }
 }

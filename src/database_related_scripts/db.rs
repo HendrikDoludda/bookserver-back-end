@@ -756,6 +756,26 @@ impl Database {
         .map_err(logged("reading", "series", DatabaseError::QueryFailure))
     }
 
+    /// How many kinds of book — audio (`BookFormat::is_audio`) or not — the series `one` and
+    /// `other` hold together: 2 when they mix, 0 when both are empty.
+    pub fn book_kinds_in_series_with_connection(
+        conn: &Connection,
+        one: i64,
+        other: i64,
+    ) -> Result<i64, DatabaseError> {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT format IN (?3, ?4)) FROM books WHERE series IN (?1, ?2)",
+            rusqlite::params![
+                one,
+                other,
+                BookFormat::Audio.as_str(),
+                BookFormat::AudioFolder.as_str()
+            ],
+            |row| row.get(0),
+        )
+        .map_err(logged("reading", "books", DatabaseError::QueryFailure))
+    }
+
     /// The id and stored path of every book in no directory, by id.
     pub fn books_without_directory_with_connection(
         conn: &Connection,

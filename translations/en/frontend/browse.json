@@ -133,6 +133,8 @@
   "@my_score_not_saved": "When giving a series the user's score, changing it or removing it failed.",
   "my_score_remove": "Remove score",
   "@my_score_remove": "Below the scores 1 to 10: takes the user's score off the series.",
+  "narrator": "Read by {names}",
+  "@narrator": "In a book's menu, for an audiobook: who reads it, as its tags name them, such as Scott Brick, Simon Vance.",
   "page_count": {
     "one": "{count} page",
     "other": "{count} pages",
