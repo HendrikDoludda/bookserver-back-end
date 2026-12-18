@@ -66,7 +66,7 @@
   "next_in": "Plays in {seconds} s",
   "@next_in": "On the card at an episode's end: the seconds left until the next episode plays, counting down from 10.",
   "now_playing": "Now playing",
-  "@now_playing": "Read out for the bar at the bottom of the screen while an audiobook is loaded — its cover, title and play button; a tap opens the player.",
+  "@now_playing": "Read out for the bar at the bottom of the screen while an audiobook is loaded — its cover, title and play button; a tap opens the player. Also the name of the app's audiobook notifications in Android's settings (Settings → Apps → the app → Notifications), so it should read as a short label.",
   "offset_earlier": "{seconds} s earlier",
   "@offset_earlier": "Under Audio offset or Subtitle offset: how many seconds earlier it plays than the picture, such as 0.3.",
   "offset_later": "{seconds} s later",

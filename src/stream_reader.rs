@@ -46,7 +46,7 @@ fn not_found() -> Response<Body> {
 
 #[cfg(test)]
 mod tests {
-    use axum::body::to_bytes;
+    use axum::{body::to_bytes, http::HeaderMap};
 
     use super::*;
     use crate::test_support::TempDir;
@@ -114,6 +114,42 @@ mod tests {
         let (status, content_type, _) = serve_as(&gone, Some("audio/mp4"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(content_type.as_deref(), Some("application/json"));
+    }
+
+    async fn serve_with(path: &Path, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::get("/");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = serve_file(path, None, request.body(Body::empty()).unwrap()).await;
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, 1024).await.unwrap().to_vec();
+        (parts.status, parts.headers, body)
+    }
+
+    #[tokio::test]
+    async fn the_rest_of_a_file_is_served_only_while_the_etag_it_was_begun_with_matches() {
+        let dir = TempDir::new();
+        let file = dir.write("book.pdf", b"%PDF-1.7 tiny");
+        let (status, headers, _) = serve_with(&file, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let etag = headers[header::ETAG].to_str().unwrap().to_string();
+        assert!(!etag.starts_with("W/"), "{etag}");
+
+        let rest = [("range", "bytes=4-"), ("if-match", etag.as_str())];
+        let (status, headers, body) = serve_with(&file, &rest).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[header::CONTENT_RANGE], "bytes 4-12/13");
+        assert_eq!(body, b"-1.7 tiny");
+
+        let past_the_end = [("range", "bytes=13-"), ("if-match", etag.as_str())];
+        let (status, _, _) = serve_with(&file, &past_the_end).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+
+        dir.write("book.pdf", b"%PDF-2.0 a longer one");
+        let (status, _, body) = serve_with(&file, &rest).await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert!(body.is_empty());
     }
 
     #[tokio::test]

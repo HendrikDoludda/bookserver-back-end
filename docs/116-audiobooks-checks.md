@@ -37,3 +37,8 @@ With the server and the app from this change.
 - [ ] In the iOS app, each of the nine format books plays, seeks to its middle and shows its length
 - [ ] In the Windows app, each of the nine format books plays, seeks to its middle and shows its length
 - [ ] In the Linux app, each of the nine format books plays, seeks to its middle and shows its length; the desktop's media keys and its media controls (MPRIS) play and pause it
+- [ ] Restart the server, then open the admin page's translation editor: `player.now_playing`'s note now also names the Android notification settings, and its English and German texts are unchanged
+- [ ] On the phone, start downloading a large audiobook (an M4B of a few hundred MB, or a long FLAC folder) and, at about half, swipe the app away; open it again: the download goes on by itself from about the same percent, not from 0, and the book then plays to its end without a glitch where it was cut off
+- [ ] On the Mac, start a large download, turn Wi-Fi off halfway: the card shows the failed mark; turn Wi-Fi on and choose Download in its menu: it goes on from where it stopped and the book plays
+- [ ] Let a download fail as above and quit the app: after a restart the card still shows the failed mark and nothing downloads by itself; its menu offers Download and Cancel download, and Cancel download takes the mark away
+- [ ] Download a whole series of audiobooks and quit the app while the second book downloads: after a restart every book of the series arrives, one after another
