@@ -1,6 +1,6 @@
 # Sort by last modified
 
-State: in progress
+State: completed
 
 Every book sort sheet offers "Last modified": a series' books by their file's modification date on
 disk, a library's series by their most recently modified book. A show library offers "Latest

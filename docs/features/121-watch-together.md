@@ -1,6 +1,6 @@
 # Watch together
 
-State: in progress
+State: completed
 
 People on the same book server watch a movie or an episode together, each from their own sign-in to
 the same media server: a room on the book server keeps everyone at the same place. Anyone plays,

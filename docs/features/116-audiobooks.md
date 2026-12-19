@@ -43,4 +43,10 @@ transcodes nothing.
 - [x] 1.5 h · The queue is kept in `queue.json` — each download's id, series and whether it failed, in order — and restored at start: waiting and running downloads go on by themselves, failed ones keep their badge; the start sweeps every staging entry no queued download owns [FE]
 - [x] 0.25 h · A failed download's book menu offers Cancel download beside Download [FE]
 - [x] 0.25 h · A test of `serve_file` holds what the app's resume relies on: `If-Match` with the served ETag plus `Range` answers 206, a stale ETag 412, a range past the end 416 [BE]
+- [x] 0.25 h · A stop that comes while `download` reads what a broken-off download kept ends it with `DownloadCancelled` alone, no uncaught error [FE]
+- [x] 0.25 h · A stopped download sends no more requests: a stop that comes while it reads what was kept, or while it turns a changed file away, ends it before it asks [FE]
+- [ ] ? h · A track libmpv opens but can't decode — such as AAC inside a WAV, from `ffmpeg -i track.flac -c:a aac out.wav` — fails the player, which then shows `player.audio_failed` as it does for a track that doesn't open; a track that played and then breaks is still played past [FE]
+
+## Missing information
+- [ ] What libmpv reports for a track it opens but can't decode — an error message, the file ending with an error, or only a position that never moves — answered by: opening that WAV in the app with libmpv's log on
 

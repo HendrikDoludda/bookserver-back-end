@@ -6,9 +6,9 @@
 | Video from Plex, Jellyfin and Emby | F1 | in progress | [108-media-server-video](features/108-media-server-video.md) |
 | Continue from a card | F1 | completed | [120-continue-from-a-card](features/120-continue-from-a-card.md) |
 | Folders the book server doesn't scan | F1 | completed | [122-unscanned-folders](features/122-unscanned-folders.md) |
-| Watch together | F1 | in progress | [121-watch-together](features/121-watch-together.md) |
+| Watch together | F1 | completed | [121-watch-together](features/121-watch-together.md) |
 | Library counts | F1 | completed | [123-library-counts](features/123-library-counts.md) |
-| Sort by last modified | F1 | in progress | [124-sort-by-last-modified](features/124-sort-by-last-modified.md) |
+| Sort by last modified | F1 | completed | [124-sort-by-last-modified](features/124-sort-by-last-modified.md) |
 | Audiobooks | F1 | blocked | [116-audiobooks](features/116-audiobooks.md) |
 | Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Volume descriptions | 3 | completed | [86-volume-descriptions](features/86-volume-descriptions.md) |
