@@ -4,17 +4,10 @@
 |---|---|---|---|
 | Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
 | Video from Plex, Jellyfin and Emby | F1 | in progress | [108-media-server-video](features/108-media-server-video.md) |
-| Continue from a card | F1 | completed | [120-continue-from-a-card](features/120-continue-from-a-card.md) |
-| Folders the book server doesn't scan | F1 | completed | [122-unscanned-folders](features/122-unscanned-folders.md) |
-| Watch together | F1 | completed | [121-watch-together](features/121-watch-together.md) |
-| Library counts | F1 | completed | [123-library-counts](features/123-library-counts.md) |
-| Sort by last modified | F1 | completed | [124-sort-by-last-modified](features/124-sort-by-last-modified.md) |
 | Audiobooks | F1 | blocked | [116-audiobooks](features/116-audiobooks.md) |
 | Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
-| Volume descriptions | 3 | completed | [86-volume-descriptions](features/86-volume-descriptions.md) |
 | Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
 | Packaging & deployment | 5 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
-| Volume descriptions from more sources | 5 | completed | [87-more-volume-sources](features/87-more-volume-sources.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
 | Collaborative documents | Phase 2 | blocked | [21-documents](features/21-documents.md) |

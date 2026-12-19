@@ -3,7 +3,7 @@
 State: not started
 
 Hardcover describes books one by one and orders them in series, so it can describe the volumes
-of a series that Wikidata and Open Library ([87](87-more-volume-sources.md)) have nothing for.
+of a series that Wikidata and Open Library have nothing for.
 
 ## Build
 - [ ] ? h · Hardcover adapter: a series' volumes from its `book_series` by `position`, each book's `description` filling the one with that volume number [BE]
