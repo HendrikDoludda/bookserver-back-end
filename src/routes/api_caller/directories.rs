@@ -4,7 +4,7 @@ use axum::{extract::State, http::StatusCode, Json};
 
 use crate::{
     data_models::{
-        books_model::{DirectorySummary, NewDirectory},
+        directory_model::{DirectorySummary, NewDirectory},
         scan_model::{ScanScope, ScanTrigger},
     },
     db::Database,

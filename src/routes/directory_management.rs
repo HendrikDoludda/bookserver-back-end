@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use crate::{
     book_models::{BookDatabaseColumns, BookMetadata, BookSeriesMetadata, SeriesLibraryConnection},
-    data_models::books_model::{DirectorySummary, NewDirectory},
+    data_models::directory_model::{DirectorySummary, NewDirectory},
     db::Database,
     error_types::{AppErrors, DatabaseError, DirectoryError},
     models::{Directory, LibraryMetadata, LibraryType, QuerySeparator, WithId},

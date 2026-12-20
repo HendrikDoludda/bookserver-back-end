@@ -7,7 +7,7 @@ use crate::{
     book_models::{BookMetadata, BookSeriesMetadata, HandEdited, ReadingMode, ReadingProgress},
     db::checked_unix_time,
     metadata::MetadataProvider,
-    models::{Directory, LibraryType, WithId},
+    models::WithId,
 };
 
 /// Books' part of a library's answer (`Module::library_fields`) — never its stored cover path:
@@ -141,45 +141,6 @@ pub struct BookChanges {
     pub volume_number: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present")]
     pub chapter_number: Option<Option<f64>>,
-}
-
-/// `POST /api/v1/directories`: the folder's path on the server; whether the scans read it, `true`
-/// when left out; and whether a library of its own receives its series — named `library_name`, else
-/// after the folder, and typed `library_type`, which is required then.
-#[derive(Debug, Deserialize)]
-pub struct NewDirectory {
-    pub path: String,
-    #[serde(default = "scanned_unless_said")]
-    pub scanned: bool,
-    pub create_library: bool,
-    pub library_type: Option<LibraryType>,
-    pub library_name: Option<String>,
-}
-
-fn scanned_unless_said() -> bool {
-    true
-}
-
-/// One added folder as an admin gets it: its canonical path, the library its series join, and
-/// whether the scans read it.
-#[derive(Debug, Serialize)]
-pub struct DirectorySummary {
-    pub path: String,
-    pub library_id: Option<i64>,
-    pub scanned: bool,
-    /// Whether the system reports its changes; the route fills it in from `FolderWatch`.
-    pub watching: bool,
-}
-
-impl From<Directory> for DirectorySummary {
-    fn from(directory: Directory) -> Self {
-        DirectorySummary {
-            path: directory.path,
-            library_id: directory.library_id,
-            scanned: directory.scanned,
-            watching: false,
-        }
-    }
 }
 
 /// `PUT /api/v1/series/{id}/cover`: the book whose cover the series shows.
