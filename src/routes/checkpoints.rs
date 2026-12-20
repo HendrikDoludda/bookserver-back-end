@@ -12,8 +12,8 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError},
     models::{
-        BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns, DatabaseTypes,
-        QuerySeparator, WithId,
+        BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns, QuerySeparator,
+        WithId,
     },
     routes::{
         book_chapters::{has_page, is_flowing},
@@ -254,7 +254,7 @@ pub async fn remove_checkpoint(db: Arc<Database>, id: i64) -> Result<(), AppErro
             &[&id],
             QuerySeparator::And,
         )?;
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Checkpoints, id)?;
+        Database::remove_entry_with_connection::<Checkpoint>(conn, id)?;
         Ok(())
     })
     .await

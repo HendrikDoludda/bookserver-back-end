@@ -1,6 +1,6 @@
 # Modular core & media modules
 
-State: not started
+State: in progress
 
 Split the server into a core — users, auth, settings, email, libraries, directories, scan jobs,
 watching, covers, migrations — and modules attached to it, each owning its tables, migrations,
@@ -9,7 +9,7 @@ metadata and uploads), video (the watch rooms) and [music](117-music.md), whose 
 empty here and is filled by 117.
 
 ## Build
-- [ ] 2 h · The generic database functions name a table only through consts on its model (`TABLE`, `KEY`); `DatabaseTypes` goes [BE]
+- [x] 2 h · The generic database functions name a table only through consts on its model (`TABLE`, `KEY`); `DatabaseTypes` goes [BE]
 - [ ] 4 h · Split `models.rs` in two: the core models — users, sessions, TOTP, settings, locales, directories, libraries, `LibraryType` — and the book models — books, series, `BookFormat`, chapters, checkpoints, reading modes; no core file imports a book model [BE]
 - [ ] 3 h · Split the errors: core's `AppErrors` keeps database, authentication, email, settings, translation, library, directory, scan and invalid request; books' error enum (pages, tracks, reading modes, scores, uploads, metadata) and video's (watch rooms) each wrap `AppErrors`, with their own `status_and_key` match and no `_` arm [BE]
 - [ ] 3 h · `Module` in core: a trait without async methods, held as `Arc<dyn Module>` — its `ModuleId` (`books`, `music`, `video`), its migrations, the library types it owns, its scanner if it has one, the cover names its rows hold, its `Router`, its numbers for each of its libraries, and its check of a change to one of them; `Modules`, the registry the server builds at start; books and video implement it [BE]

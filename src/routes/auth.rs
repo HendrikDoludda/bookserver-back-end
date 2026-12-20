@@ -12,7 +12,7 @@ use crate::database_related_scripts::{
     db_login_challenges,
 };
 use crate::error_types::{AuthenticationError, DatabaseError};
-use crate::models::{Comparison, DatabaseTypes, QuerySeparator, Sessions, SessionsDatabaseColumns};
+use crate::models::{Comparison, QuerySeparator, Sessions, SessionsDatabaseColumns};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
@@ -169,11 +169,7 @@ pub fn end_other_sessions(
     )?;
     let mut ended = 0;
     for session in sessions.iter().filter(|session| session.session_id != keep) {
-        ended += Database::remove_entry_with_connection(
-            conn,
-            DatabaseTypes::Session,
-            session.session_id,
-        )?;
+        ended += Database::remove_entry_with_connection::<Sessions>(conn, session.session_id)?;
     }
     Ok(ended)
 }

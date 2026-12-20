@@ -14,9 +14,8 @@ use crate::{
     error_types::{AppErrors, DatabaseError, LibraryError, MetadataError},
     metadata::providers_for,
     models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, DatabaseTypes, HandField,
-        LibraryDatabaseColumns, LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection,
-        SeriesMatchKey, WithId,
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, LibraryDatabaseColumns,
+        LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection, SeriesMatchKey, WithId,
     },
     routes::{browse, covers},
     scanner::descriptions::MAX_DESCRIPTION_CHARS,
@@ -305,7 +304,7 @@ pub async fn delete_series(db: Arc<Database>, series_id: i64) -> Result<(), AppE
         if !Database::get_books_in_series_with_connection(conn, series_id)?.is_empty() {
             return Err(LibraryError::SeriesNotEmpty.into());
         }
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Series, series_id)?;
+        Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         Ok(())
     })
     .await
@@ -360,7 +359,7 @@ pub async fn merge_series(
         db_series_scores::carry_over(conn, series_id, into_id)?;
         fill_empty_fields(conn, into_id, &kept, &merged)?;
         take_over_keys(conn, series_id, into_id, &kept, &merged)?;
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Series, series_id)?;
+        Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         series_summary(conn, into_id)
     })
     .await

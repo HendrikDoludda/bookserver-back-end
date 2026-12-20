@@ -17,7 +17,7 @@
 | Loan window | Phase 2 | blocked | [75-loan-window](features/75-loan-window.md) |
 | Release pipeline | Phase 2 | blocked | [76-release-pipeline](features/76-release-pipeline.md) |
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |
-| Modular core & media modules | Phase 2 | not started | [94-modular-core](features/94-modular-core.md) |
+| Modular core & media modules | Phase 2 | in progress | [94-modular-core](features/94-modular-core.md) |
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
 | Desktop installers | Phase 2 | not started | [112-desktop-installers](features/112-desktop-installers.md) |
 | Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |

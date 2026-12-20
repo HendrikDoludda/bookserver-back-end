@@ -5,17 +5,15 @@ use crate::{
         BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, LibraryMetadata,
         RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId, TOTP,
     },
-    database_related_scripts::{db::logged, db_from_row::FromRow},
+    database_related_scripts::{db::logged, db_from_row::FromRow, table::Keyed},
     error_types::DatabaseError,
 };
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Serialize;
 
-/// Read rows by their `KEY` column into a model. Each type supplies `TABLE`, `KEY`
-/// and `COLUMNS` (which must include `KEY`); the default methods assemble the queries.
-pub trait Extract: FromRow {
-    const TABLE: &'static str;
-    const KEY: &'static str;
+/// Read rows by their `KEY` column into a model. Each type supplies `COLUMNS` (which must
+/// include its `Keyed::KEY`); the default methods assemble the queries.
+pub trait Extract: Keyed + FromRow {
     const COLUMNS: &'static str;
 
     /// Fetch a single row by its key.
@@ -122,8 +120,6 @@ pub trait Extract: FromRow {
 }
 
 impl Extract for BookMetadata {
-    const TABLE: &'static str = "books";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, title, author, format, language, cover_image, \
         description, tags, file_path, page_count, volume_number, chapter_number, \
         page_number, file_hash, last_modified, file_size, series, reading_direction, \
@@ -132,67 +128,47 @@ impl Extract for BookMetadata {
 }
 
 impl Extract for BookChapter {
-    const TABLE: &'static str = "book_chapters";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, book_id, name, page";
 }
 
 impl Extract for Checkpoint {
-    const TABLE: &'static str = "checkpoints";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, book_id, position, total, name, description, parent_id";
 }
 
 impl Extract for Directory {
-    const TABLE: &'static str = "directories";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, path, library_id, scanned, created_at";
 }
 
 impl Extract for BookSeriesMetadata {
-    const TABLE: &'static str = "series";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, name, match_key, description, cover_image, \
         start_release_year, end_release_year, is_sensitive, hand_edited";
 }
 
 impl Extract for LibraryMetadata {
-    const TABLE: &'static str = "library";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str = "id, library_name, library_type, cover_image, description, \
         is_sensitive, adult_metadata, metadata_provider";
 }
 
 impl Extract for UserMetadata {
-    const TABLE: &'static str = "users";
-    const KEY: &'static str = "id";
     const COLUMNS: &'static str =
         "id, username, password_hash, email, email_verified, role, created_at, last_login, \
         disabled_at";
 }
 
 impl Extract for TOTP {
-    const TABLE: &'static str = "totp";
-    const KEY: &'static str = "user_id";
     const COLUMNS: &'static str = "user_id, authentication_secret, confirmed, last_used_step, \
         failed_attempts, lockouts, last_failed_at, created_at";
 }
 
 impl Extract for UserSettings {
-    const TABLE: &'static str = "user_settings";
-    const KEY: &'static str = "user_id";
     const COLUMNS: &'static str = "user_id, locale";
 }
 
 impl Extract for RecoveryCodes {
-    const TABLE: &'static str = "recovery_codes";
-    const KEY: &'static str = "recovery_id";
     const COLUMNS: &'static str = "recovery_id, user_id, code_hash, used";
 }
 
 impl Extract for Sessions {
-    const TABLE: &'static str = "sessions";
-    const KEY: &'static str = "session_id";
     const COLUMNS: &'static str = "session_id, user_id, device_id, device_name, platform, \
         refresh_token_hashed, refresh_token_valid_until, session_token_hashed, \
         session_token_valid_until, created_at, last_used_at";

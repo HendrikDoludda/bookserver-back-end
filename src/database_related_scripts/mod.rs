@@ -22,4 +22,5 @@ pub mod db_users;
 pub mod extract;
 pub mod insert;
 pub mod migrations;
+pub mod table;
 pub mod translation_seed;

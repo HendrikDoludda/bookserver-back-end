@@ -5,16 +5,14 @@ use crate::data_models::models::{
     TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
     UserSettingsDatabaseColumns, TOTP,
 };
-use crate::database_related_scripts::db::logged;
+use crate::database_related_scripts::{db::logged, table::Keyed};
 use crate::error_types::DatabaseError;
 use rusqlite::{params, params_from_iter, Connection, ToSql};
 
 /// Update one or more columns of the row whose `KEY` column equals `id`.
 /// Both methods return the number of rows changed: 0 when no row has that key.
-pub trait Update {
+pub trait Update: Keyed {
     type Column: AsRef<str>;
-    const TABLE: &'static str;
-    const KEY: &'static str;
 
     fn update(
         conn: &Connection,
@@ -73,62 +71,42 @@ pub trait Update {
 
 impl Update for BookMetadata {
     type Column = BookDatabaseColumns;
-    const TABLE: &'static str = "books";
-    const KEY: &'static str = "id";
 }
 
 impl Update for BookChapter {
     type Column = BookChapterDatabaseColumns;
-    const TABLE: &'static str = "book_chapters";
-    const KEY: &'static str = "id";
 }
 
 impl Update for Checkpoint {
     type Column = CheckpointDatabaseColumns;
-    const TABLE: &'static str = "checkpoints";
-    const KEY: &'static str = "id";
 }
 
 impl Update for BookSeriesMetadata {
     type Column = SeriesDatabaseColumns;
-    const TABLE: &'static str = "series";
-    const KEY: &'static str = "id";
 }
 
 impl Update for LibraryMetadata {
     type Column = LibraryDatabaseColumns;
-    const TABLE: &'static str = "library";
-    const KEY: &'static str = "id";
 }
 
 impl Update for UserMetadata {
     type Column = UserDatabaseColumns;
-    const TABLE: &'static str = "users";
-    const KEY: &'static str = "id";
 }
 
 impl Update for Sessions {
     type Column = SessionsDatabaseColumns;
-    const TABLE: &'static str = "sessions";
-    const KEY: &'static str = "session_id";
 }
 
 impl Update for RecoveryCodes {
     type Column = RecoveryCodesColumns;
-    const TABLE: &'static str = "recovery_codes";
-    const KEY: &'static str = "recovery_id";
 }
 
 impl Update for TOTP {
     type Column = TOTPDatabaseColumns;
-    const TABLE: &'static str = "totp";
-    const KEY: &'static str = "user_id";
 }
 
 impl Update for UserSettings {
     type Column = UserSettingsDatabaseColumns;
-    const TABLE: &'static str = "user_settings";
-    const KEY: &'static str = "user_id";
 }
 
 #[cfg(test)]

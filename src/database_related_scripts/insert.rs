@@ -349,8 +349,8 @@ mod tests {
         database_related_scripts::db::Database,
         metadata::MetadataProvider,
         models::{
-            BookFormat, BookLanguage, DatabaseTypes, HandEdited, HandField, LibraryType,
-            QuerySeparator, ReadingDirection, RecoveryCodesColumns, Role, SessionsDatabaseColumns,
+            BookFormat, BookLanguage, HandEdited, HandField, LibraryType, QuerySeparator,
+            ReadingDirection, RecoveryCodesColumns, Role, SessionsDatabaseColumns,
             TOTPDatabaseColumns, UserDatabaseColumns, UserSettingsDatabaseColumns,
         },
         test_support::{capture_logs, insert_user, memory_connection},
@@ -795,8 +795,7 @@ mod tests {
         let stored = Database::get_entry_with_connection::<UserMetadata>(&conn, id).unwrap();
         assert_eq!(stored.last_login, Some(at(1_700_000_500)));
 
-        let removed =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::Users, id).unwrap();
+        let removed = Database::remove_entry_with_connection::<UserMetadata>(&conn, id).unwrap();
         assert_eq!(removed, 1);
         assert!(matches!(
             Database::get_entry_with_connection::<UserMetadata>(&conn, id),
@@ -904,8 +903,7 @@ mod tests {
         let stored = Database::get_entry_with_connection::<Sessions>(&conn, id).unwrap();
         assert_eq!(stored.last_used_at, at(1_700_000_600));
 
-        let removed =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::Session, id).unwrap();
+        let removed = Database::remove_entry_with_connection::<Sessions>(&conn, id).unwrap();
         assert_eq!(removed, 1);
         assert!(matches!(
             Database::get_entry_with_connection::<Sessions>(&conn, id),
@@ -953,8 +951,7 @@ mod tests {
         let stored = Database::get_entry_with_connection::<TOTP>(&conn, user_id).unwrap();
         assert_eq!(stored.authentication_secret, "new-secret");
 
-        let removed =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::Totp, user_id).unwrap();
+        let removed = Database::remove_entry_with_connection::<TOTP>(&conn, user_id).unwrap();
         assert_eq!(removed, 1);
     }
 
@@ -987,9 +984,7 @@ mod tests {
         let stored = Database::get_entry_with_connection::<RecoveryCodes>(&conn, id).unwrap();
         assert!(stored.used);
 
-        let removed =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::RecoveryCodes, id)
-                .unwrap();
+        let removed = Database::remove_entry_with_connection::<RecoveryCodes>(&conn, id).unwrap();
         assert_eq!(removed, 1);
     }
 
@@ -1027,9 +1022,7 @@ mod tests {
         assert_eq!(changed, 1);
         assert_eq!(stored(alice).unwrap().locale.as_deref(), Some("de"));
 
-        let removed =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::UserSettings, alice)
-                .unwrap();
+        let removed = Database::remove_entry_with_connection::<UserSettings>(&conn, alice).unwrap();
         assert_eq!(removed, 1);
         assert!(matches!(stored(alice), Err(DatabaseError::EntryNotFound)));
         assert!(stored(bob).is_ok(), "only alice's row goes");

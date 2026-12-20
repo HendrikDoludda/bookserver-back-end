@@ -9,8 +9,7 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError},
     models::{
-        BookChapter, BookChapterDatabaseColumns, BookFormat, BookMetadata, DatabaseTypes,
-        QuerySeparator, WithId,
+        BookChapter, BookChapterDatabaseColumns, BookFormat, BookMetadata, QuerySeparator, WithId,
     },
     routes::library_management::checked_name,
 };
@@ -125,8 +124,7 @@ pub async fn change_chapter(
 /// Removes the chapter `chapter_id`. 404 for an unknown chapter.
 pub async fn remove_chapter(db: Arc<Database>, chapter_id: i64) -> Result<(), AppErrors> {
     db.transact(move |conn| {
-        let removed =
-            Database::remove_entry_with_connection(conn, DatabaseTypes::BookChapters, chapter_id)?;
+        let removed = Database::remove_entry_with_connection::<BookChapter>(conn, chapter_id)?;
         if removed == 0 {
             return Err(DatabaseError::EntryNotFound.into());
         }

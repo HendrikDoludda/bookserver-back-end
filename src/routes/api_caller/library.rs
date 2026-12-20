@@ -28,7 +28,7 @@ use crate::{
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError, TrackError},
     models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, DatabaseTypes, LibraryMetadata,
+        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata,
         ReadingProgress, WithId,
     },
     routes::{
@@ -707,10 +707,8 @@ pub async fn delete_library(
 ) -> Result<StatusCode, AppErrors> {
     let deleted = db
         .transact(move |conn| {
-            Ok(Database::remove_entry_with_connection(
-                conn,
-                DatabaseTypes::Library,
-                id,
+            Ok(Database::remove_entry_with_connection::<LibraryMetadata>(
+                conn, id,
             )?)
         })
         .await?;

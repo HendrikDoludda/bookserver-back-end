@@ -22,8 +22,8 @@ use crate::{
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, AuthenticationError, DatabaseError},
     models::{
-        DatabaseTypes, LoginChallenge, QuerySeparator, RecoveryCodes, RecoveryCodesColumns,
-        TOTPDatabaseColumns, UserMetadata, TOTP,
+        LoginChallenge, QuerySeparator, RecoveryCodes, RecoveryCodesColumns, TOTPDatabaseColumns,
+        UserMetadata, TOTP,
     },
     routes::{
         auth::{end_all_sessions, end_other_sessions, hash_token},
@@ -92,7 +92,7 @@ pub async fn begin_setup(
                 return Err(AuthenticationError::TotpAlreadyEnabled.into());
             }
             Some(_) => {
-                Database::remove_entry_with_connection(conn, DatabaseTypes::Totp, user_id)?;
+                Database::remove_entry_with_connection::<TOTP>(conn, user_id)?;
             }
             None => {}
         }
@@ -238,11 +238,7 @@ pub async fn finish_login(
     let proof = check_code(Arc::clone(&db), cipher, totp, code, now).await?;
 
     db.transact(move |conn| {
-        let removed = Database::remove_entry_with_connection(
-            conn,
-            DatabaseTypes::LoginChallenge,
-            challenge.challenge_id,
-        )?;
+        let removed = db_login_challenges::delete(conn, challenge.challenge_id)?;
         if removed != 1 {
             return Err(AuthenticationError::UnauthorizedSession.into());
         }
@@ -274,7 +270,7 @@ pub async fn disable(
 
     db.transact(move |conn| {
         use_proof(conn, user_id, &proof)?;
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Totp, user_id)?;
+        Database::remove_entry_with_connection::<TOTP>(conn, user_id)?;
         delete_recovery_codes(conn, user_id)?;
         end_all_sessions(conn, user_id)?;
         Ok(())

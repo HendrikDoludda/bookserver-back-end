@@ -17,8 +17,8 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError, DirectoryError},
     models::{
-        BookDatabaseColumns, BookMetadata, DatabaseTypes, Directory, LibraryMetadata, LibraryType,
-        QuerySeparator, SeriesLibraryConnection, WithId,
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata,
+        LibraryType, QuerySeparator, SeriesLibraryConnection, WithId,
     },
     routes::library_management::checked_name,
 };
@@ -114,14 +114,13 @@ pub async fn remove_directory(db: Arc<Database>, directory_id: i64) -> Result<()
     db.transact(move |conn| {
         let series = Database::series_of_directory_with_connection(conn, directory_id)?;
         // `books.directory_id` cascades: the directory's books go with it.
-        let removed =
-            Database::remove_entry_with_connection(conn, DatabaseTypes::Directories, directory_id)?;
+        let removed = Database::remove_entry_with_connection::<Directory>(conn, directory_id)?;
         if removed == 0 {
             return Err(DatabaseError::EntryNotFound.into());
         }
         for series_id in series {
             if Database::get_books_in_series_with_connection(conn, series_id)?.is_empty() {
-                Database::remove_entry_with_connection(conn, DatabaseTypes::Series, series_id)?;
+                Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
             }
         }
         Ok(())

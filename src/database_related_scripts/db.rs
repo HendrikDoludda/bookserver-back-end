@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior
 use serde::Serialize;
 
 use crate::data_models::models::{
-    AuthorAndTags, BookFormat, Comparison, DatabaseTypes, LibraryMetadata, QuerySeparator, WithId,
+    AuthorAndTags, BookFormat, Comparison, LibraryMetadata, QuerySeparator, WithId,
 };
 use crate::database_related_scripts::{
     db_delete::Delete,
@@ -18,7 +18,9 @@ use crate::database_related_scripts::{
     db_update::Update,
     extract::Extract,
     insert::Insert,
-    migrations, translation_seed,
+    migrations,
+    table::Keyed,
+    translation_seed,
 };
 use crate::error_types::{AppErrors, DatabaseError};
 
@@ -221,31 +223,24 @@ impl Database {
         U::update_multiple(conn, columns, new_values, id)
     }
 
-    /// Deletes the row whose key column equals `id`; returns the number of rows deleted.
-    pub fn remove_entry(&self, db_type: DatabaseTypes, id: i64) -> Result<usize, DatabaseError> {
+    /// Deletes the row of `T`'s table whose key column equals `id`; returns the number of rows
+    /// deleted.
+    pub fn remove_entry<T: Keyed>(&self, id: i64) -> Result<usize, DatabaseError> {
         let conn = self
             .pool
             .get()
             .map_err(|_| DatabaseError::PoolConnectionRetrievalFailure)?;
-        Self::remove_entry_with_connection(&conn, db_type, id)
+        Self::remove_entry_with_connection::<T>(&conn, id)
     }
 
-    pub fn remove_entry_with_connection(
+    pub fn remove_entry_with_connection<T: Keyed>(
         conn: &Connection,
-        db_type: DatabaseTypes,
         id: i64,
     ) -> Result<usize, DatabaseError> {
-        let key = db_type
-            .get_key_column()
-            .ok_or(DatabaseError::NoSingleKeyColumn)?;
-        let query = format!(
-            "DELETE FROM {} WHERE {} = ?1",
-            db_type.get_table_name(),
-            key
-        );
+        let query = format!("DELETE FROM {} WHERE {} = ?1", T::TABLE, T::KEY);
         conn.execute(&query, rusqlite::params![id]).map_err(logged(
             "deleting from",
-            db_type.get_table_name(),
+            T::TABLE,
             DatabaseError::ConnectionExecutableFailure,
         ))
     }
@@ -1130,6 +1125,7 @@ pub fn checked_unix_time(time: SystemTime) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::error_types::AuthenticationError;
+    use crate::models::TOTP;
     use crate::test_support::{
         capture_logs, insert_user, memory_connection, TempDatabase, TempDir,
     };
@@ -1276,18 +1272,27 @@ mod tests {
     fn remove_entry_deletes_by_the_tables_key_column() {
         let conn = memory_connection();
         let user_id = insert_user(&conn, "alice");
-        conn.execute(
-            "INSERT INTO totp (user_id, authentication_secret) VALUES (?1, 'secret')",
-            [user_id],
-        )
-        .unwrap();
+        let other = insert_user(&conn, "bob");
+        for owner in [user_id, other] {
+            conn.execute(
+                "INSERT INTO totp (user_id, authentication_secret) VALUES (?1, 'secret')",
+                [owner],
+            )
+            .unwrap();
+        }
 
-        let removed =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::Totp, user_id).unwrap();
+        let removed = Database::remove_entry_with_connection::<TOTP>(&conn, user_id).unwrap();
         assert_eq!(removed, 1);
+        assert!(matches!(
+            Database::get_entry_with_connection::<TOTP>(&conn, user_id),
+            Err(DatabaseError::EntryNotFound)
+        ));
+        assert!(
+            Database::get_entry_with_connection::<TOTP>(&conn, other).is_ok(),
+            "the other user's row stays"
+        );
 
-        let removed_again =
-            Database::remove_entry_with_connection(&conn, DatabaseTypes::Totp, user_id).unwrap();
+        let removed_again = Database::remove_entry_with_connection::<TOTP>(&conn, user_id).unwrap();
         assert_eq!(removed_again, 0);
     }
 
@@ -1303,22 +1308,6 @@ mod tests {
             checked_unix_time(epoch - std::time::Duration::from_secs(1)),
             None
         );
-    }
-
-    #[test]
-    fn remove_entry_refuses_the_junction_tables() {
-        let conn = memory_connection();
-        for junction in [
-            DatabaseTypes::LibraryElements,
-            DatabaseTypes::Translations,
-            DatabaseTypes::ReadingModes,
-        ] {
-            let result = Database::remove_entry_with_connection(&conn, junction.clone(), 1);
-            assert!(
-                matches!(result, Err(DatabaseError::NoSingleKeyColumn)),
-                "{junction:?}"
-            );
-        }
     }
 
     fn insert_series(conn: &Connection, name: &str) -> i64 {

@@ -23,8 +23,8 @@ use walkdir::WalkDir;
 use crate::audio_tracks;
 use crate::book_pages;
 use crate::data_models::models::{
-    BookDatabaseColumns, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, DatabaseTypes,
-    Directory, HandEdited, HandField, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId,
+    BookDatabaseColumns, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, Directory,
+    HandEdited, HandField, ParsedName, QuerySeparator, SeriesLibraryConnection, WithId,
     UNKNOWN_AUTHOR,
 };
 use crate::data_models::scan_model::{
@@ -384,7 +384,7 @@ fn remove_lost(
             Database::books_placed_in_with_connection(conn, Some(directory_id))?
         {
             if context.lost(Some(directory_id), &path) {
-                Database::remove_entry_with_connection(conn, DatabaseTypes::Books, id)?;
+                Database::remove_entry_with_connection::<BookMetadata>(conn, id)?;
                 removed += 1;
                 left.extend(series);
             }
@@ -398,7 +398,7 @@ fn remove_lost(
 fn remove_unplaced(conn: &Connection, left: &mut BTreeSet<i64>) -> Result<usize, DatabaseError> {
     let unplaced = Database::books_placed_in_with_connection(conn, None)?;
     for (id, _, series) in &unplaced {
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Books, *id)?;
+        Database::remove_entry_with_connection::<BookMetadata>(conn, *id)?;
         left.extend(*series);
     }
     Ok(unplaced.len())
@@ -408,7 +408,7 @@ fn remove_unplaced(conn: &Connection, left: &mut BTreeSet<i64>) -> Result<usize,
 fn remove_emptied(conn: &Connection, left: &BTreeSet<i64>) -> Result<(), DatabaseError> {
     for &series_id in left {
         if Database::get_books_in_series_with_connection(conn, series_id)?.is_empty() {
-            Database::remove_entry_with_connection(conn, DatabaseTypes::Series, series_id)?;
+            Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         }
     }
     Ok(())

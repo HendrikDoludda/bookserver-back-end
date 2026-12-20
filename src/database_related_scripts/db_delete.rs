@@ -4,6 +4,7 @@ use crate::{
     database_related_scripts::{
         db::{each_equal, logged, where_conditions},
         db_from_row::FromRow,
+        table::Table,
     },
     error_types::DatabaseError,
     models::{
@@ -17,9 +18,8 @@ use crate::{
 /// Delete every row matching the given conditions, joined with `AND` or `OR`.
 /// Useful for tables keyed by something other than `id` (e.g. `user_id`).
 /// Returns the number of rows deleted.
-pub trait Delete: FromRow {
+pub trait Delete: Table + FromRow {
     type Column: AsRef<str>;
-    const TABLE: &'static str;
 
     /// Each column compared with `=`.
     fn delete(
@@ -57,47 +57,38 @@ fn delete_rows(
 
 impl Delete for BookMetadata {
     type Column = BookDatabaseColumns;
-    const TABLE: &'static str = "books";
 }
 
 impl Delete for Checkpoint {
     type Column = CheckpointDatabaseColumns;
-    const TABLE: &'static str = "checkpoints";
 }
 
 impl Delete for BookSeriesMetadata {
     type Column = SeriesDatabaseColumns;
-    const TABLE: &'static str = "series";
 }
 
 impl Delete for LibraryMetadata {
     type Column = LibraryDatabaseColumns;
-    const TABLE: &'static str = "library";
 }
 
 impl Delete for UserMetadata {
     type Column = UserDatabaseColumns;
-    const TABLE: &'static str = "users";
 }
 
 impl Delete for Sessions {
     type Column = SessionsDatabaseColumns;
-    const TABLE: &'static str = "sessions";
 }
 
 impl Delete for RecoveryCodes {
     type Column = RecoveryCodesColumns;
-    const TABLE: &'static str = "recovery_codes";
 }
 
 impl Delete for CachedAnswer {
     type Column = CachedAnswerColumns;
-    const TABLE: &'static str = "metadata_cache";
 }
 
 impl Delete for TOTP {
     type Column = TOTPDatabaseColumns;
-    const TABLE: &'static str = "totp";
 }
 
 #[cfg(test)]

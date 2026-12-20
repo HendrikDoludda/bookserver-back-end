@@ -68,6 +68,19 @@ pub fn find_live(
     ))
 }
 
+/// Drops the challenge with this id; answers how many rows went: 1, or 0 when it is gone already.
+pub fn delete(conn: &Connection, challenge_id: i64) -> Result<usize, DatabaseError> {
+    conn.execute(
+        "DELETE FROM login_challenges WHERE challenge_id = ?1",
+        [challenge_id],
+    )
+    .map_err(logged(
+        "deleting from",
+        "login_challenges",
+        DatabaseError::QueryFailure,
+    ))
+}
+
 pub fn delete_for_user(conn: &Connection, user_id: i64) -> Result<usize, DatabaseError> {
     conn.execute("DELETE FROM login_challenges WHERE user_id = ?1", [user_id])
         .map_err(logged(
@@ -174,5 +187,23 @@ mod tests {
 
         assert_eq!(delete_for_user(&conn, alice).unwrap(), 2);
         assert_eq!(count(&conn), 1);
+    }
+
+    #[test]
+    fn a_challenge_is_dropped_by_its_id_alone() {
+        let conn = memory_connection();
+        let alice = insert_user(&conn, "alice");
+        let now = at(1_700_000_000);
+        create(&conn, &challenge(alice, "a1", 1_700_000_300), now).unwrap();
+        create(&conn, &challenge(alice, "a2", 1_700_000_300), now).unwrap();
+        let dropped = find_live(&conn, "a1", now).unwrap().unwrap().challenge_id;
+
+        assert_eq!(delete(&conn, dropped).unwrap(), 1);
+        assert!(find_live(&conn, "a1", now).unwrap().is_none());
+        assert!(
+            find_live(&conn, "a2", now).unwrap().is_some(),
+            "the other one stays"
+        );
+        assert_eq!(delete(&conn, dropped).unwrap(), 0);
     }
 }

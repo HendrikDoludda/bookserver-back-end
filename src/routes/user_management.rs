@@ -11,8 +11,8 @@ use crate::{
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, AuthenticationError, DatabaseError},
     models::{
-        CodePurpose, DatabaseTypes, QuerySeparator, Role, TOTPDatabaseColumns, UserDatabaseColumns,
-        UserMetadata, WithId, TOTP,
+        CodePurpose, QuerySeparator, Role, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata,
+        WithId, TOTP,
     },
     routes::{
         auth::{end_all_sessions, hash_secret},
@@ -123,7 +123,7 @@ pub async fn delete_user(db: Arc<Database>, admin_id: i64, user_id: i64) -> Resu
     not_own(admin_id, user_id)?;
     db.transact(move |conn| {
         Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Users, user_id)?;
+        Database::remove_entry_with_connection::<UserMetadata>(conn, user_id)?;
         Ok(())
     })
     .await
@@ -173,7 +173,7 @@ pub async fn remove_two_factor(
     db.transact(move |conn| {
         Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
         let was_on = has_totp(conn, user_id)?;
-        Database::remove_entry_with_connection(conn, DatabaseTypes::Totp, user_id)?;
+        Database::remove_entry_with_connection::<TOTP>(conn, user_id)?;
         delete_recovery_codes(conn, user_id)?;
         end_all_sessions(conn, user_id)?;
         Ok((summary_of(conn, user_id)?, was_on))

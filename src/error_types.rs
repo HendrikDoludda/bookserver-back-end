@@ -56,9 +56,6 @@ pub enum DatabaseError {
     #[error("Failed updating an already existing entry in the database")]
     UpdatingFailure,
 
-    #[error("Tried to delete by key from a table without a single key column")]
-    NoSingleKeyColumn,
-
     #[error("Entry in database is not found")]
     EntryNotFound,
 
@@ -106,7 +103,6 @@ impl DatabaseError {
             | DatabaseError::PoolConnectionRetrievalFailure
             | DatabaseError::InsertionFailure
             | DatabaseError::UpdatingFailure
-            | DatabaseError::NoSingleKeyColumn
             | DatabaseError::ConnectionExecutableFailure
             | DatabaseError::TaskPreparationFailure
             | DatabaseError::NextRowFailure
@@ -1653,7 +1649,6 @@ mod tests {
             DatabaseError::PoolConnectionRetrievalFailure.into(),
             DatabaseError::InsertionFailure.into(),
             DatabaseError::UpdatingFailure.into(),
-            DatabaseError::NoSingleKeyColumn.into(),
             DatabaseError::ConnectionExecutableFailure.into(),
             DatabaseError::TaskPreparationFailure.into(),
             DatabaseError::NextRowFailure.into(),

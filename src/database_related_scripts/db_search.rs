@@ -7,7 +7,7 @@ use crate::data_models::models::{
 use crate::database_related_scripts::{
     db::{each_equal, logged, where_conditions},
     db_from_row::FromRow,
-    extract::Extract,
+    table::{Keyed, Table},
 };
 use crate::error_types::DatabaseError;
 use rusqlite::{Connection, OptionalExtension, Result, ToSql};
@@ -15,9 +15,8 @@ use serde::Serialize;
 
 /// Find rows by arbitrary column values, joined with `AND` or `OR`.
 /// Column names come from trusted enums; values are always bound parameters.
-pub trait Search: FromRow {
+pub trait Search: Table + FromRow {
     type Column: AsRef<str>;
-    const TABLE: &'static str;
 
     /// Returns the first matching row, or `None` if nothing matches.
     fn search_for_row(
@@ -33,7 +32,7 @@ pub trait Search: FromRow {
             .map_err(logged("reading", Self::TABLE, DatabaseError::QueryFailure))
     }
 
-    /// [`Search::search_for_row`], with the row's id: its [`Extract::KEY`] column.
+    /// [`Search::search_for_row`], with the row's id: its [`Keyed::KEY`] column.
     fn search_for_row_with_id(
         conn: &Connection,
         columns: &[Self::Column],
@@ -41,26 +40,18 @@ pub trait Search: FromRow {
         query_separator: QuerySeparator,
     ) -> Result<Option<WithId<Self>>, DatabaseError>
     where
-        Self: Extract + Serialize,
+        Self: Keyed + Serialize,
     {
         let filter = where_conditions(&each_equal(columns), values, query_separator)?;
-        let query = format!(
-            "SELECT * FROM {} WHERE {} LIMIT 1",
-            <Self as Search>::TABLE,
-            filter
-        );
+        let query = format!("SELECT * FROM {} WHERE {} LIMIT 1", Self::TABLE, filter);
         conn.query_row(&query, values, |row| {
             Ok(WithId {
-                id: row.get(<Self as Extract>::KEY)?,
+                id: row.get(Self::KEY)?,
                 data: Self::from_row(row)?,
             })
         })
         .optional()
-        .map_err(logged(
-            "reading",
-            <Self as Search>::TABLE,
-            DatabaseError::QueryFailure,
-        ))
+        .map_err(logged("reading", Self::TABLE, DatabaseError::QueryFailure))
     }
 
     fn search_for_multiple_rows(
@@ -90,7 +81,7 @@ pub trait Search: FromRow {
         Ok(result)
     }
 
-    /// [`Search::search_for_multiple_rows`], each row with its id: its [`Extract::KEY`] column.
+    /// [`Search::search_for_multiple_rows`], each row with its id: its [`Keyed::KEY`] column.
     fn search_for_multiple_rows_with_id(
         conn: &Connection,
         columns: &[Self::Column],
@@ -98,9 +89,9 @@ pub trait Search: FromRow {
         query_separator: QuerySeparator,
     ) -> Result<Vec<WithId<Self>>, DatabaseError>
     where
-        Self: Extract + Serialize,
+        Self: Keyed + Serialize,
     {
-        let table = <Self as Search>::TABLE;
+        let table = Self::TABLE;
         let filter = where_conditions(&each_equal(columns), values, query_separator)?;
         let query = format!("SELECT * FROM {table} WHERE {filter}");
 
@@ -113,7 +104,7 @@ pub trait Search: FromRow {
         let result = stmt
             .query_map(values, |row| {
                 Ok(WithId {
-                    id: row.get(<Self as Extract>::KEY)?,
+                    id: row.get(Self::KEY)?,
                     data: Self::from_row(row)?,
                 })
             })
@@ -126,47 +117,38 @@ pub trait Search: FromRow {
 
 impl Search for BookChapter {
     type Column = BookChapterDatabaseColumns;
-    const TABLE: &'static str = "book_chapters";
 }
 
 impl Search for Checkpoint {
     type Column = CheckpointDatabaseColumns;
-    const TABLE: &'static str = "checkpoints";
 }
 
 impl Search for BookMetadata {
     type Column = BookDatabaseColumns;
-    const TABLE: &'static str = "books";
 }
 
 impl Search for BookSeriesMetadata {
     type Column = SeriesDatabaseColumns;
-    const TABLE: &'static str = "series";
 }
 
 impl Search for LibraryMetadata {
     type Column = LibraryDatabaseColumns;
-    const TABLE: &'static str = "library";
 }
 
 impl Search for UserMetadata {
     type Column = UserDatabaseColumns;
-    const TABLE: &'static str = "users";
 }
 
 impl Search for Sessions {
     type Column = SessionsDatabaseColumns;
-    const TABLE: &'static str = "sessions";
 }
 
 impl Search for RecoveryCodes {
     type Column = RecoveryCodesColumns;
-    const TABLE: &'static str = "recovery_codes";
 }
 
 impl Search for TOTP {
     type Column = TOTPDatabaseColumns;
-    const TABLE: &'static str = "totp";
 }
 
 #[cfg(test)]
