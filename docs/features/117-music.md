@@ -2,10 +2,10 @@
 
 State: blocked
 
-**Blocked:** needs the modular core ([94](94-modular-core.md)) — music is a module with tables of its own, scanned through 94's split along the library type — and the player from [116](116-audiobooks.md).
+**Blocked:** needs the modular core ([94](94-modular-core.md)) — music is a module with tables of its own, scanned through 94's split along the library type.
 
 A music library on the server: its audio files become tracks, grouped into albums and artists by
-their tags, streamed as they are and played in 116's player, with a queue and each user's
+their tags, streamed as they are and played in the audiobook player, with a queue and each user's
 playlists.
 
 ## Build
@@ -20,14 +20,14 @@ playlists.
 - [ ] 0.5 h · Texts for the music screens, the queue and playlists, English and German [BE]
 - [ ] 1 h · `LibraryType.music` in the app and a client for the music routes [FE]
 - [ ] 5 h · Browse: artists, an artist's albums, every album as a cover grid, an album's tracks; a music library in the sidebar opens them [FE]
-- [ ] 4 h · 116's player takes a queue: an album, a playlist or one track; Up next, shuffle, repeat one or all [FE]
+- [ ] 4 h · The audiobook player takes a queue: an album, a playlist or one track; Up next, shuffle, repeat one or all [FE]
 - [ ] 3 h · Playlists: create, rename and delete; add from a track's or an album's menu; reorder and remove inside one [FE]
 - [ ] 2 h · Offline download of an album or a playlist, track by track through the offline download queue [FE]
 - [ ] 1.5 h · Check by hand: a tagged album and an untagged folder scanned with their covers; a compilation listed as one album; an album played with shuffle and repeat; a playlist made, reordered and played on another device; an album downloaded and played in airplane mode
 
 ## Open decisions
 - [ ] What makes an album? — blocks: albums and artists. Suggested: its album artist and album tags together; without an album artist, the album tag inside one folder — so a compilation whose tracks name different artists stays one album, listed under "Various artists".
-- [ ] Gapless playback between an album's tracks? — blocks: the queue. Suggested: only as far as the chosen player ([116](116-audiobooks.md)'s player decision) does it by itself.
+- [ ] Gapless playback between an album's tracks? — blocks: the queue. Suggested: only as far as the audiobook player's `media_kit` does it by itself.
 
 ## Missing information
 - [ ] How the music is tagged and laid out — tagged by a tool such as MusicBrainz Picard, or known only by its folder names — answered by: you, from your music folders

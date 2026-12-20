@@ -27,7 +27,7 @@ in every other library; in a Photos library it is an album.
 - [ ] HEIC, an iPhone's format: `libheif` through `libheif-rs` — a C library (LGPL) shipped beside the server as PDFium is — the pure-Rust `heic` crate, or left out? — blocks: the scan. Suggested: left out until the formats item shows it is needed; a HEIC is then reported as a file the scan can't read.
 - [ ] RAW files (`.dng`, `.cr3`, `.nef`, `.arw`): left out, or shown through the JPEG preview most of them embed? — blocks: the scan. Suggested: left out, skipped as any file that is no photo.
 - [ ] Coordinates in a served original: sent as they are, or stripped? — blocks: the original's route. Suggested: as they are — only users assigned to the library reach the file, the details never send them, and stripping means rewriting each file as it is served, which breaks range requests.
-- [ ] Videos in a photo folder — a phone's `.mov` and `.mp4`: skipped, or played as they are with `media_kit` ([108](108-media-server-video.md))? — blocks: the scan. Suggested: skipped here; a feature of their own once 108's player exists.
+- [ ] Videos in a photo folder — a phone's `.mov` and `.mp4`: skipped, or played as they are with `media_kit`, as media-server videos are? — blocks: the scan. Suggested: skipped here; a feature of their own.
 - [ ] A preview between thumbnail and original for the viewer, written at scan time? — blocks: the viewer. Suggested: none — add one only if originals open too slowly over the remote address.
 
 ## Missing information

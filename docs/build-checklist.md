@@ -3,8 +3,6 @@
 | Feature | Tier | State | Doc |
 |---|---|---|---|
 | Flutter app | Phase 2 | in progress | [73-flutter-app](features/73-flutter-app.md) |
-| Video from Plex, Jellyfin and Emby | Phase 2 | completed | [108-media-server-video](features/108-media-server-video.md) |
-| Audiobooks | Phase 2 | blocked | [116-audiobooks](features/116-audiobooks.md) |
 | Downloadable builds | Phase 2 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
 | Theming & branding | Phase 2 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
 | Packaging & deployment | Phase 2 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
