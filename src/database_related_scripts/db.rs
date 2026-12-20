@@ -8,8 +8,8 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior};
 use serde::Serialize;
 
-use crate::data_models::book_models::{AuthorAndTags, BookFormat, LibraryMetadata};
-use crate::data_models::models::{Comparison, QuerySeparator, WithId};
+use crate::data_models::book_models::{AuthorAndTags, BookFormat, BookLibraryMetadata};
+use crate::data_models::models::{Comparison, LibraryMetadata, QuerySeparator, WithId};
 use crate::database_related_scripts::{
     db_delete::Delete,
     db_from_row::{read_tags, FromRow},
@@ -988,15 +988,16 @@ impl Database {
         .map_err(logged("reading", "library", DatabaseError::QueryFailure))
     }
 
-    /// Each library the series is in, by id; empty for a series in none.
+    /// Each library the series is in, by id, with books' fields of it; empty for a series in none.
     pub fn libraries_of_series_with_connection(
         conn: &Connection,
         series_id: i64,
-    ) -> Result<Vec<LibraryMetadata>, DatabaseError> {
+    ) -> Result<Vec<(LibraryMetadata, BookLibraryMetadata)>, DatabaseError> {
         let query = format!(
-            "SELECT {} FROM library WHERE id IN \
+            "SELECT {}, {} FROM library WHERE id IN \
              (SELECT library_id FROM library_elements WHERE series_id = ?1) ORDER BY id",
-            LibraryMetadata::COLUMNS
+            LibraryMetadata::COLUMNS,
+            BookLibraryMetadata::COLUMNS
         );
         let mut stmt = conn.prepare(&query).map_err(logged(
             "reading",
@@ -1004,7 +1005,12 @@ impl Database {
             DatabaseError::TaskPreparationFailure,
         ))?;
         let libraries = stmt
-            .query_map([series_id], LibraryMetadata::from_row)
+            .query_map([series_id], |row| {
+                Ok((
+                    LibraryMetadata::from_row(row)?,
+                    BookLibraryMetadata::from_row(row)?,
+                ))
+            })
             .map_err(logged("reading", "library", DatabaseError::QueryFailure))?;
         libraries
             .map(|library| {

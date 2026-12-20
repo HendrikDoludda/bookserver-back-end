@@ -16,7 +16,8 @@ use crate::{
     audio_tracks,
     book_errors::{PageError, TrackError},
     book_models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata, ReadingProgress,
+        BookChapter, BookLibraryMetadata, BookMetadata, BookSeriesMetadata, Checkpoint,
+        ReadingProgress,
     },
     book_pages::{self, PageContent},
     book_tracks,
@@ -31,7 +32,7 @@ use crate::{
     database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError},
-    models::WithId,
+    models::{LibraryMetadata, WithId},
     routes::{
         book_chapters, book_management, browse, checkpoints, covers::CoverKind, library_management,
         plan_to_read, reading_modes, reading_progress, search, series_scores, served_files,
@@ -54,6 +55,11 @@ pub async fn get_libraries(
     let libraries = db
         .read(move |conn| {
             let libraries = Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?;
+            let mut books: HashMap<i64, BookLibraryMetadata> =
+                Database::get_all_entries_with_connection::<BookLibraryMetadata>(conn)?
+                    .into_iter()
+                    .map(|row| (row.id, row.data))
+                    .collect();
             let series_counts = Database::count_series_per_library_with_connection(conn)?;
             let book_counts = Database::count_books_per_library_with_connection(conn)?;
             let finished_counts = db_reading_progress::finished_per_library(conn, user_id)?;
@@ -69,6 +75,8 @@ pub async fn get_libraries(
                         reading_mode: modes.get(&library.id).copied(),
                         library: LibrarySummary::new(
                             library.data,
+                            // Missing only for one deleted between the two reads: `read` runs no transaction.
+                            books.remove(&library.id).unwrap_or_default(),
                             count(&series_counts, library.id),
                         ),
                     },

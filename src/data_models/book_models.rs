@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::SystemTime};
 
 use crate::metadata::MetadataProvider;
-use crate::models::LibraryType;
 
 // === Book format model =======================================================
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,15 +423,13 @@ impl AsRef<str> for SeriesDatabaseColumns {
     }
 }
 
-// === Library metadata model ==================================================
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LibraryMetadata {
-    pub name: String,
-    pub library_type: LibraryType,
+// === Books' library model ===================================================
+/// Books' fields of a library row, whose core fields are `LibraryMetadata`'s. The default is a
+/// new library's: its columns' defaults.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BookLibraryMetadata {
+    /// The cover an admin chose for it; `None` shows its first series' cover.
     pub cover_image: Option<String>,
-    pub description: Option<String>,
-    /// None of its series is looked up online.
-    pub is_sensitive: bool,
     /// Online lookups of its series include entries a provider marks adult.
     pub adult_metadata: bool,
     /// The provider its series are looked up through, chosen by an admin; `None` for its type's
@@ -440,26 +437,18 @@ pub struct LibraryMetadata {
     pub metadata_provider: Option<MetadataProvider>,
 }
 
-pub enum LibraryDatabaseColumns {
-    Name,
-    LibraryType,
+pub enum BookLibraryDatabaseColumns {
     CoverImage,
-    Description,
-    IsSensitive,
     AdultMetadata,
     MetadataProvider,
 }
 
-impl AsRef<str> for LibraryDatabaseColumns {
+impl AsRef<str> for BookLibraryDatabaseColumns {
     fn as_ref(&self) -> &str {
         match self {
-            LibraryDatabaseColumns::Name => "library_name",
-            LibraryDatabaseColumns::LibraryType => "library_type",
-            LibraryDatabaseColumns::CoverImage => "cover_image",
-            LibraryDatabaseColumns::Description => "description",
-            LibraryDatabaseColumns::IsSensitive => "is_sensitive",
-            LibraryDatabaseColumns::AdultMetadata => "adult_metadata",
-            LibraryDatabaseColumns::MetadataProvider => "metadata_provider",
+            BookLibraryDatabaseColumns::CoverImage => "cover_image",
+            BookLibraryDatabaseColumns::AdultMetadata => "adult_metadata",
+            BookLibraryDatabaseColumns::MetadataProvider => "metadata_provider",
         }
     }
 }

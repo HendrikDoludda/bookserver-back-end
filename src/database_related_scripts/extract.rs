@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use crate::{
     data_models::book_models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata,
+        BookChapter, BookLibraryMetadata, BookMetadata, BookSeriesMetadata, Checkpoint,
     },
     data_models::models::{
-        Directory, RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId, TOTP,
+        Directory, LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId,
+        TOTP,
     },
     database_related_scripts::{db::logged, db_from_row::FromRow, table::Keyed},
     error_types::DatabaseError,
@@ -147,8 +148,11 @@ impl Extract for BookSeriesMetadata {
 }
 
 impl Extract for LibraryMetadata {
-    const COLUMNS: &'static str = "id, library_name, library_type, cover_image, description, \
-        is_sensitive, adult_metadata, metadata_provider";
+    const COLUMNS: &'static str = "id, library_name, library_type, description, is_sensitive";
+}
+
+impl Extract for BookLibraryMetadata {
+    const COLUMNS: &'static str = "id, cover_image, adult_metadata, metadata_provider";
 }
 
 impl Extract for UserMetadata {

@@ -1,9 +1,9 @@
 use crate::data_models::book_models::{
-    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata,
-    SeriesLibraryConnection, SeriesMatchKey,
+    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, SeriesLibraryConnection,
+    SeriesMatchKey,
 };
 use crate::data_models::models::{
-    Directory, Invite, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
+    Directory, Invite, LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
 };
 use crate::database_related_scripts::db::{
     checked_unix_time, convert_system_time_to_unix_time, logged,
@@ -170,17 +170,14 @@ impl Insert for BookSeriesMetadata {
 
 impl Insert for LibraryMetadata {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
-        let query = "INSERT INTO library (library_name, library_type, cover_image, description, \
-            is_sensitive, adult_metadata, metadata_provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let query = "INSERT INTO library (library_name, library_type, description, is_sensitive) \
+            VALUES (?1, ?2, ?3, ?4)";
 
         let params = params![
             self.name.clone(),
             self.library_type.as_str(),
-            self.cover_image.clone(),
             self.description.clone(),
             self.is_sensitive,
-            self.adult_metadata,
-            self.metadata_provider.map(|provider| provider.as_str())
         ];
 
         conn.execute(query, params).map_err(logged(
@@ -348,7 +345,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        book_models::{BookFormat, BookLanguage, HandEdited, HandField, ReadingDirection},
+        book_models::{
+            BookFormat, BookLanguage, BookLibraryDatabaseColumns, BookLibraryMetadata, HandEdited,
+            HandField, ReadingDirection,
+        },
         database_related_scripts::db::Database,
         metadata::MetadataProvider,
         models::{
@@ -624,24 +624,18 @@ mod tests {
     #[test]
     fn library_round_trip() {
         let conn = memory_connection();
-        // What the scanner writes: no cover and no description.
+        // What the scanner writes: no description.
         let scanned = LibraryMetadata {
             name: "/books".to_string(),
             library_type: LibraryType::Books,
-            cover_image: None,
             description: None,
             is_sensitive: false,
-            adult_metadata: false,
-            metadata_provider: None,
         };
         let curated = LibraryMetadata {
             name: "Favourites".to_string(),
             library_type: LibraryType::Comics,
-            cover_image: Some("./cover_images/favourites.jpg".to_string()),
             description: Some("The best ones".to_string()),
             is_sensitive: true,
-            adult_metadata: true,
-            metadata_provider: Some(MetadataProvider::OpenLibrary),
         };
         let scanned_id = Database::insert_with_connection(&conn, &scanned).unwrap();
         let curated_id = Database::insert_with_connection(&conn, &curated).unwrap();
@@ -650,11 +644,8 @@ mod tests {
             Database::get_entry_with_connection::<LibraryMetadata>(&conn, scanned_id).unwrap();
         assert_eq!(stored.name, "/books");
         assert_eq!(stored.library_type.as_str(), "books");
-        assert_eq!(stored.cover_image, None);
         assert_eq!(stored.description, None);
         assert!(!stored.is_sensitive);
-        assert!(!stored.adult_metadata);
-        assert_eq!(stored.metadata_provider, None);
 
         // The list endpoint's path: every row in one query, each with its id.
         let listed = Database::get_entries_batch_with_connection::<LibraryMetadata>(
@@ -670,16 +661,56 @@ mod tests {
             .data;
         assert_eq!(stored.name, "Favourites");
         assert_eq!(stored.library_type.as_str(), "comics");
-        assert_eq!(
-            stored.cover_image.as_deref(),
-            Some("./cover_images/favourites.jpg")
-        );
         assert_eq!(stored.description.as_deref(), Some("The best ones"));
         assert!(stored.is_sensitive);
-        assert!(stored.adult_metadata);
+    }
+
+    #[test]
+    fn a_new_librarys_books_fields_are_the_defaults_and_round_trip_through_books_model() {
+        let conn = memory_connection();
+        let library = LibraryMetadata {
+            name: "Favourites".to_string(),
+            library_type: LibraryType::Comics,
+            description: None,
+            is_sensitive: false,
+        };
+        let id = Database::insert_with_connection(&conn, &library).unwrap();
+
+        let fresh = Database::get_entry_with_connection::<BookLibraryMetadata>(&conn, id).unwrap();
         assert_eq!(
-            stored.metadata_provider,
-            Some(MetadataProvider::OpenLibrary)
+            fresh,
+            BookLibraryMetadata::default(),
+            "the columns' defaults"
+        );
+
+        let cover = Some("favourites.jpg".to_string());
+        Database::update_multiple_values_with_connection::<BookLibraryMetadata>(
+            &conn,
+            &[
+                BookLibraryDatabaseColumns::CoverImage,
+                BookLibraryDatabaseColumns::AdultMetadata,
+                BookLibraryDatabaseColumns::MetadataProvider,
+            ],
+            &[&cover, &true, &MetadataProvider::OpenLibrary.as_str()],
+            id,
+        )
+        .unwrap();
+        let listed =
+            Database::get_all_entries_with_connection::<BookLibraryMetadata>(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+        assert_eq!(
+            listed[0].data,
+            BookLibraryMetadata {
+                cover_image: cover,
+                adult_metadata: true,
+                metadata_provider: Some(MetadataProvider::OpenLibrary),
+            }
+        );
+        let core = Database::get_entry_with_connection::<LibraryMetadata>(&conn, id).unwrap();
+        assert_eq!(
+            core.name, "Favourites",
+            "books' update leaves the core's fields"
         );
     }
 

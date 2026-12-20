@@ -66,6 +66,36 @@ impl LibraryType {
     }
 }
 
+// === Library model ===========================================================
+/// The core's fields of a library; a module keeps its own on the same row (books':
+/// `BookLibraryMetadata`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryMetadata {
+    pub name: String,
+    pub library_type: LibraryType,
+    pub description: Option<String>,
+    /// Nothing of it is looked up online.
+    pub is_sensitive: bool,
+}
+
+pub enum LibraryDatabaseColumns {
+    Name,
+    LibraryType,
+    Description,
+    IsSensitive,
+}
+
+impl AsRef<str> for LibraryDatabaseColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            LibraryDatabaseColumns::Name => "library_name",
+            LibraryDatabaseColumns::LibraryType => "library_type",
+            LibraryDatabaseColumns::Description => "description",
+            LibraryDatabaseColumns::IsSensitive => "is_sensitive",
+        }
+    }
+}
+
 // === User metadata model =====================================================
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserMetadata {

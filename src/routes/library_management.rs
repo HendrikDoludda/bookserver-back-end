@@ -8,8 +8,9 @@ use rusqlite::{Connection, ToSql};
 use crate::{
     book_errors::{CatalogError, MetadataError},
     book_models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, LibraryDatabaseColumns,
-        LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection, SeriesMatchKey,
+        BookDatabaseColumns, BookLibraryDatabaseColumns, BookLibraryMetadata, BookMetadata,
+        BookSeriesMetadata, HandField, SeriesDatabaseColumns, SeriesLibraryConnection,
+        SeriesMatchKey,
     },
     data_models::books_model::{
         LibraryChanges, LibrarySummary, NewLibrary, SeriesChanges, SeriesListing, SeriesSummary,
@@ -18,7 +19,7 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError},
     metadata::providers_for,
-    models::WithId,
+    models::{LibraryDatabaseColumns, LibraryMetadata, WithId},
     routes::{browse, covers},
     scanner::descriptions::MAX_DESCRIPTION_CHARS,
 };
@@ -58,17 +59,14 @@ pub async fn create_library(
     let library = LibraryMetadata {
         name: checked_name(&new.name)?,
         library_type: new.library_type,
-        cover_image: None,
         description: new.description,
         is_sensitive: false,
-        adult_metadata: false,
-        metadata_provider: None,
     };
     db.transact(move |conn| {
         let id = Database::insert_with_connection(conn, &library)?;
         Ok(WithId {
             id,
-            data: LibrarySummary::new(library, 0),
+            data: LibrarySummary::new(library, BookLibraryMetadata::default(), 0),
         })
     })
     .await
@@ -105,13 +103,15 @@ pub async fn change_library(
     db.transact(move |conn| {
         // Read first: an unknown id answers 404 instead of quietly changing nothing.
         let stored = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+        let stored_books =
+            Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
         let providers = providers_for(library_type.unwrap_or(stored.library_type));
         let provider = match metadata_provider {
             Some(Some(asked)) if !providers.contains(&asked) => {
                 return Err(MetadataError::InvalidProvider.into());
             }
             Some(asked) => Some(asked.map(|provider| provider.as_str())),
-            None if stored
+            None if stored_books
                 .metadata_provider
                 .is_some_and(|chosen| !providers.contains(&chosen)) =>
             {
@@ -138,17 +138,30 @@ pub async fn change_library(
             columns.push(LibraryDatabaseColumns::IsSensitive);
             values.push(is_sensitive);
         }
+        let mut book_columns = Vec::new();
+        let mut book_values: Vec<&dyn ToSql> = Vec::new();
         if let Some(adult_metadata) = &adult_metadata {
-            columns.push(LibraryDatabaseColumns::AdultMetadata);
-            values.push(adult_metadata);
+            book_columns.push(BookLibraryDatabaseColumns::AdultMetadata);
+            book_values.push(adult_metadata);
         }
         if let Some(provider) = &provider {
-            columns.push(LibraryDatabaseColumns::MetadataProvider);
-            values.push(provider);
+            book_columns.push(BookLibraryDatabaseColumns::MetadataProvider);
+            book_values.push(provider);
         }
-        Database::update_multiple_values_with_connection::<LibraryMetadata>(
-            conn, &columns, &values, library_id,
-        )?;
+        // Each model only when it changes: an UPDATE without a column to set is no statement.
+        if !columns.is_empty() {
+            Database::update_multiple_values_with_connection::<LibraryMetadata>(
+                conn, &columns, &values, library_id,
+            )?;
+        }
+        if !book_columns.is_empty() {
+            Database::update_multiple_values_with_connection::<BookLibraryMetadata>(
+                conn,
+                &book_columns,
+                &book_values,
+                library_id,
+            )?;
+        }
         library_summary(conn, library_id)
     })
     .await
@@ -527,9 +540,9 @@ fn store_library_cover(
     library_id: i64,
     cover: Option<String>,
 ) -> Result<(), AppErrors> {
-    Database::update_multiple_values_with_connection::<LibraryMetadata>(
+    Database::update_multiple_values_with_connection::<BookLibraryMetadata>(
         conn,
-        &[LibraryDatabaseColumns::CoverImage],
+        &[BookLibraryDatabaseColumns::CoverImage],
         &[&cover],
         library_id,
     )?;
@@ -559,11 +572,12 @@ fn library_summary(
     library_id: i64,
 ) -> Result<WithId<LibrarySummary>, AppErrors> {
     let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+    let books = Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
     let series_count =
         Database::get_series_entries_in_library_with_connection(conn, library_id)?.len() as i64;
     Ok(WithId {
         id: library_id,
-        data: LibrarySummary::new(library, series_count),
+        data: LibrarySummary::new(library, books, series_count),
     })
 }
 
@@ -722,16 +736,20 @@ mod tests {
         assert!(on.data.adult_metadata);
         assert_eq!(on.data.name, "Manga", "nothing else changes");
         assert_eq!(on.data.description.as_deref(), Some("Picked by hand"));
-        let stored = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
+        let stored = temp
+            .db
+            .get_entry::<BookLibraryMetadata>(created.id)
+            .unwrap();
         assert!(stored.adult_metadata);
-        assert!(!stored.is_sensitive, "a different switch");
+        let core = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
+        assert!(!core.is_sensitive, "a different switch");
 
         let off = toggle(false).await.unwrap();
         assert!(!off.data.adult_metadata);
         assert!(
             !temp
                 .db
-                .get_entry::<LibraryMetadata>(created.id)
+                .get_entry::<BookLibraryMetadata>(created.id)
                 .unwrap()
                 .adult_metadata
         );
@@ -761,7 +779,11 @@ mod tests {
         assert_eq!(marked.data.description.as_deref(), Some("Picked by hand"));
         let stored = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
         assert!(stored.is_sensitive);
-        assert!(!stored.adult_metadata, "a different switch");
+        let books = temp
+            .db
+            .get_entry::<BookLibraryMetadata>(created.id)
+            .unwrap();
+        assert!(!books.adult_metadata, "a different switch");
 
         let unmarked = mark(false).await.unwrap();
         assert!(!unmarked.data.is_sensitive);
@@ -784,7 +806,7 @@ mod tests {
 
     fn stored_provider(temp: &TempDatabase, id: i64) -> Option<MetadataProvider> {
         temp.db
-            .get_entry::<LibraryMetadata>(id)
+            .get_entry::<BookLibraryMetadata>(id)
             .unwrap()
             .metadata_provider
     }
@@ -2220,7 +2242,7 @@ mod tests {
                 Err(AppErrors::Database(DatabaseError::EntryNotFound))
             ));
         }
-        let stored = temp.db.get_entry::<LibraryMetadata>(library).unwrap();
+        let stored = temp.db.get_entry::<BookLibraryMetadata>(library).unwrap();
         assert_eq!(stored.cover_image, None, "a refused choice changes nothing");
     }
 }

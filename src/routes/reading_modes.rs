@@ -6,11 +6,11 @@ use rusqlite::Connection;
 
 use crate::{
     book_errors::ReadingModeError,
-    book_models::{BookFormat, BookMetadata, BookSeriesMetadata, LibraryMetadata, ReadingMode},
+    book_models::{BookFormat, BookMetadata, BookSeriesMetadata, ReadingMode},
     database_related_scripts::db_reading_modes::{self, SeriesLibrary},
     db::Database,
     error_types::{AppErrors, DatabaseError},
-    models::LibraryType,
+    models::{LibraryMetadata, LibraryType},
 };
 
 /// The mode `user_id` opens `book` in: their choice for its series, else their choice for one of

@@ -13,14 +13,11 @@ use std::{
 use rusqlite::Connection;
 
 use crate::{
-    book_models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, LibraryMetadata,
-        SeriesLibraryConnection,
-    },
+    book_models::{BookDatabaseColumns, BookMetadata, BookSeriesMetadata, SeriesLibraryConnection},
     data_models::books_model::{DirectorySummary, NewDirectory},
     db::Database,
     error_types::{AppErrors, DatabaseError, DirectoryError},
-    models::{Directory, LibraryType, QuerySeparator, WithId},
+    models::{Directory, LibraryMetadata, LibraryType, QuerySeparator, WithId},
     routes::library_management::checked_name,
 };
 
@@ -201,11 +198,8 @@ fn store(
             let library = LibraryMetadata {
                 name,
                 library_type,
-                cover_image: None,
                 description: None,
                 is_sensitive: false,
-                adult_metadata: false,
-                metadata_provider: None,
             };
             Some(Database::insert_with_connection(conn, &library)?)
         }

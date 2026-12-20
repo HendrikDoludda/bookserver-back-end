@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize, Serializer};
 use super::present;
 use crate::{
     book_models::{
-        BookMetadata, BookSeriesMetadata, HandEdited, LibraryMetadata, ReadingMode, ReadingProgress,
+        BookLibraryMetadata, BookMetadata, BookSeriesMetadata, HandEdited, ReadingMode,
+        ReadingProgress,
     },
     db::checked_unix_time,
     metadata::{provider_of_library, MetadataProvider},
-    models::{Directory, LibraryType, WithId},
+    models::{Directory, LibraryMetadata, LibraryType, WithId},
 };
 
 /// One library as the library list sends it, and how many series it holds — never its stored
@@ -29,14 +30,14 @@ pub struct LibrarySummary {
 }
 
 impl LibrarySummary {
-    pub fn new(library: LibraryMetadata, series_count: i64) -> Self {
+    pub fn new(library: LibraryMetadata, books: BookLibraryMetadata, series_count: i64) -> Self {
         LibrarySummary {
             name: library.name,
             library_type: library.library_type,
             description: library.description,
             is_sensitive: library.is_sensitive,
-            adult_metadata: library.adult_metadata,
-            metadata_provider: provider_of_library(library.library_type, library.metadata_provider),
+            adult_metadata: books.adult_metadata,
+            metadata_provider: provider_of_library(library.library_type, books.metadata_provider),
             series_count,
         }
     }

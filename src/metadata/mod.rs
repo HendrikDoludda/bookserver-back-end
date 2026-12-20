@@ -352,14 +352,14 @@ fn clear_through(
         return Err(MetadataError::SensitiveItem.into());
     }
     let libraries = Database::libraries_of_series_with_connection(conn, series_id)?;
-    let own = preferred(libraries.iter().filter_map(|library| {
-        provider_of_library(library.library_type, library.metadata_provider)
+    let own = preferred(libraries.iter().filter_map(|(library, books)| {
+        provider_of_library(library.library_type, books.metadata_provider)
     }));
     let mut providers: Vec<MetadataProvider> = own.into_iter().collect();
     for provider in MetadataProvider::ALL {
         let described = libraries
             .iter()
-            .any(|library| providers_for(library.library_type).contains(&provider));
+            .any(|(library, _)| providers_for(library.library_type).contains(&provider));
         if described && !providers.contains(&provider) {
             providers.push(provider);
         }
@@ -367,7 +367,7 @@ fn clear_through(
     let is_offered = |provider: MetadataProvider| {
         libraries
             .iter()
-            .any(|library| offered(library.library_type).contains(&provider))
+            .any(|(library, _)| offered(library.library_type).contains(&provider))
     };
     let provider = match asked {
         Some(asked) if is_offered(asked) => asked,
@@ -380,7 +380,7 @@ fn clear_through(
             offered(*library_type).contains(&provider)
                 && libraries
                     .iter()
-                    .any(|library| library.library_type == *library_type)
+                    .any(|(library, _)| library.library_type == *library_type)
         })
         .collect();
     let sealed_key = if provider.needs_key() {

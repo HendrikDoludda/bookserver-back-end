@@ -22,13 +22,14 @@ use super::{
 };
 use crate::{
     book_errors::MetadataError,
-    book_models::LibraryMetadata,
+    book_models::BookLibraryMetadata,
     data_models::metadata_model::{
         BulkPassMode, BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus,
     },
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError},
+    models::LibraryMetadata,
     routes::covers::series_cover,
     scanner::cover_image_retriever::Covers,
 };
@@ -44,7 +45,8 @@ pub fn library_scope(conn: &Connection, library_id: i64) -> Result<BulkPassScope
     if library.is_sensitive {
         return Err(MetadataError::SensitiveItem.into());
     }
-    if provider_of_library(library.library_type, library.metadata_provider).is_none() {
+    let books = Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
+    if provider_of_library(library.library_type, books.metadata_provider).is_none() {
         return Err(MetadataError::NoProvider.into());
     }
     Ok(BulkPassScope::Library(library_id))

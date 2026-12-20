@@ -1,8 +1,8 @@
 use crate::data_models::book_models::{
-    BookChapter, BookMetadata, BookSeriesMetadata, CachedAnswer, Checkpoint, LibraryMetadata,
+    BookChapter, BookLibraryMetadata, BookMetadata, BookSeriesMetadata, CachedAnswer, Checkpoint,
 };
 use crate::data_models::models::{
-    Directory, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
+    Directory, LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
 };
 
 /// The table a model's rows live in, named once for every operation trait.
@@ -60,6 +60,14 @@ impl Table for LibraryMetadata {
 }
 
 impl Keyed for LibraryMetadata {
+    const KEY: &'static str = "id";
+}
+
+impl Table for BookLibraryMetadata {
+    const TABLE: &'static str = "library";
+}
+
+impl Keyed for BookLibraryMetadata {
     const KEY: &'static str = "id";
 }
 
@@ -142,6 +150,7 @@ mod tests {
             keyed::<Directory>(),
             keyed::<BookSeriesMetadata>(),
             keyed::<LibraryMetadata>(),
+            keyed::<BookLibraryMetadata>(),
             keyed::<UserMetadata>(),
             keyed::<TOTP>(),
             keyed::<UserSettings>(),

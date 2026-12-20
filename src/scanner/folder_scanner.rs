@@ -1479,8 +1479,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
-    use crate::data_models::book_models::LibraryMetadata;
-    use crate::data_models::models::LibraryType;
+    use crate::data_models::models::{LibraryMetadata, LibraryType};
     use crate::data_models::scan_model::ScanMeasures;
     use crate::error_types::ScanError;
     use crate::test_support::{package_document, Silence, Tagging, TempDatabase, TempDir};
@@ -1591,11 +1590,8 @@ mod tests {
         db.insert(&LibraryMetadata {
             name: name.to_string(),
             library_type: LibraryType::Books,
-            cover_image: None,
             description: None,
             is_sensitive: false,
-            adult_metadata: false,
-            metadata_provider: None,
         })
         .unwrap()
     }

@@ -1,11 +1,12 @@
 use crate::data_models::book_models::{
-    BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
-    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata,
+    BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookLibraryDatabaseColumns,
+    BookLibraryMetadata, BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns,
     SeriesDatabaseColumns,
 };
 use crate::data_models::models::{
-    RecoveryCodes, RecoveryCodesColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
-    UserDatabaseColumns, UserMetadata, UserSettings, UserSettingsDatabaseColumns, TOTP,
+    LibraryDatabaseColumns, LibraryMetadata, RecoveryCodes, RecoveryCodesColumns, Sessions,
+    SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
+    UserSettingsDatabaseColumns, TOTP,
 };
 use crate::database_related_scripts::{db::logged, table::Keyed};
 use crate::error_types::DatabaseError;
@@ -89,6 +90,10 @@ impl Update for BookSeriesMetadata {
 
 impl Update for LibraryMetadata {
     type Column = LibraryDatabaseColumns;
+}
+
+impl Update for BookLibraryMetadata {
+    type Column = BookLibraryDatabaseColumns;
 }
 
 impl Update for UserMetadata {

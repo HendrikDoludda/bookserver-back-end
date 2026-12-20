@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::{
-    book_models::{BookMetadata, BookSeriesMetadata, LibraryMetadata},
+    book_models::{BookLibraryMetadata, BookMetadata, BookSeriesMetadata},
     db::Database,
     error_types::{AppErrors, DatabaseError},
 };
@@ -53,7 +53,7 @@ pub(crate) fn series_cover(
 }
 
 fn library_cover(conn: &Connection, library_id: i64) -> Result<Option<String>, DatabaseError> {
-    let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+    let library = Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
     if library.cover_image.is_some() {
         return Ok(library.cover_image);
     }
