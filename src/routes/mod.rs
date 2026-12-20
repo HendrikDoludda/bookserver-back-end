@@ -15,6 +15,7 @@ pub mod email_codes;
 pub mod email_helper;
 pub mod email_settings;
 pub mod invites;
+pub mod libraries;
 pub mod library_management;
 pub mod login;
 pub mod metadata_lookup;

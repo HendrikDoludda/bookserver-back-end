@@ -17,7 +17,7 @@ use crate::{
     routes::{
         book_chapters::{has_page, is_flowing},
         browse,
-        library_management::checked_name,
+        libraries::checked_name,
     },
 };
 

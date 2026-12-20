@@ -1,10 +1,7 @@
 //! A book's description as its file states it — an EPUB's `dc:description`, a ComicInfo.xml's
 //! `<Summary>` — tidied for the catalog.
 
-use crate::metadata::plain_text::plain_text;
-
-/// A volume's summary runs to a few paragraphs; a file stating more holds something else there.
-pub(crate) const MAX_DESCRIPTION_CHARS: usize = 10_000;
+use crate::{metadata::plain_text::plain_text, routes::libraries::MAX_DESCRIPTION_CHARS};
 
 /// The description `stated`, as a file wrote it, as plain text — HTML tags and entities gone — cut
 /// to `MAX_DESCRIPTION_CHARS`; `None` when nothing is left.

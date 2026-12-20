@@ -13,8 +13,8 @@ use crate::{
     db::Database,
     error_types::AppErrors,
     metadata::merge::stored_tags,
-    routes::browse,
-    scanner::{authors, descriptions, titles},
+    routes::{browse, libraries::MAX_DESCRIPTION_CHARS},
+    scanner::{authors, titles},
 };
 
 /// Tags enough for any book; a list past them is a paste gone wrong.
@@ -74,10 +74,7 @@ fn checked(changes: BookChanges) -> Result<Checked, AppErrors> {
     };
     let description_of = |text: Option<String>| {
         let text = text.map(|text| text.trim().to_string());
-        within(
-            text.filter(|text| !text.is_empty()),
-            descriptions::MAX_DESCRIPTION_CHARS,
-        )
+        within(text.filter(|text| !text.is_empty()), MAX_DESCRIPTION_CHARS)
     };
     let numbered = |number: Option<i64>| match number {
         Some(number) if number < 0 => Err(invalid()),
@@ -367,18 +364,13 @@ mod tests {
             description: Some(Some(text)),
             ..BookChanges::default()
         };
-        let longest = format!(
-            "First.\n\n{}",
-            "x".repeat(descriptions::MAX_DESCRIPTION_CHARS - 8)
-        );
+        let longest = format!("First.\n\n{}", "x".repeat(MAX_DESCRIPTION_CHARS - 8));
         assert_eq!(
             checked(description(longest.clone())).unwrap().description,
             Some(Some(longest)),
             "its paragraphs stay"
         );
-        assert!(rejected(description(
-            "x".repeat(descriptions::MAX_DESCRIPTION_CHARS + 1)
-        )));
+        assert!(rejected(description("x".repeat(MAX_DESCRIPTION_CHARS + 1))));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError, DirectoryError},
     models::{Directory, LibraryMetadata, LibraryType, QuerySeparator, WithId},
-    routes::library_management::checked_name,
+    routes::libraries::checked_name,
 };
 
 /// The library a folder added with its toggle on gets: the name the request gives, else the

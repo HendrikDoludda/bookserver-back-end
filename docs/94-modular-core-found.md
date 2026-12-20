@@ -1,0 +1,2 @@
+- `src/data_models/books_model.rs` · holds the core's directory bodies `NewDirectory` and `DirectorySummary`, so core's `directory_management.rs` and `api_caller/directories.rs` import books' model file · core imports books, which the crates split will refuse
+- `src/database_related_scripts/db.rs` · `remove_entry_with_connection` needs only `Keyed`, so books' `BookLibraryMetadata` can delete a `library` row · a module could delete the core's row, against the rule that only the core's model deletes it; requiring `Delete` would let the compiler keep it out

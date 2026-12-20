@@ -15,24 +15,21 @@ use axum::{
 use crate::{
     audio_tracks,
     book_errors::{PageError, TrackError},
-    book_models::{
-        BookChapter, BookLibraryMetadata, BookMetadata, BookSeriesMetadata, Checkpoint,
-        ReadingProgress,
-    },
+    book_models::{BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, ReadingProgress},
     book_pages::{self, PageContent},
     book_tracks,
     data_models::books_model::{
         BookChanges, BookDetails, BookListQuery, BookSummary, BookTracks, ChapterChanges,
-        CheckpointChanges, FoundSeries, LibraryChanges, LibraryCoverChoice, LibraryOverview,
-        LibrarySeries, LibrarySummary, NewChapter, NewCheckpoint, NewLibrary, PageSummary,
-        ProgressChange, ReadingModeChange, ReadingModeSetting, ScoreChange, SearchQuery,
-        SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice, SeriesDetails,
-        SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary, StartedBook,
+        CheckpointChanges, FoundSeries, LibraryCoverChoice, LibrarySeries, NewChapter,
+        NewCheckpoint, PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting,
+        ScoreChange, SearchQuery, SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice,
+        SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary,
+        StartedBook,
     },
-    database_related_scripts::{db_reading_modes, db_reading_progress},
+    database_related_scripts::db_reading_progress,
     db::{convert_system_time_to_unix_time, Database},
-    error_types::{AppErrors, DatabaseError},
-    models::{LibraryMetadata, WithId},
+    error_types::AppErrors,
+    models::WithId,
     routes::{
         book_chapters, book_management, browse, checkpoints, covers::CoverKind, library_management,
         plan_to_read, reading_modes, reading_progress, search, series_scores, served_files,
@@ -44,48 +41,6 @@ use crate::{
 use super::extractors::{AdminSession, AuthSession, JsonBody, PathParams, QueryParams};
 
 // === Library, series & book handlers =========================================
-
-/// Return every library with its number of series and of books, how many of those books the
-/// calling user finished, and the mode they chose for its series, each paired with its row id.
-pub async fn get_libraries(
-    session: AuthSession,
-    State(db): State<Arc<Database>>,
-) -> Result<Json<Vec<WithId<LibraryOverview>>>, AppErrors> {
-    let user_id = session.0.user_id;
-    let libraries = db
-        .read(move |conn| {
-            let libraries = Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?;
-            let mut books: HashMap<i64, BookLibraryMetadata> =
-                Database::get_all_entries_with_connection::<BookLibraryMetadata>(conn)?
-                    .into_iter()
-                    .map(|row| (row.id, row.data))
-                    .collect();
-            let series_counts = Database::count_series_per_library_with_connection(conn)?;
-            let book_counts = Database::count_books_per_library_with_connection(conn)?;
-            let finished_counts = db_reading_progress::finished_per_library(conn, user_id)?;
-            let modes = db_reading_modes::library_modes(conn, user_id)?;
-            let count = |counts: &HashMap<i64, i64>, id| counts.get(&id).copied().unwrap_or(0);
-            Ok(libraries
-                .into_iter()
-                .map(|library| WithId {
-                    id: library.id,
-                    data: LibraryOverview {
-                        book_count: count(&book_counts, library.id),
-                        finished_count: count(&finished_counts, library.id),
-                        reading_mode: modes.get(&library.id).copied(),
-                        library: LibrarySummary::new(
-                            library.data,
-                            // Missing only for one deleted between the two reads: `read` runs no transaction.
-                            books.remove(&library.id).unwrap_or_default(),
-                            count(&series_counts, library.id),
-                        ),
-                    },
-                })
-                .collect::<Vec<_>>())
-        })
-        .await?;
-    Ok(Json(libraries))
-}
 
 /// `GET /api/v1/libraries/{id}/series?sort=&direction=&limit=&offset=`: the library's series, each
 /// with its number of books, how many of them the calling user finished, its matched entry's score
@@ -575,31 +530,6 @@ pub async fn get_cover(
     Ok(serve_file(&path, None, request).await)
 }
 
-/// `POST /api/v1/libraries` with `{"name", "library_type", "description"?}`: answers 201 and the
-/// new library.
-pub async fn add_library(
-    _admin: AdminSession,
-    State(db): State<Arc<Database>>,
-    JsonBody(new): JsonBody<NewLibrary>,
-) -> Result<(StatusCode, Json<WithId<LibrarySummary>>), AppErrors> {
-    let library = library_management::create_library(db, new).await?;
-    Ok((StatusCode::CREATED, Json(library)))
-}
-
-/// `PATCH /api/v1/libraries/{id}` with `{"name"?, "library_type"?, "description"?,
-/// "adult_metadata"?, "metadata_provider"?}`: answers the changed library. 400
-/// `invalid_metadata_provider` for a provider its type lacks.
-pub async fn update_library(
-    _admin: AdminSession,
-    State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
-    JsonBody(changes): JsonBody<LibraryChanges>,
-) -> Result<Json<WithId<LibrarySummary>>, AppErrors> {
-    Ok(Json(
-        library_management::change_library(db, id, changes).await?,
-    ))
-}
-
 /// `GET /api/v1/series`: every series by name, to choose a library's series from.
 pub async fn list_series(
     _admin: AdminSession,
@@ -705,25 +635,6 @@ pub async fn reset_library_cover(
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     library_management::reset_library_cover(db, id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Delete a library row by id; 404 when no library has it.
-pub async fn delete_library(
-    _admin: AdminSession,
-    State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
-) -> Result<StatusCode, AppErrors> {
-    let deleted = db
-        .transact(move |conn| {
-            Ok(Database::remove_entry_with_connection::<LibraryMetadata>(
-                conn, id,
-            )?)
-        })
-        .await?;
-    if deleted == 0 {
-        return Err(DatabaseError::EntryNotFound.into());
-    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -911,6 +822,9 @@ mod tests {
                 "adult_metadata": false,
                 "metadata_provider": "wikidata",
                 "series_count": 0,
+                "book_count": 0,
+                "finished_count": 0,
+                "reading_mode": null,
             })
         );
 
@@ -929,6 +843,9 @@ mod tests {
                 "adult_metadata": false,
                 "metadata_provider": "openlibrary",
                 "series_count": 0,
+                "book_count": 0,
+                "finished_count": 0,
+                "reading_mode": null,
             })
         );
 
@@ -1025,67 +942,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_library_with_an_unknown_type_a_blank_name_or_no_change_is_refused() {
+    async fn a_library_membership_of_an_unknown_series_answers_404_json() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
+        let library = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('manga', 'comics')",
+                    [],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
         let app = books_app(temp.state(Mailer::Disabled));
-        let create =
-            |body: serde_json::Value| authorized("POST", "/api/v1/libraries", &admin, Some(body));
 
-        let (status, _, body) = call(
-            &app,
-            create(serde_json::json!({ "name": "Novels", "library_type": "novels" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            json(&body),
-            serde_json::json!({ "error": "invalid_request" })
-        );
+        let uri = format!("/api/v1/libraries/{library}/series/999");
+        let (status, _, answer) = call(&app, authorized("PUT", &uri, &admin, None)).await;
 
-        let (status, _, body) = call(
-            &app,
-            create(serde_json::json!({ "name": "  ", "library_type": "books" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(json(&body), serde_json::json!({ "error": "invalid_name" }));
-
-        let (_, _, created) = call(
-            &app,
-            create(serde_json::json!({ "name": "Manga", "library_type": "comics" })),
-        )
-        .await;
-        let library = json(&created)["id"].as_i64().unwrap();
-        let (status, _, body) = call(
-            &app,
-            authorized(
-                "PATCH",
-                &format!("/api/v1/libraries/{library}"),
-                &admin,
-                Some(serde_json::json!({})),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            json(&body),
-            serde_json::json!({ "error": "invalid_request" })
-        );
-
-        for (method, uri) in [
-            ("PATCH", format!("/api/v1/libraries/{}", library + 1)),
-            ("PUT", format!("/api/v1/libraries/{library}/series/999")),
-        ] {
-            let body = (method == "PATCH").then(|| serde_json::json!({ "name": "Comics" }));
-            let (status, _, answer) = call(&app, authorized(method, &uri, &admin, body)).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
-            assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
-        }
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&answer), serde_json::json!({ "error": "not_found" }));
     }
 
     #[tokio::test]
-    async fn only_an_admin_creates_or_changes_libraries_and_lists_every_series() {
+    async fn only_an_admin_changes_series_or_library_membership_and_lists_every_series() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
         let berserk = scanned_series(&temp, "berserk");
@@ -1104,16 +985,6 @@ mod tests {
         let membership = format!("/api/v1/libraries/{library}/series/{berserk}");
 
         for (method, uri, body) in [
-            (
-                "POST",
-                "/api/v1/libraries".to_string(),
-                Some(serde_json::json!({ "name": "Mine", "library_type": "books" })),
-            ),
-            (
-                "PATCH",
-                format!("/api/v1/libraries/{library}"),
-                Some(serde_json::json!({ "name": "Mine" })),
-            ),
             ("GET", "/api/v1/series".to_string(), None),
             ("PUT", membership.clone(), None),
             ("DELETE", membership.clone(), None),
@@ -1130,11 +1001,6 @@ mod tests {
             ),
             (
                 "PATCH",
-                format!("/api/v1/libraries/{library}"),
-                Some(serde_json::json!({ "is_sensitive": true })),
-            ),
-            (
-                "PATCH",
                 format!("/api/v1/series/{berserk}"),
                 Some(serde_json::json!({ "is_sensitive": true })),
             ),
@@ -1144,33 +1010,23 @@ mod tests {
             assert_eq!(json(&answer), serde_json::json!({ "error": "forbidden" }));
         }
 
-        let (names, links): (Vec<String>, i64) = temp
+        let links: i64 = temp
             .db
             .setup_new_transaction(|conn| {
-                let names = conn
-                    .prepare("SELECT library_name FROM library")
-                    .unwrap()
-                    .query_map([], |row| row.get(0))
-                    .unwrap()
-                    .collect::<Result<_, _>>()
-                    .unwrap();
-                let links = conn
+                Ok(conn
                     .query_row("SELECT COUNT(*) FROM library_elements", [], |row| {
                         row.get(0)
                     })
-                    .unwrap();
-                Ok((names, links))
+                    .unwrap())
             })
             .unwrap();
-        assert_eq!(names, ["manga"], "a member creates and renames nothing");
         assert_eq!(links, 0, "a member links nothing");
         let flagged: i64 = temp
             .db
             .setup_new_transaction(|conn| {
                 Ok(conn
                     .query_row(
-                        "SELECT (SELECT COUNT(*) FROM library WHERE is_sensitive) \
-                         + (SELECT COUNT(*) FROM series WHERE is_sensitive)",
+                        "SELECT COUNT(*) FROM series WHERE is_sensitive",
                         [],
                         |row| row.get(0),
                     )
@@ -1362,47 +1218,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_description_past_10_000_characters_answers_400_for_a_library_and_a_series() {
+    async fn a_series_description_past_10_000_characters_answers_400() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let berserk = scanned_series(&temp, "berserk");
         let app = books_app(temp.state(Mailer::Disabled));
-        let body = serde_json::json!({ "name": "Manga", "library_type": "manga" });
-        let (status, _, created) = call(
-            &app,
-            authorized("POST", "/api/v1/libraries", &admin, Some(body)),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED);
-        let library = json(&created)["id"].as_i64().unwrap();
-        let too_long = "x".repeat(10_001);
 
-        for (method, uri, body) in [
-            (
-                "POST",
-                "/api/v1/libraries".to_string(),
-                serde_json::json!({ "name": "Comics", "library_type": "comics", "description": too_long }),
-            ),
-            (
-                "PATCH",
-                format!("/api/v1/libraries/{library}"),
-                serde_json::json!({ "description": too_long }),
-            ),
-            (
-                "PATCH",
-                format!("/api/v1/series/{berserk}"),
-                serde_json::json!({ "description": too_long }),
-            ),
-        ] {
-            let (status, _, answer) =
-                call(&app, authorized(method, &uri, &admin, Some(body))).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
-            assert_eq!(
-                json(&answer),
-                serde_json::json!({ "error": "invalid_description" }),
-                "{method} {uri}"
-            );
-        }
+        let uri = format!("/api/v1/series/{berserk}");
+        let body = serde_json::json!({ "description": "x".repeat(10_001) });
+        let (status, _, answer) = call(&app, authorized("PATCH", &uri, &admin, Some(body))).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&answer),
+            serde_json::json!({ "error": "invalid_description" })
+        );
     }
 
     #[tokio::test]
@@ -1722,6 +1552,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn post_and_patch_answer_a_library_as_its_get_libraries_entry() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let berserk = scanned_series(&temp, "berserk");
+        scanned_book(&temp, berserk, "/books/Berserk v01.cbz");
+        let app = books_app(temp.state(Mailer::Disabled));
+        let entry = |id: i64| {
+            let app = &app;
+            let admin = &admin;
+            async move {
+                let (_, _, listed) =
+                    call(app, authorized("GET", "/api/v1/libraries", admin, None)).await;
+                json(&listed)
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|library| library["id"] == id)
+                    .unwrap()
+                    .clone()
+            }
+        };
+
+        let body = serde_json::json!({ "name": "Manga", "library_type": "manga" });
+        let (status, _, created) = call(
+            &app,
+            authorized("POST", "/api/v1/libraries", &admin, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let created = json(&created);
+        let library = created["id"].as_i64().unwrap();
+        assert_eq!(created, entry(library).await);
+
+        let membership = format!("/api/v1/libraries/{library}/series/{berserk}");
+        call(&app, authorized("PUT", &membership, &admin, None)).await;
+        let mode = serde_json::json!({ "mode": "continuous" });
+        let uri = format!("/api/v1/libraries/{library}/reading_mode");
+        call(&app, authorized("PUT", &uri, &admin, Some(mode))).await;
+        let uri = format!("/api/v1/libraries/{library}");
+        let body = serde_json::json!({ "adult_metadata": true, "metadata_provider": "mangadex" });
+        let (status, _, changed) = call(&app, authorized("PATCH", &uri, &admin, Some(body))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let changed = json(&changed);
+        assert_eq!(changed, entry(library).await);
+        assert_eq!(
+            changed,
+            serde_json::json!({
+                "id": library,
+                "name": "Manga",
+                "library_type": "manga",
+                "description": null,
+                "is_sensitive": false,
+                "adult_metadata": true,
+                "metadata_provider": "mangadex",
+                "series_count": 1,
+                "book_count": 1,
+                "finished_count": 0,
+                "reading_mode": "continuous",
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn deleting_a_library_only_unlinks_its_series_and_keeps_their_books() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
@@ -1754,22 +1648,6 @@ mod tests {
         assert_eq!(json(&listed)[0]["id"], berserk);
         assert_eq!(json(&listed)[0]["book_count"], 1, "its book stays");
         assert_eq!(json(&listed)[0]["library_ids"], serde_json::json!([]));
-    }
-
-    #[tokio::test]
-    async fn deleting_a_library_no_one_has_answers_404_json() {
-        let temp = TempDatabase::open();
-        let admin = logged_in(&temp, "alice", "admin");
-        let app = books_app(temp.state(Mailer::Disabled));
-
-        let (status, _, body) = call(
-            &app,
-            authorized("DELETE", "/api/v1/libraries/999", &admin, None),
-        )
-        .await;
-
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
     }
 
     #[tokio::test]

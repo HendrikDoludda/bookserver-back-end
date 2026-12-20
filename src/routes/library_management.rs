@@ -1,9 +1,15 @@
-//! What an admin changes about libraries and series: creating and editing libraries, which series
-//! they hold, editing and deleting series, and the covers both show.
+//! Books' part of libraries, and what an admin changes about series: a library's fields in its
+//! answers and a change to them, which series a library holds, editing and deleting series, and the
+//! covers both show.
 
-use std::{collections::BTreeSet, ops::RangeInclusive, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::RangeInclusive,
+    sync::Arc,
+};
 
 use rusqlite::{Connection, ToSql};
+use serde_json::{Map, Value};
 
 use crate::{
     book_errors::{CatalogError, MetadataError},
@@ -13,158 +19,111 @@ use crate::{
         SeriesMatchKey,
     },
     data_models::books_model::{
-        LibraryChanges, LibrarySummary, NewLibrary, SeriesChanges, SeriesListing, SeriesSummary,
+        BookLibraryChanges, BookLibraryFields, SeriesChanges, SeriesListing, SeriesSummary,
     },
-    database_related_scripts::{db_plan_to_read, db_reading_modes, db_series_scores},
+    database_related_scripts::{
+        db_plan_to_read, db_reading_modes, db_reading_progress, db_series_scores,
+    },
     db::Database,
-    error_types::{AppErrors, DatabaseError, LibraryError},
-    metadata::providers_for,
-    models::{LibraryDatabaseColumns, LibraryMetadata, WithId},
-    routes::{browse, covers},
-    scanner::descriptions::MAX_DESCRIPTION_CHARS,
+    error_types::{AppErrors, DatabaseError},
+    metadata::{provider_of_library, providers_for},
+    models::{LibraryMetadata, LibraryType, WithId},
+    modules::{fields_of, read_fields},
+    routes::{
+        browse, covers,
+        libraries::{checked_description, checked_name},
+    },
 };
-
-/// Room for any real title, while a pasted page of text is still refused.
-const MAX_NAME_CHARS: usize = 200;
 
 /// Four-digit years: no release lies outside them, and a typo such as 20255 is caught.
 pub(crate) const RELEASE_YEARS: RangeInclusive<i64> = 1..=9999;
 
-/// A library's or series' name as it is stored: trimmed, and 1 to 200 characters long.
-pub fn checked_name(name: &str) -> Result<String, LibraryError> {
-    let name = name.trim();
-    if (1..=MAX_NAME_CHARS).contains(&name.chars().count()) {
-        Ok(name.to_string())
-    } else {
-        Err(LibraryError::InvalidName)
-    }
-}
-
-/// Refuses a library's or a series' description past the 10 000 characters a book's may have.
-fn checked_description(description: Option<&str>) -> Result<(), LibraryError> {
-    match description {
-        Some(text) if text.chars().count() > MAX_DESCRIPTION_CHARS => {
-            Err(LibraryError::InvalidDescription)
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Creates a library, holding no series yet, and answers it.
-pub async fn create_library(
-    db: Arc<Database>,
-    new: NewLibrary,
-) -> Result<WithId<LibrarySummary>, AppErrors> {
-    checked_description(new.description.as_deref())?;
-    let library = LibraryMetadata {
-        name: checked_name(&new.name)?,
-        library_type: new.library_type,
-        description: new.description,
-        is_sensitive: false,
-    };
-    db.transact(move |conn| {
-        let id = Database::insert_with_connection(conn, &library)?;
-        Ok(WithId {
-            id,
-            data: LibrarySummary::new(library, BookLibraryMetadata::default(), 0),
+/// Books' part of each library's answer (`Module::library_fields`): its adult switch and
+/// provider, how many series and books it holds, how many of those books `user_id` finished and the
+/// mode they chose for it.
+pub fn library_fields(
+    conn: &Connection,
+    user_id: i64,
+    libraries: &[WithId<LibraryMetadata>],
+) -> Result<HashMap<i64, Map<String, Value>>, AppErrors> {
+    let mut books: HashMap<i64, BookLibraryMetadata> =
+        Database::get_all_entries_with_connection::<BookLibraryMetadata>(conn)?
+            .into_iter()
+            .map(|row| (row.id, row.data))
+            .collect();
+    let series_counts = Database::count_series_per_library_with_connection(conn)?;
+    let book_counts = Database::count_books_per_library_with_connection(conn)?;
+    let finished_counts = db_reading_progress::finished_per_library(conn, user_id)?;
+    let modes = db_reading_modes::library_modes(conn, user_id)?;
+    let count = |counts: &HashMap<i64, i64>, id| counts.get(&id).copied().unwrap_or(0);
+    Ok(libraries
+        .iter()
+        .map(|library| {
+            // Missing only for one deleted since the core read it: `read` runs no transaction.
+            let own = books.remove(&library.id).unwrap_or_default();
+            let fields = BookLibraryFields {
+                adult_metadata: own.adult_metadata,
+                metadata_provider: provider_of_library(
+                    library.data.library_type,
+                    own.metadata_provider,
+                ),
+                series_count: count(&series_counts, library.id),
+                book_count: count(&book_counts, library.id),
+                finished_count: count(&finished_counts, library.id),
+                reading_mode: modes.get(&library.id).copied(),
+            };
+            (library.id, fields_of(&fields))
         })
-    })
-    .await
+        .collect())
 }
 
-/// Applies an admin's changes to a library and answers it as it is now. A body that changes
-/// nothing is refused, and so is a provider the library's type — the new one, when it changes —
-/// lacks. A type change drops a chosen provider the new type lacks.
-pub async fn change_library(
-    db: Arc<Database>,
+/// Checks and stores books' fields of a change to a library (`Module::change_library`), whose type
+/// after the change is `library_type`: a provider that type lacks is refused, and a chosen one it
+/// lacks is dropped when the change names none. Answers whether the change named a field of
+/// books'.
+pub fn change_library_fields(
+    conn: &Connection,
     library_id: i64,
-    changes: LibraryChanges,
-) -> Result<WithId<LibrarySummary>, AppErrors> {
-    let LibraryChanges {
-        name,
-        library_type,
-        description,
-        is_sensitive,
+    library_type: LibraryType,
+    body: &Map<String, Value>,
+) -> Result<bool, AppErrors> {
+    let BookLibraryChanges {
         adult_metadata,
         metadata_provider,
-    } = changes;
-    if name.is_none()
-        && library_type.is_none()
-        && description.is_none()
-        && is_sensitive.is_none()
-        && adult_metadata.is_none()
-        && metadata_provider.is_none()
-    {
-        return Err(AppErrors::InvalidRequest);
+    } = read_fields(body)?;
+    let named = adult_metadata.is_some() || metadata_provider.is_some();
+    let stored = Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
+    let providers = providers_for(library_type);
+    let provider = match metadata_provider {
+        Some(Some(asked)) if !providers.contains(&asked) => {
+            return Err(MetadataError::InvalidProvider.into());
+        }
+        Some(asked) => Some(asked.map(|provider| provider.as_str())),
+        None if stored
+            .metadata_provider
+            .is_some_and(|chosen| !providers.contains(&chosen)) =>
+        {
+            Some(None)
+        }
+        None => None,
+    };
+    let mut columns = Vec::new();
+    let mut values: Vec<&dyn ToSql> = Vec::new();
+    if let Some(adult_metadata) = &adult_metadata {
+        columns.push(BookLibraryDatabaseColumns::AdultMetadata);
+        values.push(adult_metadata);
     }
-    let name = name.as_deref().map(checked_name).transpose()?;
-    checked_description(description.as_ref().and_then(|text| text.as_deref()))?;
-
-    db.transact(move |conn| {
-        // Read first: an unknown id answers 404 instead of quietly changing nothing.
-        let stored = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
-        let stored_books =
-            Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
-        let providers = providers_for(library_type.unwrap_or(stored.library_type));
-        let provider = match metadata_provider {
-            Some(Some(asked)) if !providers.contains(&asked) => {
-                return Err(MetadataError::InvalidProvider.into());
-            }
-            Some(asked) => Some(asked.map(|provider| provider.as_str())),
-            None if stored_books
-                .metadata_provider
-                .is_some_and(|chosen| !providers.contains(&chosen)) =>
-            {
-                Some(None)
-            }
-            None => None,
-        };
-        let library_type = library_type.map(|library_type| library_type.as_str());
-        let mut columns = Vec::new();
-        let mut values: Vec<&dyn ToSql> = Vec::new();
-        if let Some(name) = &name {
-            columns.push(LibraryDatabaseColumns::Name);
-            values.push(name);
-        }
-        if let Some(library_type) = &library_type {
-            columns.push(LibraryDatabaseColumns::LibraryType);
-            values.push(library_type);
-        }
-        if let Some(description) = &description {
-            columns.push(LibraryDatabaseColumns::Description);
-            values.push(description);
-        }
-        if let Some(is_sensitive) = &is_sensitive {
-            columns.push(LibraryDatabaseColumns::IsSensitive);
-            values.push(is_sensitive);
-        }
-        let mut book_columns = Vec::new();
-        let mut book_values: Vec<&dyn ToSql> = Vec::new();
-        if let Some(adult_metadata) = &adult_metadata {
-            book_columns.push(BookLibraryDatabaseColumns::AdultMetadata);
-            book_values.push(adult_metadata);
-        }
-        if let Some(provider) = &provider {
-            book_columns.push(BookLibraryDatabaseColumns::MetadataProvider);
-            book_values.push(provider);
-        }
-        // Each model only when it changes: an UPDATE without a column to set is no statement.
-        if !columns.is_empty() {
-            Database::update_multiple_values_with_connection::<LibraryMetadata>(
-                conn, &columns, &values, library_id,
-            )?;
-        }
-        if !book_columns.is_empty() {
-            Database::update_multiple_values_with_connection::<BookLibraryMetadata>(
-                conn,
-                &book_columns,
-                &book_values,
-                library_id,
-            )?;
-        }
-        library_summary(conn, library_id)
-    })
-    .await
+    if let Some(provider) = &provider {
+        columns.push(BookLibraryDatabaseColumns::MetadataProvider);
+        values.push(provider);
+    }
+    // An UPDATE without a column to set is no statement.
+    if !columns.is_empty() {
+        Database::update_multiple_values_with_connection::<BookLibraryMetadata>(
+            conn, &columns, &values, library_id,
+        )?;
+    }
+    Ok(named)
 }
 
 /// Every series in the order browse lists names, with its folded name, its number of books and the
@@ -566,51 +525,59 @@ fn series_summary(conn: &Connection, series_id: i64) -> Result<WithId<SeriesSumm
     })
 }
 
-/// The library as the library list sends it.
-fn library_summary(
-    conn: &Connection,
-    library_id: i64,
-) -> Result<WithId<LibrarySummary>, AppErrors> {
-    let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
-    let books = Database::get_entry_with_connection::<BookLibraryMetadata>(conn, library_id)?;
-    let series_count =
-        Database::get_series_entries_in_library_with_connection(conn, library_id)?.len() as i64;
-    Ok(WithId {
-        id: library_id,
-        data: LibrarySummary::new(library, books, series_count),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
+        book_module::books_modules,
+        data_models::library_model::{LibraryAnswer, NewLibrary},
+        error_types::LibraryError,
         metadata::MetadataProvider,
-        models::LibraryType,
-        test_support::{module_error, TempDatabase},
+        modules::Modules,
+        routes::libraries::{self, MAX_DESCRIPTION_CHARS},
+        test_support::{json_object, module_error, TempDatabase},
     };
 
-    fn new_library(name: &str) -> NewLibrary {
-        NewLibrary {
-            name: name.to_string(),
-            library_type: LibraryType::Comics,
-            description: Some("Picked by hand".to_string()),
-        }
+    /// A comics library named `name`, made through the core's model; its id.
+    fn add_library(temp: &TempDatabase, name: &str) -> i64 {
+        temp.db
+            .insert(&LibraryMetadata {
+                name: name.to_string(),
+                library_type: LibraryType::Comics,
+                description: None,
+                is_sensitive: false,
+            })
+            .unwrap()
     }
 
-    fn changes(
-        name: Option<&str>,
-        library_type: Option<LibraryType>,
-        description: Option<Option<&str>>,
-    ) -> LibraryChanges {
-        LibraryChanges {
-            name: name.map(String::from),
+    /// A library of `library_type` made through the core with books registered, as
+    /// `POST /libraries` makes one; its answer.
+    async fn created(temp: &TempDatabase, name: &str, library_type: LibraryType) -> LibraryAnswer {
+        let new = NewLibrary {
+            name: name.to_string(),
             library_type,
-            description: description.map(|text| text.map(String::from)),
-            is_sensitive: None,
-            adult_metadata: None,
-            metadata_provider: None,
-        }
+            description: Some("Picked by hand".to_string()),
+        };
+        libraries::create_library(temp.db.clone(), books_modules(), 0, new)
+            .await
+            .unwrap()
+    }
+
+    /// `body` sent as `PATCH /libraries/{id}` with books registered.
+    async fn changed(
+        temp: &TempDatabase,
+        id: i64,
+        body: serde_json::Value,
+    ) -> Result<LibraryAnswer, AppErrors> {
+        libraries::change_library(temp.db.clone(), books_modules(), 0, id, json_object(body)).await
+    }
+
+    fn id(answer: &LibraryAnswer) -> i64 {
+        answer.0["id"].as_i64().unwrap()
+    }
+
+    fn stored_books(temp: &TempDatabase, id: i64) -> BookLibraryMetadata {
+        temp.db.get_entry::<BookLibraryMetadata>(id).unwrap()
     }
 
     fn add_series_row(temp: &TempDatabase, name: &str) -> i64 {
@@ -634,216 +601,91 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_library_has_its_name_trimmed_and_holds_no_series() {
-        let temp = TempDatabase::open();
-
-        let created = create_library(temp.db.clone(), new_library("  Favourites \n"))
-            .await
-            .unwrap();
-
-        assert_eq!(created.data.name, "Favourites");
-        assert_eq!(created.data.library_type, LibraryType::Comics);
-        assert_eq!(created.data.description.as_deref(), Some("Picked by hand"));
-        assert_eq!(created.data.series_count, 0);
-        let stored = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
-        assert_eq!(stored.name, "Favourites");
-        assert_eq!(stored.library_type.as_str(), "comics");
-    }
-
-    #[tokio::test]
-    async fn a_name_must_have_1_to_200_characters_after_trimming() {
-        let temp = TempDatabase::open();
-        for refused in ["", "   ", &"x".repeat(201)] {
-            let result = create_library(temp.db.clone(), new_library(refused)).await;
-            assert!(
-                matches!(result, Err(AppErrors::Library(LibraryError::InvalidName))),
-                "{refused:?}"
-            );
-        }
-        // Characters, not bytes: 200 umlauts are 400 bytes.
-        for accepted in ["x".repeat(200), "ü".repeat(200)] {
-            assert!(create_library(temp.db.clone(), new_library(&accepted))
-                .await
-                .is_ok());
-        }
-        let stored: i64 = temp
-            .db
-            .setup_new_transaction(|conn| {
-                Ok(conn
-                    .query_row("SELECT COUNT(*) FROM library", [], |row| row.get(0))
-                    .unwrap())
-            })
-            .unwrap();
-        assert_eq!(stored, 2, "a refused name stores nothing");
-    }
-
-    #[tokio::test]
-    async fn a_change_touches_only_the_fields_it_names_and_null_clears_the_description() {
-        let temp = TempDatabase::open();
-        let id = create_library(temp.db.clone(), new_library("Manga"))
-            .await
-            .unwrap()
-            .id;
-        let change = |name, library_type, description| {
-            change_library(
-                temp.db.clone(),
-                id,
-                changes(name, library_type, description),
-            )
-        };
-
-        let renamed = change(Some(" Manga & more "), None, None).await.unwrap();
-        assert_eq!(renamed.data.name, "Manga & more");
-        assert_eq!(renamed.data.library_type, LibraryType::Comics);
-        assert_eq!(renamed.data.description.as_deref(), Some("Picked by hand"));
-
-        let retyped = change(None, Some(LibraryType::Books), None).await.unwrap();
-        assert_eq!(retyped.data.library_type, LibraryType::Books);
-        assert_eq!(retyped.data.name, "Manga & more");
-
-        let described = change(None, None, Some(Some("Japanese comics")))
-            .await
-            .unwrap();
-        assert_eq!(
-            described.data.description.as_deref(),
-            Some("Japanese comics")
-        );
-
-        let cleared = change(None, None, Some(None)).await.unwrap();
-        assert_eq!(cleared.data.description, None);
-        assert_eq!(cleared.data.name, "Manga & more");
-    }
-
-    #[tokio::test]
     async fn a_new_library_searches_no_adult_entries_until_a_change_turns_it_on() {
         let temp = TempDatabase::open();
-        let created = create_library(temp.db.clone(), new_library("Manga"))
-            .await
-            .unwrap();
-        assert!(!created.data.adult_metadata);
-        let toggle = |on| {
-            change_library(
-                temp.db.clone(),
-                created.id,
-                LibraryChanges {
-                    adult_metadata: Some(on),
-                    ..changes(None, None, None)
-                },
-            )
-        };
+        let created = created(&temp, "Manga", LibraryType::Comics).await;
+        let id = id(&created);
+        assert_eq!(created.0["adult_metadata"], false);
+        assert_eq!(created.0["series_count"], 0, "it holds no series yet");
+        let toggle = |on: bool| changed(&temp, id, serde_json::json!({ "adult_metadata": on }));
 
         let on = toggle(true).await.unwrap();
-        assert!(on.data.adult_metadata);
-        assert_eq!(on.data.name, "Manga", "nothing else changes");
-        assert_eq!(on.data.description.as_deref(), Some("Picked by hand"));
-        let stored = temp
-            .db
-            .get_entry::<BookLibraryMetadata>(created.id)
-            .unwrap();
-        assert!(stored.adult_metadata);
-        let core = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
+        assert_eq!(on.0["adult_metadata"], true);
+        assert_eq!(on.0["name"], "Manga", "nothing else changes");
+        assert_eq!(on.0["description"], "Picked by hand");
+        assert!(stored_books(&temp, id).adult_metadata);
+        let core = temp.db.get_entry::<LibraryMetadata>(id).unwrap();
         assert!(!core.is_sensitive, "a different switch");
 
         let off = toggle(false).await.unwrap();
-        assert!(!off.data.adult_metadata);
-        assert!(
-            !temp
-                .db
-                .get_entry::<BookLibraryMetadata>(created.id)
-                .unwrap()
-                .adult_metadata
-        );
+        assert_eq!(off.0["adult_metadata"], false);
+        assert!(!stored_books(&temp, id).adult_metadata);
     }
 
     #[tokio::test]
-    async fn a_library_is_marked_sensitive_and_unmarked_and_nothing_else_changes() {
+    async fn a_change_naming_none_of_books_fields_leaves_them_as_they_are() {
         let temp = TempDatabase::open();
-        let created = create_library(temp.db.clone(), new_library("Private"))
-            .await
-            .unwrap();
-        assert!(!created.data.is_sensitive, "a new library starts open");
-        let mark = |on| {
-            change_library(
-                temp.db.clone(),
-                created.id,
-                LibraryChanges {
-                    is_sensitive: Some(on),
-                    ..changes(None, None, None)
-                },
-            )
-        };
+        let id = id(&created(&temp, "Manga", LibraryType::Manga).await);
+        changed(
+            &temp,
+            id,
+            serde_json::json!({ "adult_metadata": true, "metadata_provider": "mangadex" }),
+        )
+        .await
+        .unwrap();
 
-        let marked = mark(true).await.unwrap();
-        assert!(marked.data.is_sensitive);
-        assert_eq!(marked.data.name, "Private", "nothing else changes");
-        assert_eq!(marked.data.description.as_deref(), Some("Picked by hand"));
-        let stored = temp.db.get_entry::<LibraryMetadata>(created.id).unwrap();
-        assert!(stored.is_sensitive);
-        let books = temp
-            .db
-            .get_entry::<BookLibraryMetadata>(created.id)
-            .unwrap();
-        assert!(!books.adult_metadata, "a different switch");
+        let marked = changed(
+            &temp,
+            id,
+            serde_json::json!({ "is_sensitive": true, "name": "Mine" }),
+        )
+        .await
+        .unwrap();
 
-        let unmarked = mark(false).await.unwrap();
-        assert!(!unmarked.data.is_sensitive);
-        assert!(
-            !temp
-                .db
-                .get_entry::<LibraryMetadata>(created.id)
-                .unwrap()
-                .is_sensitive
+        assert_eq!(marked.0["is_sensitive"], true);
+        assert_eq!(marked.0["adult_metadata"], true, "a different switch");
+        assert_eq!(marked.0["metadata_provider"], "mangadex");
+        assert_eq!(
+            stored_books(&temp, id),
+            BookLibraryMetadata {
+                cover_image: None,
+                adult_metadata: true,
+                metadata_provider: Some(MetadataProvider::MangaDex),
+            }
         );
-    }
-
-    /// Changes only the library's provider: `Some(None)` back to its type's default.
-    fn provider_change(provider: Option<MetadataProvider>) -> LibraryChanges {
-        LibraryChanges {
-            metadata_provider: Some(provider),
-            ..changes(None, None, None)
-        }
-    }
-
-    fn stored_provider(temp: &TempDatabase, id: i64) -> Option<MetadataProvider> {
-        temp.db
-            .get_entry::<BookLibraryMetadata>(id)
-            .unwrap()
-            .metadata_provider
     }
 
     #[tokio::test]
     async fn a_provider_is_chosen_from_the_types_own_and_null_goes_back_to_the_default() {
         let temp = TempDatabase::open();
-        let created = create_library(
-            temp.db.clone(),
-            NewLibrary {
-                library_type: LibraryType::Manga,
-                ..new_library("Manga")
-            },
-        )
-        .await
-        .unwrap();
+        let created = created(&temp, "Manga", LibraryType::Manga).await;
+        let id = id(&created);
         assert_eq!(
-            created.data.metadata_provider,
-            Some(MetadataProvider::AniList),
+            created.0["metadata_provider"], "anilist",
             "its type's default"
         );
-        assert_eq!(stored_provider(&temp, created.id), None, "none chosen");
-        let change =
-            |provider| change_library(temp.db.clone(), created.id, provider_change(provider));
-
-        let chosen = change(Some(MetadataProvider::AniList)).await.unwrap();
         assert_eq!(
-            chosen.data.metadata_provider,
+            stored_books(&temp, id).metadata_provider,
+            None,
+            "none chosen"
+        );
+        let change = |provider: Option<&str>| {
+            changed(
+                &temp,
+                id,
+                serde_json::json!({ "metadata_provider": provider }),
+            )
+        };
+
+        let chosen = change(Some("anilist")).await.unwrap();
+        assert_eq!(chosen.0["metadata_provider"], "anilist");
+        assert_eq!(chosen.0["name"], "Manga", "nothing else changes");
+        assert_eq!(
+            stored_books(&temp, id).metadata_provider,
             Some(MetadataProvider::AniList)
         );
-        assert_eq!(chosen.data.name, "Manga", "nothing else changes");
-        assert_eq!(
-            stored_provider(&temp, created.id),
-            Some(MetadataProvider::AniList)
-        );
 
-        let refused = change(Some(MetadataProvider::OpenLibrary)).await;
+        let refused = change(Some("openlibrary")).await;
         assert!(
             matches!(
                 module_error::<MetadataError>(&refused),
@@ -852,77 +694,56 @@ mod tests {
             "a manga library has no Open Library"
         );
         assert_eq!(
-            stored_provider(&temp, created.id),
+            stored_books(&temp, id).metadata_provider,
             Some(MetadataProvider::AniList),
             "a refused change stores nothing"
         );
 
         let reset = change(None).await.unwrap();
-        assert_eq!(
-            reset.data.metadata_provider,
-            Some(MetadataProvider::AniList)
-        );
-        assert_eq!(stored_provider(&temp, created.id), None);
+        assert_eq!(reset.0["metadata_provider"], "anilist");
+        assert_eq!(stored_books(&temp, id).metadata_provider, None);
     }
 
     #[tokio::test]
     async fn a_type_change_drops_a_chosen_provider_the_new_type_lacks_and_checks_a_new_one() {
         let temp = TempDatabase::open();
-        let id = create_library(
-            temp.db.clone(),
-            NewLibrary {
-                library_type: LibraryType::Manga,
-                ..new_library("Mixed")
-            },
-        )
-        .await
-        .unwrap()
-        .id;
-        change_library(
-            temp.db.clone(),
+        let id = id(&created(&temp, "Mixed", LibraryType::Manga).await);
+        changed(
+            &temp,
             id,
-            provider_change(Some(MetadataProvider::AniList)),
+            serde_json::json!({ "metadata_provider": "anilist" }),
         )
         .await
         .unwrap();
 
-        let retyped = change_library(
-            temp.db.clone(),
-            id,
-            changes(None, Some(LibraryType::Books), None),
-        )
-        .await
-        .unwrap();
+        let retyped = changed(&temp, id, serde_json::json!({ "library_type": "books" }))
+            .await
+            .unwrap();
+        assert_eq!(retyped.0["metadata_provider"], "openlibrary");
         assert_eq!(
-            retyped.data.metadata_provider,
-            Some(MetadataProvider::OpenLibrary)
+            stored_books(&temp, id).metadata_provider,
+            None,
+            "AniList dropped"
         );
-        assert_eq!(stored_provider(&temp, id), None, "AniList dropped");
 
-        let both = change_library(
-            temp.db.clone(),
+        let both = changed(
+            &temp,
             id,
-            LibraryChanges {
-                metadata_provider: Some(Some(MetadataProvider::AniList)),
-                ..changes(None, Some(LibraryType::Manga), None)
-            },
+            serde_json::json!({ "library_type": "manga", "metadata_provider": "anilist" }),
         )
         .await
         .unwrap();
-        assert_eq!(both.data.library_type, LibraryType::Manga);
+        assert_eq!(both.0["library_type"], "manga");
         assert_eq!(
-            stored_provider(&temp, id),
+            stored_books(&temp, id).metadata_provider,
             Some(MetadataProvider::AniList),
             "checked against the new type, not the old"
         );
 
-        let refused = change_library(
-            temp.db.clone(),
+        let refused = changed(
+            &temp,
             id,
-            LibraryChanges {
-                metadata_provider: Some(Some(MetadataProvider::AniList)),
-                ..changes(None, Some(LibraryType::Documents), None)
-            },
+            serde_json::json!({ "library_type": "documents", "metadata_provider": "anilist" }),
         )
         .await;
         assert!(matches!(
@@ -932,104 +753,25 @@ mod tests {
         let stored = temp.db.get_entry::<LibraryMetadata>(id).unwrap();
         assert_eq!(stored.library_type, LibraryType::Manga, "nothing stored");
 
-        let documents = change_library(
-            temp.db.clone(),
+        let documents = changed(
+            &temp,
             id,
-            changes(None, Some(LibraryType::Documents), None),
+            serde_json::json!({ "library_type": "documents" }),
         )
         .await
         .unwrap();
         assert_eq!(
-            documents.data.metadata_provider, None,
+            documents.0["metadata_provider"],
+            serde_json::Value::Null,
             "no provider covers it"
         );
-        assert_eq!(stored_provider(&temp, id), None);
-    }
-
-    #[tokio::test]
-    async fn a_library_is_created_and_retyped_as_manga_and_stored_as_manga() {
-        let temp = TempDatabase::open();
-        let created = create_library(
-            temp.db.clone(),
-            NewLibrary {
-                library_type: LibraryType::Manga,
-                ..new_library("Manga")
-            },
-        )
-        .await
-        .unwrap();
-        let stored_type = |id| {
-            temp.db
-                .setup_new_transaction(move |conn| {
-                    Ok(conn
-                        .query_row(
-                            "SELECT library_type FROM library WHERE id = ?1",
-                            [id],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .unwrap())
-                })
-                .unwrap()
-        };
-
-        assert_eq!(created.data.library_type, LibraryType::Manga);
-        assert_eq!(stored_type(created.id), "manga");
-
-        let change = |library_type| {
-            change_library(
-                temp.db.clone(),
-                created.id,
-                changes(None, Some(library_type), None),
-            )
-        };
-        change(LibraryType::Comics).await.unwrap();
-        assert_eq!(stored_type(created.id), "comics");
-        let retyped = change(LibraryType::Manga).await.unwrap();
-        assert_eq!(retyped.data.library_type, LibraryType::Manga);
-        assert_eq!(
-            temp.db
-                .get_entry::<LibraryMetadata>(created.id)
-                .unwrap()
-                .library_type,
-            LibraryType::Manga
-        );
-    }
-
-    #[tokio::test]
-    async fn a_change_without_fields_a_bad_name_or_an_unknown_library_is_refused() {
-        let temp = TempDatabase::open();
-        let id = create_library(temp.db.clone(), new_library("Manga"))
-            .await
-            .unwrap()
-            .id;
-
-        let empty = change_library(temp.db.clone(), id, changes(None, None, None)).await;
-        assert!(matches!(empty, Err(AppErrors::InvalidRequest)));
-
-        let blank = change_library(temp.db.clone(), id, changes(Some(" "), None, None)).await;
-        assert!(matches!(
-            blank,
-            Err(AppErrors::Library(LibraryError::InvalidName))
-        ));
-
-        let unknown =
-            change_library(temp.db.clone(), id + 1, changes(Some("Comics"), None, None)).await;
-        assert!(matches!(
-            unknown,
-            Err(AppErrors::Database(DatabaseError::EntryNotFound))
-        ));
-
-        let stored = temp.db.get_entry::<LibraryMetadata>(id).unwrap();
-        assert_eq!(stored.name, "Manga", "a refused change changes nothing");
+        assert_eq!(stored_books(&temp, id).metadata_provider, None);
     }
 
     #[tokio::test]
     async fn adding_a_series_twice_links_it_once_and_removing_it_keeps_the_series() {
         let temp = TempDatabase::open();
-        let library = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Favourites");
         let berserk = add_series_row(&temp, "berserk");
 
         add_series(temp.db.clone(), library, berserk).await.unwrap();
@@ -1051,10 +793,7 @@ mod tests {
     #[tokio::test]
     async fn adding_or_removing_with_an_unknown_library_or_series_answers_not_found() {
         let temp = TempDatabase::open();
-        let library = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Favourites");
         let berserk = add_series_row(&temp, "berserk");
 
         for (library_id, series_id) in [(library + 1, berserk), (library, berserk + 1)] {
@@ -1232,10 +971,7 @@ mod tests {
     async fn a_series_or_its_library_marked_sensitive_by_a_change_is_refused_a_lookup() {
         let temp = TempDatabase::open();
         // A comics library looks its series up through Wikidata, which needs no key.
-        let library = create_library(temp.db.clone(), new_library("Comics"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Comics");
         let saga = add_series_row(&temp, "saga");
         add_series(temp.db.clone(), library, saga).await.unwrap();
         let cleared = || {
@@ -1249,14 +985,13 @@ mod tests {
                 Some(MetadataError::SensitiveItem)
             )
         };
-        let mark_library = |on| {
-            change_library(
+        let mark_library = |on: bool| {
+            libraries::change_library(
                 temp.db.clone(),
+                Modules::default(),
+                0,
                 library,
-                LibraryChanges {
-                    is_sensitive: Some(on),
-                    ..changes(None, None, None)
-                },
+                json_object(serde_json::json!({ "is_sensitive": on })),
             )
         };
         assert!(cleared().await.is_ok(), "open, so it may be looked up");
@@ -1349,10 +1084,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_series_without_books_is_deleted_with_its_links_and_reading_modes() {
         let temp = TempDatabase::open();
-        let library = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Favourites");
         let berserk = add_series_row(&temp, "berserk");
         let monster = add_series_row(&temp, "monster");
         add_book_row(&temp, berserk, "/books/Berserk v01.cbz");
@@ -1446,14 +1178,8 @@ mod tests {
     #[tokio::test]
     async fn a_merge_moves_books_libraries_and_reading_modes_and_deletes_the_merged_series() {
         let temp = TempDatabase::open();
-        let manga = create_library(temp.db.clone(), new_library("Manga"))
-            .await
-            .unwrap()
-            .id;
-        let favourites = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let manga = add_library(&temp, "Manga");
+        let favourites = add_library(&temp, "Favourites");
         let merged = add_series_row(&temp, "hellboybprd");
         let kept = add_series_row(&temp, "Hellboy BPRD");
         add_book_row(&temp, merged, "/books/lower/v10.cbz");
@@ -1783,44 +1509,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_library_or_series_description_past_10_000_characters_is_refused() {
-        fn refused<T>(result: Result<T, AppErrors>) -> bool {
-            matches!(
-                result,
-                Err(AppErrors::Library(LibraryError::InvalidDescription))
-            )
-        }
+    async fn a_series_description_past_10_000_characters_is_refused() {
         let temp = TempDatabase::open();
         let longest = "é".repeat(MAX_DESCRIPTION_CHARS);
         let too_long = "x".repeat(MAX_DESCRIPTION_CHARS + 1);
-        let described = |text: &str| NewLibrary {
-            description: Some(text.to_string()),
-            ..new_library("Favourites")
-        };
-
-        assert!(refused(
-            create_library(temp.db.clone(), described(&too_long)).await
-        ));
-        let library = create_library(temp.db.clone(), described(&longest))
-            .await
-            .unwrap()
-            .id;
-        assert!(refused(
-            change_library(
-                temp.db.clone(),
-                library,
-                changes(None, None, Some(Some(&too_long)))
-            )
-            .await
-        ));
         let berserk = add_series_row(&temp, "berserk");
-        assert!(refused(
-            change_series(
-                temp.db.clone(),
-                berserk,
-                series_changes(None, Some(Some(&too_long)), None, None)
-            )
-            .await
+
+        let refused = change_series(
+            temp.db.clone(),
+            berserk,
+            series_changes(None, Some(Some(&too_long)), None, None),
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            Err(AppErrors::Library(LibraryError::InvalidDescription))
         ));
         let series = change_series(
             temp.db.clone(),
@@ -1834,12 +1537,6 @@ mod tests {
             series.data.description.as_deref(),
             Some(longest.as_str()),
             "characters are counted, not bytes"
-        );
-        let library = temp.db.get_entry::<LibraryMetadata>(library).unwrap();
-        assert_eq!(
-            library.description.as_deref(),
-            Some(longest.as_str()),
-            "a refused change stores nothing"
         );
     }
 
@@ -1978,10 +1675,7 @@ mod tests {
     #[tokio::test]
     async fn every_series_is_listed_by_name_with_its_books_and_libraries() {
         let temp = TempDatabase::open();
-        let library = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Favourites");
         let monster = add_series_row(&temp, "Monster");
         let berserk = add_series_row(&temp, "berserk");
         add_series(temp.db.clone(), library, berserk).await.unwrap();
@@ -2169,10 +1863,7 @@ mod tests {
     #[tokio::test]
     async fn a_library_shows_the_cover_a_series_of_it_showed_until_the_choice_is_deleted() {
         let temp = TempDatabase::open();
-        let library = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Favourites");
         let berserk = add_series_row(&temp, "berserk");
         let monster = add_series_row(&temp, "monster");
         add_book_with_cover(&temp, berserk, 1, Some("berserk.png"));
@@ -2215,10 +1906,7 @@ mod tests {
     #[tokio::test]
     async fn a_library_cover_from_a_series_it_doesnt_hold_or_one_without_a_cover_is_refused() {
         let temp = TempDatabase::open();
-        let library = create_library(temp.db.clone(), new_library("Favourites"))
-            .await
-            .unwrap()
-            .id;
+        let library = add_library(&temp, "Favourites");
         let coverless = add_series_row(&temp, "empty");
         let elsewhere = add_series_row(&temp, "monster");
         add_book_with_cover(&temp, elsewhere, 1, Some("monster.png"));

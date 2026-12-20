@@ -1,12 +1,19 @@
 //! The modules attached to the core, and the registry the core finds them in. A module reaches the
 //! core only through [`Module`], so the core never names a module's own types.
 
-use std::{fmt, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use axum::Router;
+use rusqlite::Connection;
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::{app_state::CoreState, models::LibraryType};
+use crate::{
+    app_state::CoreState,
+    error_types::AppErrors,
+    models::{LibraryMetadata, LibraryType, WithId},
+};
 
 /// Which module a module is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +53,45 @@ pub trait Module: Send + Sync {
 
     /// Told as the server stops, before it waits for the requests under way.
     fn stopping(&self) {}
+
+    /// This module's part of each library's answer, by library id; `libraries` are of types it
+    /// owns, and `user_id` is the caller.
+    fn library_fields(
+        &self,
+        _conn: &Connection,
+        _user_id: i64,
+        _libraries: &[WithId<LibraryMetadata>],
+    ) -> Result<HashMap<i64, Map<String, Value>>, AppErrors> {
+        Ok(HashMap::new())
+    }
+
+    /// Checks and stores this module's fields of a change to a library of a type it owns,
+    /// `library_type` the one it has after the change; it runs in the core's transaction, so an
+    /// error undoes the whole change. Answers whether `body` named any of its fields.
+    fn change_library(
+        &self,
+        _conn: &Connection,
+        _library_id: i64,
+        _library_type: LibraryType,
+        _body: &Map<String, Value>,
+    ) -> Result<bool, AppErrors> {
+        Ok(false)
+    }
+}
+
+/// `fields`, a struct, as the JSON object a part of an answer is.
+pub fn fields_of(fields: &impl Serialize) -> Map<String, Value> {
+    match serde_json::to_value(fields) {
+        Ok(Value::Object(fields)) => fields,
+        // A struct is always an object; only a map whose keys aren't strings fails.
+        other => panic!("not a struct of fields: {other:?}"),
+    }
+}
+
+/// Reads `T` from the fields of `body` it names, the others left alone; a field it can't read
+/// answers 400 `invalid_request`, as a body `JsonBody` can't read does.
+pub fn read_fields<T: DeserializeOwned>(body: &Map<String, Value>) -> Result<T, AppErrors> {
+    serde_json::from_value(Value::Object(body.clone())).map_err(|_| AppErrors::InvalidRequest)
 }
 
 /// Why a set of modules can't be registered together.

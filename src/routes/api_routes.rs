@@ -32,6 +32,7 @@ use crate::{
         invites::{
             add_invite, get_sign_up_settings, list_invites, remove_invite, replace_sign_up_settings,
         },
+        libraries::{add_library, delete_library, get_libraries, update_library},
         locales::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
             list_managed_locales, save_locale_text, update_locale,
@@ -148,6 +149,11 @@ fn core_routes() -> Router<CoreState> {
     Router::new()
         .route("/scan", post(scan_all_directories))
         .route("/scan/status", get(scan_status))
+        .route("/libraries", get(get_libraries).post(add_library))
+        .route(
+            "/libraries/{id}",
+            patch(update_library).delete(delete_library),
+        )
         .route("/directories", get(list_directories).post(add_directory))
         .route("/directories/{id}", delete(remove_directory))
         .route("/directories/{id}/scan", post(scan_directory))
@@ -362,6 +368,10 @@ mod tests {
     const CORE_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("POST", "/api/v1/scan"),
         ("GET", "/api/v1/scan/status"),
+        ("GET", "/api/v1/libraries"),
+        ("POST", "/api/v1/libraries"),
+        ("PATCH", "/api/v1/libraries/1"),
+        ("DELETE", "/api/v1/libraries/1"),
         ("GET", "/api/v1/directories"),
         ("POST", "/api/v1/directories"),
         ("DELETE", "/api/v1/directories/1"),
@@ -406,10 +416,6 @@ mod tests {
 
     /// Every route of books'.
     const BOOKS_GUARDED_ROUTES: &[(&str, &str)] = &[
-        ("GET", "/api/v1/libraries"),
-        ("POST", "/api/v1/libraries"),
-        ("PATCH", "/api/v1/libraries/1"),
-        ("DELETE", "/api/v1/libraries/1"),
         ("GET", "/api/v1/libraries/1/series"),
         ("GET", "/api/v1/libraries/1/tags"),
         ("GET", "/api/v1/libraries/1/authors"),

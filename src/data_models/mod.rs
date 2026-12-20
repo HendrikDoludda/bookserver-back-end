@@ -1,6 +1,7 @@
 pub mod authentication_model;
 pub mod book_models;
 pub mod books_model;
+pub mod library_model;
 pub mod metadata_model;
 pub mod models;
 pub mod scan_model;

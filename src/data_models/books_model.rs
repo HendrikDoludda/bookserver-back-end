@@ -4,54 +4,26 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::present;
 use crate::{
-    book_models::{
-        BookLibraryMetadata, BookMetadata, BookSeriesMetadata, HandEdited, ReadingMode,
-        ReadingProgress,
-    },
+    book_models::{BookMetadata, BookSeriesMetadata, HandEdited, ReadingMode, ReadingProgress},
     db::checked_unix_time,
-    metadata::{provider_of_library, MetadataProvider},
-    models::{Directory, LibraryMetadata, LibraryType, WithId},
+    metadata::MetadataProvider,
+    models::{Directory, LibraryType, WithId},
 };
 
-/// One library as the library list sends it, and how many series it holds — never its stored
-/// cover path: covers are reached through `GET /covers/library/{id}`.
+/// Books' part of a library's answer (`Module::library_fields`) — never its stored cover path:
+/// covers are reached through `GET /covers/library/{id}`.
 #[derive(Debug, Serialize)]
-pub struct LibrarySummary {
-    pub name: String,
-    pub library_type: LibraryType,
-    pub description: Option<String>,
-    /// None of its series is looked up online.
-    pub is_sensitive: bool,
+pub struct BookLibraryFields {
     pub adult_metadata: bool,
     /// The provider its series are looked up through — the admin's choice, else its type's
     /// default; `None` for a type no provider covers.
     pub metadata_provider: Option<MetadataProvider>,
     pub series_count: i64,
-}
-
-impl LibrarySummary {
-    pub fn new(library: LibraryMetadata, books: BookLibraryMetadata, series_count: i64) -> Self {
-        LibrarySummary {
-            name: library.name,
-            library_type: library.library_type,
-            description: library.description,
-            is_sensitive: library.is_sensitive,
-            adult_metadata: books.adult_metadata,
-            metadata_provider: provider_of_library(library.library_type, books.metadata_provider),
-            series_count,
-        }
-    }
-}
-
-/// One library as `GET /libraries` lists it: its summary, how many books its series hold, how
-/// many of them the calling user finished, and the mode they chose for its series.
-#[derive(Debug, Serialize)]
-pub struct LibraryOverview {
-    #[serde(flatten)]
-    pub library: LibrarySummary,
+    /// How many books its series hold.
     pub book_count: i64,
+    /// How many of them the calling user finished.
     pub finished_count: i64,
-    /// `None` while the user has chosen none.
+    /// The mode the calling user chose for its series; `None` while they have chosen none.
     pub reading_mode: Option<ReadingMode>,
 }
 
@@ -88,23 +60,10 @@ pub struct SeriesListing {
     pub library_ids: Vec<i64>,
 }
 
-/// `POST /api/v1/libraries`.
+/// Books' fields of `PATCH /api/v1/libraries/{id}` (`Module::change_library`): a field left out
+/// stays as it is, and `"metadata_provider": null` goes back to the type's default.
 #[derive(Debug, Deserialize)]
-pub struct NewLibrary {
-    pub name: String,
-    pub library_type: LibraryType,
-    pub description: Option<String>,
-}
-
-/// `PATCH /api/v1/libraries/{id}`: a field left out stays as it is, `"description": null` clears
-/// the description, and `"metadata_provider": null` goes back to the type's default.
-#[derive(Debug, Deserialize)]
-pub struct LibraryChanges {
-    pub name: Option<String>,
-    pub library_type: Option<LibraryType>,
-    #[serde(default, deserialize_with = "present")]
-    pub description: Option<Option<String>>,
-    pub is_sensitive: Option<bool>,
+pub struct BookLibraryChanges {
     pub adult_metadata: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub metadata_provider: Option<Option<MetadataProvider>>,
@@ -725,7 +684,7 @@ mod tests {
         assert_eq!(summary.last_modified, None);
     }
 
-    fn library_changes(body: serde_json::Value) -> LibraryChanges {
+    fn library_changes(body: serde_json::Value) -> BookLibraryChanges {
         serde_json::from_value(body).unwrap()
     }
 
@@ -745,22 +704,6 @@ mod tests {
     }
 
     #[test]
-    fn a_library_change_tells_a_left_out_description_from_a_cleared_one() {
-        let left_out = library_changes(serde_json::json!({ "name": "Manga" }));
-        assert_eq!(left_out.description, None);
-        assert_eq!(left_out.name.as_deref(), Some("Manga"));
-
-        let cleared = library_changes(serde_json::json!({ "description": null }));
-        assert_eq!(cleared.description, Some(None));
-
-        let written = library_changes(serde_json::json!({ "description": "Japanese comics" }));
-        assert_eq!(
-            written.description,
-            Some(Some("Japanese comics".to_string()))
-        );
-    }
-
-    #[test]
     fn a_library_change_reads_a_provider_by_its_name_and_null_as_back_to_the_default() {
         assert_eq!(
             library_changes(serde_json::json!({})).metadata_provider,
@@ -776,22 +719,11 @@ mod tests {
             Some(Some(MetadataProvider::AniList))
         );
         for unknown in ["goodreads", "AniList"] {
-            let refused = serde_json::from_value::<LibraryChanges>(
+            let refused = serde_json::from_value::<BookLibraryChanges>(
                 serde_json::json!({ "metadata_provider": unknown }),
             );
             assert!(refused.is_err(), "{unknown}");
         }
-    }
-
-    #[test]
-    fn a_library_change_reads_the_type_by_its_stored_name_only() {
-        let changes = library_changes(serde_json::json!({ "library_type": "comics" }));
-        assert_eq!(changes.library_type, Some(LibraryType::Comics));
-
-        let unknown = serde_json::from_value::<LibraryChanges>(
-            serde_json::json!({ "library_type": "novels" }),
-        );
-        assert!(unknown.is_err());
     }
 
     #[test]

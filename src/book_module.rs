@@ -1,33 +1,35 @@
 //! Books as a module of the core: today's catalog, readers, metadata and uploads, their state and
 //! their routes.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     extract::FromRef,
-    routing::{delete, get, patch, post, put},
+    routing::{get, patch, post, put},
     Router,
 };
+use rusqlite::Connection;
+use serde_json::{Map, Value};
 
 use crate::{
     app_state::CoreState,
     db::Database,
+    error_types::AppErrors,
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
-    models::LibraryType,
+    models::{LibraryMetadata, LibraryType, WithId},
     modules::{Module, ModuleId},
     routes::api_caller::{
         library::{
-            add_chapter, add_checkpoint, add_library, add_series_to_library, choose_library_cover,
+            add_chapter, add_checkpoint, add_series_to_library, choose_library_cover,
             choose_series_cover, clear_library_reading_mode, delete_chapter, delete_checkpoint,
-            delete_library, delete_series, get_cover, get_current_book, get_libraries,
-            get_library_authors, get_library_tags, get_next_book, get_page, get_pages,
-            get_progress, get_series, get_series_children, get_series_in_library, get_track,
-            get_tracks, list_chapters, list_checkpoints, list_series, merge_series, plan_series,
-            planned_series, remove_series_from_library, remove_series_score, request_file,
-            reset_library_cover, reset_series_cover, retrieve_metadata, save_progress,
-            search_catalog, set_library_reading_mode, set_reading_mode, set_series_score,
-            started_books, unplan_series, update_book, update_chapter, update_checkpoint,
-            update_library, update_series,
+            delete_series, get_cover, get_current_book, get_library_authors, get_library_tags,
+            get_next_book, get_page, get_pages, get_progress, get_series, get_series_children,
+            get_series_in_library, get_track, get_tracks, list_chapters, list_checkpoints,
+            list_series, merge_series, plan_series, planned_series, remove_series_from_library,
+            remove_series_score, request_file, reset_library_cover, reset_series_cover,
+            retrieve_metadata, save_progress, search_catalog, set_library_reading_mode,
+            set_reading_mode, set_series_score, started_books, unplan_series, update_book,
+            update_chapter, update_checkpoint, update_series,
         },
         metadata::{
             choose_metadata_source, get_metadata_candidates, get_metadata_contact,
@@ -37,6 +39,7 @@ use crate::{
         },
         uploads::{list_folders, preview_uploads, upload_file},
     },
+    routes::library_management,
     scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
 
@@ -94,11 +97,6 @@ impl FromRef<BooksState> for MetadataJobs {
 /// Books' routes, relative to `/api/v1`.
 fn books_routes() -> Router<BooksState> {
     Router::new()
-        .route("/libraries", get(get_libraries).post(add_library))
-        .route(
-            "/libraries/{id}",
-            delete(delete_library).patch(update_library),
-        )
         .route("/libraries/{id}/series", get(get_series_in_library))
         .route("/libraries/{id}/tags", get(get_library_tags))
         .route("/libraries/{id}/authors", get(get_library_authors))
@@ -235,6 +233,41 @@ impl Module for BooksModule {
             metadata_jobs: self.metadata_jobs.clone(),
         })
     }
+
+    fn library_fields(
+        &self,
+        conn: &Connection,
+        user_id: i64,
+        libraries: &[WithId<LibraryMetadata>],
+    ) -> Result<HashMap<i64, Map<String, Value>>, AppErrors> {
+        library_management::library_fields(conn, user_id, libraries)
+    }
+
+    fn change_library(
+        &self,
+        conn: &Connection,
+        library_id: i64,
+        library_type: LibraryType,
+        body: &Map<String, Value>,
+    ) -> Result<bool, AppErrors> {
+        library_management::change_library_fields(conn, library_id, library_type, body)
+    }
+}
+
+/// Books alone, its providers at a port nothing listens on, for tests that call the core's
+/// library code with books' part.
+#[cfg(test)]
+pub(crate) fn books_modules() -> crate::modules::Modules {
+    let metadata = MetadataProviders::at(
+        &format!("http://127.0.0.1:{}", crate::test_support::unused_port()),
+        std::time::Duration::from_secs(5),
+    );
+    let books = BooksModule::new(
+        crate::test_support::test_provider_keys(),
+        metadata,
+        MetadataJobs::new(),
+    );
+    crate::modules::Modules::new(vec![Arc::new(books)]).expect("books registers")
 }
 
 /// The core with books alone, as books' route tests call it.

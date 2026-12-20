@@ -25,7 +25,7 @@ use lofty::{
     tag::{ItemKey, ItemValue, Tag, TagExt, TagItem, TagType},
 };
 use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tower::ServiceExt;
 use tracing::{instrument::WithSubscriber, subscriber::NoSubscriber, Dispatch, Subscriber};
 use uuid::Uuid;
@@ -551,6 +551,14 @@ pub fn authorized(
 
 pub fn json(body: &[u8]) -> Value {
     serde_json::from_slice(body).unwrap()
+}
+
+/// `value`, a JSON object, as the map a request body is read into.
+pub fn json_object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(fields) => fields,
+        other => panic!("not an object: {other}"),
+    }
 }
 
 /// A metadata provider's stand-in on a local port: it answers each request as its reply makes of

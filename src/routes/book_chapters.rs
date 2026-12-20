@@ -11,7 +11,7 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
     models::{QuerySeparator, WithId},
-    routes::library_management::checked_name,
+    routes::libraries::checked_name,
 };
 
 /// Whether `book` has the page `page`: from 0, and below the book's `page_count` when it has one.
