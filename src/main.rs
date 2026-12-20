@@ -145,6 +145,11 @@ async fn main() -> anyhow::Result<()> {
     let watch_rooms = WatchRooms::new();
     tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
 
+    let modules = server_modules(
+        BooksModule::new(provider_keys, metadata, MetadataJobs::new()),
+        VideoModule::new(watch_rooms),
+    )
+    .context("The compiled-in modules conflict")?;
     let core = CoreState {
         db,
         mail,
@@ -154,22 +159,12 @@ async fn main() -> anyhow::Result<()> {
         scans,
         watch,
         auth_limits,
-    };
-    let modules = server_modules(
-        BooksModule::new(provider_keys, metadata, MetadataJobs::new()),
-        VideoModule::new(watch_rooms),
-    )
-    .context("The compiled-in modules conflict")?;
-
-    let stopped = start_server(
-        core,
         modules,
-        listen_address,
-        admin_page.as_deref(),
-        certificate,
-    )
-    .await
-    .context("Server stopped with an error");
+    };
+
+    let stopped = start_server(core, listen_address, admin_page.as_deref(), certificate)
+        .await
+        .context("Server stopped with an error");
     // Returning would end the runtime, which waits for every blocking task, and one can be stuck
     // for good on a share that stopped answering (`within`, folder_watch.rs).
     std::process::exit(match stopped {

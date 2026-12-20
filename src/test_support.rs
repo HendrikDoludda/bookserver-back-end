@@ -41,6 +41,7 @@ use crate::{
     error_types::{AppErrors, ModuleError, INTERNAL},
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     models::{EmailConfig, SmtpTls},
+    modules::Modules,
     routes::{
         api_routes::core_app,
         auth::{hash_secret, hash_token},
@@ -454,6 +455,7 @@ impl TempDatabase {
             covers,
             watch: FolderWatch::off(),
             auth_limits: AuthLimits::off(),
+            modules: Modules::default(),
         }
     }
 

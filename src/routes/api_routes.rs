@@ -55,12 +55,12 @@ use crate::{
 /// or SIGTERM stops it.
 pub async fn start_server(
     core: CoreState,
-    modules: Modules,
     address: SocketAddr,
     admin_page: Option<&Path>,
     certificate: Option<Certificate>,
 ) -> Result<(), RoutingErrors> {
-    let router = with_admin_page(app(core, &modules), admin_page);
+    let modules = core.modules.clone();
+    let router = with_admin_page(app(core), admin_page);
 
     let listener = TcpListener::bind(address)
         .await
@@ -95,9 +95,10 @@ pub fn server_modules(books: BooksModule, video: VideoModule) -> Result<Modules,
 }
 
 /// Everything the server answers: `/health`, and under `/api/v1` the core's routes with each
-/// module's.
-pub fn app(core: CoreState, modules: &Modules) -> Router {
-    let api = modules
+/// module's in `core.modules`.
+pub fn app(core: CoreState) -> Router {
+    let api = core
+        .modules
         .iter()
         .fold(core_routes().with_state(core.clone()), |api, module| {
             let routes = module.router(&core);
@@ -129,16 +130,16 @@ pub(crate) fn test_app(state: crate::book_module::BooksState) -> Router {
     let books = BooksModule::new(provider_keys, metadata, metadata_jobs);
     let modules = server_modules(books, VideoModule::new(WatchRooms::new()))
         .expect("the server's modules register");
-    app(core, &modules)
+    app(CoreState { modules, ..core })
 }
 
 /// The core alone, with no module, for the core's route tests.
 #[cfg(test)]
 pub(crate) fn core_app(core: CoreState) -> Router {
-    app(
-        core,
-        &Modules::new(Vec::new()).expect("no modules, no conflict"),
-    )
+    app(CoreState {
+        modules: Modules::default(),
+        ..core
+    })
 }
 
 /// The core's routes, relative to `/api/v1`. Routes mapped to `not_implemented` are placeholders
@@ -549,8 +550,10 @@ mod tests {
             (vec![books()], true, false),
             (vec![video()], false, true),
         ] {
-            let modules = Modules::new(modules).unwrap();
-            let app = super::app(temp.core_state(Mailer::Disabled), &modules);
+            let app = super::app(CoreState {
+                modules: Modules::new(modules).unwrap(),
+                ..temp.core_state(Mailer::Disabled)
+            });
             for (routes, served) in [
                 (CORE_GUARDED_ROUTES, true),
                 (BOOKS_GUARDED_ROUTES, with_books),
@@ -599,7 +602,10 @@ mod tests {
             std::sync::Arc::new(Mounted(ModuleId::Music)),
         ])
         .unwrap();
-        super::app(temp.core_state(Mailer::Disabled), &modules)
+        super::app(CoreState {
+            modules,
+            ..temp.core_state(Mailer::Disabled)
+        })
     }
 
     #[tokio::test]

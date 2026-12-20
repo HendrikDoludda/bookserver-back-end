@@ -248,7 +248,7 @@ pub(crate) fn books_app(state: BooksState) -> Router {
     } = state;
     let books = BooksModule::new(provider_keys, metadata, metadata_jobs);
     let modules = crate::modules::Modules::new(vec![Arc::new(books)]).expect("books registers");
-    crate::routes::api_routes::app(core, &modules)
+    crate::routes::api_routes::app(CoreState { modules, ..core })
 }
 
 #[cfg(test)]

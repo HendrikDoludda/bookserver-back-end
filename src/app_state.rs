@@ -1,7 +1,7 @@
 //! The core's state, which every module's state builds on. A core handler asks for just the part
 //! it needs — `State<Arc<Database>>`, `State<Mailer>`, `State<MailSettings>`, `State<SetupCode>`,
-//! `State<TotpCipher>`, `State<Covers>`, `State<ScanJobs>`, `State<FolderWatch>` or the
-//! `AuthLimits` `AuthPace` counts against — and the `FromRef` impls hand it over.
+//! `State<TotpCipher>`, `State<Covers>`, `State<ScanJobs>`, `State<FolderWatch>`, `State<Modules>`
+//! or the `AuthLimits` `AuthPace` counts against — and the `FromRef` impls hand it over.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use axum::extract::FromRef;
 
 use crate::{
     db::Database,
+    modules::Modules,
     routes::{
         email_helper::Mailer, email_settings::MailSettings, rate_limit::AuthLimits,
         registration::SetupCode, totp_cipher::TotpCipher,
@@ -27,6 +28,8 @@ pub struct CoreState {
     pub scans: ScanJobs,
     pub watch: FolderWatch,
     pub auth_limits: AuthLimits,
+    /// The modules the server was built with.
+    pub modules: Modules,
 }
 
 impl FromRef<CoreState> for AuthLimits {
@@ -82,5 +85,60 @@ impl FromRef<CoreState> for ScanJobs {
 impl FromRef<CoreState> for FolderWatch {
     fn from_ref(state: &CoreState) -> Self {
         state.watch.clone()
+    }
+}
+
+impl FromRef<CoreState> for Modules {
+    fn from_ref(state: &CoreState) -> Self {
+        state.modules.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{extract::State, http::StatusCode, routing::get, Router};
+
+    use super::*;
+    use crate::{
+        models::LibraryType,
+        modules::{Module, ModuleId},
+        test_support::{bare, call, TempDatabase},
+    };
+
+    struct Named(ModuleId);
+
+    impl Module for Named {
+        fn id(&self) -> ModuleId {
+            self.0
+        }
+
+        fn library_types(&self) -> &'static [LibraryType] {
+            &[]
+        }
+    }
+
+    #[tokio::test]
+    async fn a_core_handler_is_handed_the_modules_of_the_core_state() {
+        let temp = TempDatabase::open();
+        let core = CoreState {
+            modules: Modules::new(vec![
+                Arc::new(Named(ModuleId::Music)),
+                Arc::new(Named(ModuleId::Video)),
+            ])
+            .unwrap(),
+            ..temp.core_state(Mailer::Disabled)
+        };
+        let ids = |State(modules): State<Modules>| async move {
+            let ids: Vec<&str> = modules.iter().map(|module| module.id().as_str()).collect();
+            ids.join(",")
+        };
+        let app = Router::new().route("/modules", get(ids)).with_state(core);
+
+        let (status, _, body) = call(&app, bare("GET", "/modules")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"music,video");
     }
 }

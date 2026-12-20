@@ -61,8 +61,9 @@ pub enum ModuleConflict {
     },
 }
 
-/// The registered modules: each id once, and each library type owned by one module at most.
-#[derive(Clone)]
+/// The registered modules: each id once, and each library type owned by one module at most. The
+/// default holds none.
+#[derive(Clone, Default)]
 pub struct Modules {
     modules: Arc<[Arc<dyn Module>]>,
 }
