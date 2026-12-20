@@ -13,7 +13,7 @@ use axum::{
 };
 
 use crate::{
-    audio_tracks,
+    audio,
     book_errors::{PageError, TrackError},
     book_models::{BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, ReadingProgress},
     book_pages::{self, PageContent},
@@ -141,7 +141,7 @@ pub async fn request_file(
 ) -> Result<Response<Body>, AppErrors> {
     // TODO: also serve partial books.
     let book = served_files::book_file(db, id).await?;
-    Ok(serve_file(&book.path, audio_tracks::media_type(&book.path), request).await)
+    Ok(serve_file(&book.path, audio::media_type(&book.path), request).await)
 }
 
 /// List the pages of an image-folder or CBZ book, numbered from 1, each with its size.
@@ -215,7 +215,7 @@ pub async fn get_track(
         book_tracks::track(&book.format, &book.path, number)
     })
     .await?;
-    Ok(serve_file(&track, audio_tracks::media_type(&track), request).await)
+    Ok(serve_file(&track, audio::media_type(&track), request).await)
 }
 
 /// Return a single book's metadata, and the mode the calling user opens it in, without streaming

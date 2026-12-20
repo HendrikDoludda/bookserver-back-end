@@ -33,23 +33,6 @@ pub(crate) fn is_track(file_name: &str) -> bool {
         })
 }
 
-/// The media type an audio file is served as, by its extension in any case: a track's, or an
-/// `.m4b`'s; `None` for any other file.
-pub(crate) fn media_type(path: &Path) -> Option<&'static str> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    // `mime_guess` answers `audio/m4b` or `audio/m4a`, which browsers and players don't know.
-    Some(match extension.as_str() {
-        "m4a" | "m4b" => "audio/mp4",
-        "mp3" => "audio/mpeg",
-        "aac" => "audio/aac",
-        "flac" => "audio/flac",
-        "ogg" | "oga" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        "aiff" | "aif" => "audio/aiff",
-        _ => return None,
-    })
-}
-
 /// The tracks of the book `folder` is, in natural order: those directly in it, else its
 /// [`disc_folders`]' one disc after the other. Any other subfolder is a book of its own.
 pub(crate) fn folder_tracks(folder: &Path) -> io::Result<Vec<PathBuf>> {
@@ -167,7 +150,7 @@ fn file_name(path: &Path) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::{audio::media_type, test_support::TempDir};
 
     fn names(tracks: &[PathBuf]) -> Vec<&str> {
         tracks.iter().map(|track| file_name(track)).collect()
@@ -213,28 +196,10 @@ mod tests {
     }
 
     #[test]
-    fn every_track_and_an_m4b_has_a_standard_audio_media_type_in_any_case() {
-        for (name, expected) in [
-            ("1.m4a", "audio/mp4"),
-            ("Dune.M4B", "audio/mp4"),
-            ("1.mp3", "audio/mpeg"),
-            ("1.aac", "audio/aac"),
-            ("1.Flac", "audio/flac"),
-            ("1.ogg", "audio/ogg"),
-            ("1.oga", "audio/ogg"),
-            ("1.opus", "audio/ogg"),
-            ("1.wav", "audio/wav"),
-            ("1.aiff", "audio/aiff"),
-            ("1.AIF", "audio/aiff"),
-        ] {
-            assert_eq!(media_type(Path::new(name)), Some(expected), "{name}");
-        }
-        for extension in TRACK_EXTENSIONS {
+    fn every_track_and_an_m4b_has_an_audio_media_type() {
+        for extension in TRACK_EXTENSIONS.iter().chain(&["m4b"]) {
             let name = format!("1.{extension}");
             assert!(media_type(Path::new(&name)).is_some(), "{name}");
-        }
-        for name in ["Dune.epub", "cover.jpg", "flac", "Dune", "1.wma"] {
-            assert_eq!(media_type(Path::new(name)), None, "{name}");
         }
     }
 

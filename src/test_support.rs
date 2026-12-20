@@ -33,6 +33,7 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 use crate::{
     app_state::CoreState,
+    audio::tags::Chapter,
     book_module::BooksState,
     database_related_scripts::{
         db::{configure, Database},
@@ -51,10 +52,7 @@ use crate::{
         registration::SetupCode,
         totp_cipher::TotpCipher,
     },
-    scanner::{
-        audio_tags::Chapter, cover_image_retriever::Covers, folder_watch::FolderWatch,
-        scan_jobs::ScanJobs,
-    },
+    scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
 
 /// The setup code of every test router; first sign-ups in tests send it.

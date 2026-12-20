@@ -24,10 +24,15 @@ use lofty::{
     tag::{ItemKey, Tag},
 };
 
+use thiserror::Error;
 use tracing::warn;
 
 use super::mp4_chapters;
-use crate::book_errors::BookFileError;
+
+/// `lofty` can't parse an audio file: the format, and what went wrong in it.
+#[derive(Error, Debug)]
+#[error("lofty can't read it: {0}")]
+pub struct AudioError(String);
 
 /// The most chapters one file's are read.
 // A long audio book marks a few hundred; a crafted file could mark millions.
@@ -78,7 +83,7 @@ pub struct AudioTags {
 
 /// What the audio file `reader` holds states, as `reading` asks: its format told by what it
 /// holds, whatever its file is called.
-pub fn read<R: Read + Seek>(reader: R, reading: Reading) -> Result<AudioTags, BookFileError> {
+pub fn read<R: Read + Seek>(reader: R, reading: Reading) -> Result<AudioTags, AudioError> {
     let options = ParseOptions::new()
         .read_tags(reading.tags)
         .read_properties(reading.length)
@@ -258,12 +263,12 @@ fn mp4_narrators(ilst: Option<&Ilst>) -> Vec<String> {
 }
 
 /// `error` with what caused it: its own text names only the format.
-fn unparsable(error: FileParseError) -> BookFileError {
+fn unparsable(error: FileParseError) -> AudioError {
     let cause = error
         .source()
         .map(|cause| format!(": {cause}"))
         .unwrap_or_default();
-    BookFileError::Audio(format!("{error}{cause}"))
+    AudioError(format!("{error}{cause}"))
 }
 
 #[cfg(test)]
@@ -291,7 +296,7 @@ mod tests {
         chapters: true,
     };
 
-    fn read_at(path: &Path, reading: Reading) -> Result<AudioTags, BookFileError> {
+    fn read_at(path: &Path, reading: Reading) -> Result<AudioTags, AudioError> {
         read(BufReader::new(File::open(path).unwrap()), reading)
     }
 
@@ -531,7 +536,7 @@ mod tests {
             let file = dir.write(name, bytes);
 
             assert!(
-                matches!(read_at(&file, EVERYTHING), Err(BookFileError::Audio(_))),
+                matches!(read_at(&file, EVERYTHING), Err(AudioError(_))),
                 "{name}"
             );
         }

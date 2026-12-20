@@ -1,4 +1,5 @@
 pub mod app_state;
+pub mod audio;
 pub mod audio_tracks;
 pub mod book_errors;
 pub mod book_module;

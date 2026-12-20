@@ -17,12 +17,15 @@ use tracing::warn;
 use zip::{result::ZipError, ZipArchive};
 
 use crate::{
+    audio::{
+        self,
+        tags::{AudioTags, Reading},
+    },
     audio_tracks,
     book_errors::{BookFileError, PageError},
     book_models::{BookFormat, ReadingDirection},
     book_pages,
     scanner::{
-        audio_tags::{self, AudioTags, Reading},
         authors,
         comic_info::{self, ComicInfo},
         cover_image_retriever::Picture,
@@ -290,7 +293,7 @@ fn audio(path: &Path, reading: Reading, reads: &Reads) -> Result<Option<AudioTag
     // A file's tags and length sit in a few of its bytes, too few for the reader to beat.
     reads.heartbeat.beat();
     let file = BufReader::new(reads.open(path)?);
-    Ok(logged(path, "audio", audio_tags::read(file, reading)))
+    Ok(logged(path, "audio", audio::tags::read(file, reading)))
 }
 
 /// The details `tags` state, `title` as the book's.

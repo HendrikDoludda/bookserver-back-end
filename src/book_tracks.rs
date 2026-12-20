@@ -10,11 +10,14 @@ use std::{
 use tracing::warn;
 
 use crate::{
+    audio::{
+        self,
+        tags::{chapter_name, AudioTags, Chapter, Reading, MAX_CHAPTERS},
+    },
     audio_tracks,
     book_errors::TrackError,
     book_models::BookFormat,
     data_models::books_model::{BookTracks, TrackChapter, TrackSummary},
-    scanner::audio_tags::{self, chapter_name, AudioTags, Chapter, Reading, MAX_CHAPTERS},
 };
 
 /// What a track is read for: its title, its length and its chapters.
@@ -88,7 +91,7 @@ pub fn listing(format: &BookFormat, path: &Path) -> Result<BookTracks, TrackErro
 fn read(track: &Path) -> Option<AudioTags> {
     let read = match File::open(track) {
         Ok(file) => {
-            audio_tags::read(BufReader::new(file), LISTED).map_err(|error| error.to_string())
+            audio::tags::read(BufReader::new(file), LISTED).map_err(|error| error.to_string())
         }
         Err(error) => Err(error.to_string()),
     };

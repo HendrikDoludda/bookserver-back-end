@@ -4,7 +4,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
-use super::audio_tags::{chapter_name, Chapter, MAX_CHAPTERS};
+use super::tags::{chapter_name, Chapter, MAX_CHAPTERS};
 
 /// The most bytes one atom read whole may hold.
 // A chapter track's tables take a few bytes a chapter, and `chpl` at most 255 titles of 255 bytes.

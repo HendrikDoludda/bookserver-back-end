@@ -35,9 +35,6 @@ pub enum BookFileError {
 
     #[error("PDFium can't read it: {0}")]
     Pdf(String),
-
-    #[error("lofty can't read it: {0}")]
-    Audio(String),
 }
 
 /// Reading the pages of an image-folder or CBZ book.

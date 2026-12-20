@@ -1,4 +1,3 @@
-pub mod audio_tags;
 pub mod authors;
 pub mod comic_info;
 pub mod cover_image_retriever;
@@ -10,7 +9,6 @@ pub mod folder_watch;
 pub mod heartbeat;
 pub mod lengths;
 pub(crate) mod measure;
-pub mod mp4_chapters;
 pub mod pdfium;
 pub mod scan;
 pub mod scan_jobs;
