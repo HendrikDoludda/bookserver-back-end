@@ -207,9 +207,10 @@ fn is_blank(text: Option<&str>) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        error_types::{DatabaseError, MetadataError},
+        book_errors::MetadataError,
+        error_types::DatabaseError,
         metadata::{clear, MetadataProvider},
-        test_support::memory_connection,
+        test_support::{memory_connection, module_error},
     };
     use rusqlite::params;
 
@@ -760,7 +761,7 @@ mod tests {
             Err(AppErrors::Database(DatabaseError::EntryNotFound))
         ));
         assert!(matches!(
-            merge(
+            module_error::<MetadataError>(&merge(
                 &conn,
                 &cleared_flagged,
                 &berserk(),
@@ -768,8 +769,8 @@ mod tests {
                 MatchedBy::Admin,
                 MergeMode::ReplaceAll,
                 NOW
-            ),
-            Err(AppErrors::Metadata(MetadataError::SensitiveItem))
+            )),
+            Some(MetadataError::SensitiveItem)
         ));
         assert_eq!(series_row(&conn, flagged).1, None);
         let sources: i64 = conn

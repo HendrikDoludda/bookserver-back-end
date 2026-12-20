@@ -17,12 +17,13 @@ use crate::{
         NewWatchRoom, RoomCommand, RoomItem, RoomMember, RoomState, RoomView,
     },
     db::Database,
-    error_types::{AppErrors, WatchRoomError},
+    error_types::AppErrors,
     models::UserMetadata,
     routes::{
         email_codes::{code_of_length, normalize_code},
         rate_limit::{Pace, AUTH_PACE},
     },
+    video_errors::WatchRoomError,
 };
 
 pub const MAX_MEMBERS: usize = 10;
@@ -639,7 +640,7 @@ mod tests {
     use futures::{FutureExt, StreamExt};
 
     use super::*;
-    use crate::data_models::watch_room_model::RoomItemKind;
+    use crate::{data_models::watch_room_model::RoomItemKind, test_support::module_error};
 
     /// Paused test time, with the unix milliseconds following it from a fixed start.
     struct Clock(tokio::time::Instant);
@@ -734,7 +735,10 @@ mod tests {
 
     fn not_found(result: Result<impl std::fmt::Debug, AppErrors>) {
         assert!(
-            matches!(result, Err(AppErrors::WatchRoom(WatchRoomError::NotFound))),
+            matches!(
+                module_error::<WatchRoomError>(&result),
+                Some(WatchRoomError::NotFound)
+            ),
             "not found expected: {result:?}"
         );
     }
@@ -839,8 +843,8 @@ mod tests {
         }
         let full = rooms.join(viewer_named(11, "late"), &code, clock.now());
         assert!(matches!(
-            full,
-            Err(AppErrors::WatchRoom(WatchRoomError::Full))
+            module_error::<WatchRoomError>(&full),
+            Some(WatchRoomError::Full)
         ));
         assert_eq!(
             rooms
@@ -920,10 +924,11 @@ mod tests {
             not_found(rooms.join(bob(), wrong, clock.now()));
         }
 
-        let retry_after = |result: Result<RoomView, AppErrors>| match result {
-            Err(AppErrors::WatchRoom(WatchRoomError::TooManyCodes { retry_after })) => retry_after,
-            other => panic!("429 expected: {other:?}"),
-        };
+        let retry_after =
+            |result: Result<RoomView, AppErrors>| match module_error::<WatchRoomError>(&result) {
+                Some(WatchRoomError::TooManyCodes { retry_after }) => *retry_after,
+                _ => panic!("429 expected: {result:?}"),
+            };
         assert_eq!(
             retry_after(rooms.join(bob(), wrong, clock.now())),
             Duration::from_secs(6)

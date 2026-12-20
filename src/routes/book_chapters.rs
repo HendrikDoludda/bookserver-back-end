@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use crate::{
+    book_errors::CatalogError,
     book_models::{BookChapter, BookChapterDatabaseColumns, BookFormat, BookMetadata},
     data_models::books_model::{ChapterChanges, NewChapter},
     db::Database,
-    error_types::{AppErrors, DatabaseError, LibraryError},
+    error_types::{AppErrors, DatabaseError},
     models::{QuerySeparator, WithId},
     routes::library_management::checked_name,
 };
@@ -31,11 +32,11 @@ pub(crate) fn is_flowing(book: &BookMetadata) -> bool {
 }
 
 /// `page` as a chapter of `book` starts on it: one the book has ([`has_page`]).
-fn checked_page(book: &BookMetadata, page: i64) -> Result<i64, LibraryError> {
+fn checked_page(book: &BookMetadata, page: i64) -> Result<i64, CatalogError> {
     if has_page(book, page) {
         Ok(page)
     } else {
-        Err(LibraryError::InvalidChapterPage)
+        Err(CatalogError::InvalidChapterPage)
     }
 }
 
@@ -135,7 +136,10 @@ pub async fn remove_chapter(db: Arc<Database>, chapter_id: i64) -> Result<(), Ap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDatabase;
+    use crate::{
+        error_types::LibraryError,
+        test_support::{module_error, TempDatabase},
+    };
 
     /// A book of `format` with `page_count` pages, with plain SQL; answers its id.
     fn book(temp: &TempDatabase, format: &str, page_count: Option<i64>) -> i64 {
@@ -166,8 +170,8 @@ mod tests {
 
     fn refused_page(result: Result<impl std::fmt::Debug, AppErrors>) -> bool {
         matches!(
-            result,
-            Err(AppErrors::Library(LibraryError::InvalidChapterPage))
+            module_error::<CatalogError>(&result),
+            Some(CatalogError::InvalidChapterPage)
         )
     }
 

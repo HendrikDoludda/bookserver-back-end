@@ -11,7 +11,7 @@ use super::{
     plain_text::plain_text,
     Caller, Candidate, ClearedSeries,
 };
-use crate::error_types::MetadataError;
+use crate::book_errors::MetadataError;
 
 pub const URL: &str = "https://graphql.anilist.co";
 

@@ -6,10 +6,11 @@ use std::{sync::Arc, time::SystemTime};
 use tokio::task::JoinHandle;
 
 use crate::{
+    book_errors::MetadataError,
     book_models::{BookSeriesMetadata, HandField},
     data_models::metadata_model::{CandidateMatch, MetadataCandidates},
     db::{convert_system_time_to_unix_time, Database},
-    error_types::{AppErrors, MetadataError},
+    error_types::AppErrors,
     metadata::{
         clear_with_provider,
         merge::{merge, MatchedBy, MergeMode},

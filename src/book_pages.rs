@@ -12,7 +12,7 @@ use std::{
 use imagesize::{ImageError, ImageResult, ImageSize};
 use zip::ZipArchive;
 
-use crate::{book_models::BookFormat, error_types::PageError};
+use crate::{book_errors::PageError, book_models::BookFormat};
 
 /// The largest page read out of an archive. Far above a real comic page (a 600-dpi colour scan is
 /// about 30 MB), yet small enough that a few pages at once can't exhaust a home server's memory.

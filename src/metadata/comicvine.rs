@@ -16,7 +16,7 @@ use super::{
     provider_keys::ProviderKey,
     Caller, Candidate,
 };
-use crate::error_types::MetadataError;
+use crate::book_errors::MetadataError;
 
 pub const URL: &str = "https://comicvine.gamespot.com/api";
 

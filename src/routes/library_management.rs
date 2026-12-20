@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, ops::RangeInclusive, sync::Arc};
 use rusqlite::{Connection, ToSql};
 
 use crate::{
+    book_errors::{CatalogError, MetadataError},
     book_models::{
         BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, LibraryDatabaseColumns,
         LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection, SeriesMatchKey,
@@ -15,7 +16,7 @@ use crate::{
     },
     database_related_scripts::{db_plan_to_read, db_reading_modes, db_series_scores},
     db::Database,
-    error_types::{AppErrors, DatabaseError, LibraryError, MetadataError},
+    error_types::{AppErrors, DatabaseError, LibraryError},
     metadata::providers_for,
     models::WithId,
     routes::{browse, covers},
@@ -249,7 +250,7 @@ pub async fn change_series(
         .flatten()
         .flatten();
     if years_sent.any(|year| !RELEASE_YEARS.contains(&year)) {
-        return Err(LibraryError::InvalidReleaseYears.into());
+        return Err(CatalogError::InvalidReleaseYears.into());
     }
 
     db.transact(move |conn| {
@@ -258,7 +259,7 @@ pub async fn change_series(
         let start = start_release_year.unwrap_or(stored.start_release_year);
         let end = end_release_year.unwrap_or(stored.end_release_year);
         if matches!((start, end), (Some(start), Some(end)) if start > end) {
-            return Err(LibraryError::InvalidReleaseYears.into());
+            return Err(CatalogError::InvalidReleaseYears.into());
         }
         let mut marks = stored.hand_edited.clone();
         let mut columns = Vec::new();
@@ -303,7 +304,7 @@ pub async fn delete_series(db: Arc<Database>, series_id: i64) -> Result<(), AppE
     db.transact(move |conn| {
         Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         if !Database::get_books_in_series_with_connection(conn, series_id)?.is_empty() {
-            return Err(LibraryError::SeriesNotEmpty.into());
+            return Err(CatalogError::SeriesNotEmpty.into());
         }
         Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         Ok(())
@@ -329,7 +330,7 @@ pub async fn merge_series(
         let kept = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, into_id)?;
         // The scan keeps each series to one kind, and finds an audio book's series among those.
         if Database::book_kinds_in_series_with_connection(conn, series_id, into_id)? > 1 {
-            return Err(LibraryError::MixedSeries.into());
+            return Err(CatalogError::MixedSeries.into());
         }
 
         // Before the delete below, which `books.series` (`ON DELETE RESTRICT`) would refuse.
@@ -569,7 +570,11 @@ fn library_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{metadata::MetadataProvider, models::LibraryType, test_support::TempDatabase};
+    use crate::{
+        metadata::MetadataProvider,
+        models::LibraryType,
+        test_support::{module_error, TempDatabase},
+    };
 
     fn new_library(name: &str) -> NewLibrary {
         NewLibrary {
@@ -819,8 +824,8 @@ mod tests {
         let refused = change(Some(MetadataProvider::OpenLibrary)).await;
         assert!(
             matches!(
-                refused,
-                Err(AppErrors::Metadata(MetadataError::InvalidProvider))
+                module_error::<MetadataError>(&refused),
+                Some(MetadataError::InvalidProvider)
             ),
             "a manga library has no Open Library"
         );
@@ -899,8 +904,8 @@ mod tests {
         )
         .await;
         assert!(matches!(
-            refused,
-            Err(AppErrors::Metadata(MetadataError::InvalidProvider))
+            module_error::<MetadataError>(&refused),
+            Some(MetadataError::InvalidProvider)
         ));
         let stored = temp.db.get_entry::<LibraryMetadata>(id).unwrap();
         assert_eq!(stored.library_type, LibraryType::Manga, "nothing stored");
@@ -1218,8 +1223,8 @@ mod tests {
         };
         let refused = |result: Result<(), AppErrors>| {
             matches!(
-                result,
-                Err(AppErrors::Metadata(MetadataError::SensitiveItem))
+                module_error::<MetadataError>(&result),
+                Some(MetadataError::SensitiveItem)
             )
         };
         let mark_library = |on| {
@@ -1274,8 +1279,8 @@ mod tests {
             let result = change(start, end).await;
             assert!(
                 matches!(
-                    result,
-                    Err(AppErrors::Library(LibraryError::InvalidReleaseYears))
+                    module_error::<CatalogError>(&result),
+                    Some(CatalogError::InvalidReleaseYears)
                 ),
                 "{start:?} {end:?}"
             );
@@ -1348,8 +1353,8 @@ mod tests {
 
         let refused = delete_series(temp.db.clone(), berserk).await;
         assert!(matches!(
-            refused,
-            Err(AppErrors::Library(LibraryError::SeriesNotEmpty))
+            module_error::<CatalogError>(&refused),
+            Some(CatalogError::SeriesNotEmpty)
         ));
         assert!(temp.db.get_entry::<BookSeriesMetadata>(berserk).is_ok());
         assert_eq!(linked_libraries(&temp, berserk), [library]);
@@ -1869,7 +1874,10 @@ mod tests {
         for (into_id, series_id) in [(ebooks, audio), (audio, ebooks), (ebooks, folders)] {
             let mixed = merge_series(temp.db.clone(), into_id, series_id).await;
             assert!(
-                matches!(mixed, Err(AppErrors::Library(LibraryError::MixedSeries))),
+                matches!(
+                    module_error::<CatalogError>(&mixed),
+                    Some(CatalogError::MixedSeries)
+                ),
                 "into {into_id}, merging {series_id}: {mixed:?}"
             );
         }

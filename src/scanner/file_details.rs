@@ -18,9 +18,9 @@ use zip::{result::ZipError, ZipArchive};
 
 use crate::{
     audio_tracks,
+    book_errors::{BookFileError, PageError},
     book_models::{BookFormat, ReadingDirection},
     book_pages,
-    error_types::{BookFileError, PageError},
     scanner::{
         audio_tags::{self, AudioTags, Reading},
         authors,

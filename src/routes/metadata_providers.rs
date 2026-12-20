@@ -4,11 +4,12 @@
 use std::{sync::Arc, time::SystemTime};
 
 use crate::{
+    book_errors::MetadataError,
     config::checked_contact,
     data_models::metadata_model::{MetadataContact, ProviderSummary},
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
-    error_types::{AppErrors, MetadataError},
+    error_types::AppErrors,
     metadata::{
         provider_keys::{ProviderKey, ProviderKeyCipher},
         provider_list, MetadataProvider, MetadataProviders,

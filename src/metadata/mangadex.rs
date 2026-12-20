@@ -13,7 +13,7 @@ use super::{
     plain_text::markdown_text,
     Caller, Candidate, ClearedSeries,
 };
-use crate::error_types::MetadataError;
+use crate::book_errors::MetadataError;
 
 pub const URL: &str = "https://api.mangadex.org";
 

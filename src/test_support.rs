@@ -24,7 +24,7 @@ use lofty::{
     tag::{ItemKey, ItemValue, Tag, TagExt, TagItem, TagType},
 };
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tracing::{instrument::WithSubscriber, subscriber::NoSubscriber, Dispatch, Subscriber};
 use uuid::Uuid;
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -35,6 +35,7 @@ use crate::{
         db::{configure, Database},
         migrations, translation_seed,
     },
+    error_types::{AppErrors, ModuleError, INTERNAL},
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     models::{EmailConfig, SmtpTls},
     routes::{
@@ -142,6 +143,36 @@ pub fn code_in(mail: &EmailInformation) -> String {
         .find_map(|line| line.strip_prefix("    "))
         .expect("the mail carries a code")
         .to_string()
+}
+
+/// The module's error `result` failed with, if it failed with one of type `E`.
+pub fn module_error<E: ModuleError>(result: &Result<impl Sized, AppErrors>) -> Option<&E> {
+    result.as_ref().err()?.module()
+}
+
+/// An answer's status and JSON body.
+pub async fn json_answer(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// Checks that each error answers with its status and `{"error": key}`.
+pub async fn assert_error_answers(cases: Vec<(AppErrors, StatusCode, &'static str)>) {
+    for (error, expected_status, expected_key) in cases {
+        let label = error.to_string();
+        let (status, body) = json_answer(error.into_response()).await;
+        assert_eq!(status, expected_status, "{label}");
+        assert_eq!(body, json!({ "error": expected_key }), "{label}");
+    }
+}
+
+/// Checks that each error answers 500 `internal_error`, which tells nothing of its detail.
+pub async fn assert_internal_answers(cases: Vec<AppErrors>) {
+    let (status, key) = INTERNAL;
+    assert_error_answers(cases.into_iter().map(|err| (err, status, key)).collect()).await;
 }
 
 /// Runs `f` and answers everything it logged through `tracing` on this thread, as plain text.

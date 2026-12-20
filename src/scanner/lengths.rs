@@ -4,7 +4,7 @@
 
 use quick_xml::{escape::resolve_predefined_entity, events::Event, Reader};
 
-use crate::error_types::BookFileError;
+use crate::book_errors::BookFileError;
 
 /// The most of a book's chapters read in all, bounding the time one book can take: many times the
 /// text of the longest novels.

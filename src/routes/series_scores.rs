@@ -5,11 +5,12 @@ use std::{ops::RangeInclusive, sync::Arc};
 use rusqlite::Connection;
 
 use crate::{
+    book_errors::ScoreError,
     book_models::BookSeriesMetadata,
     data_models::books_model::SeriesScores,
     database_related_scripts::db_series_scores,
     db::Database,
-    error_types::{AppErrors, DatabaseError, ScoreError},
+    error_types::{AppErrors, DatabaseError},
 };
 
 const SCORES: RangeInclusive<i64> = 1..=10;
@@ -67,7 +68,7 @@ pub async fn remove_score(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{insert_user, TempDatabase};
+    use crate::test_support::{insert_user, module_error, TempDatabase};
 
     struct Shelf {
         alice: i64,
@@ -185,7 +186,10 @@ mod tests {
         for score in [0, 11, -1, i64::MAX] {
             let answer = set_score(temp.db.clone(), shelf.alice, shelf.berserk, score).await;
             assert!(
-                matches!(answer, Err(AppErrors::Score(ScoreError::InvalidScore))),
+                matches!(
+                    module_error::<ScoreError>(&answer),
+                    Some(ScoreError::InvalidScore)
+                ),
                 "{score}: {answer:?}"
             );
         }

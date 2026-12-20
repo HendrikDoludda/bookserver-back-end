@@ -32,10 +32,11 @@ use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
+    book_errors::MetadataError,
     book_models::BookSeriesMetadata,
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
-    error_types::{AppErrors, MetadataError},
+    error_types::AppErrors,
     models::LibraryType,
     scanner::folder_scanner::match_key,
 };
@@ -909,7 +910,12 @@ impl MetadataProviders {
                         asked += usize::from(was_asked);
                         page
                     }
-                    Err(AppErrors::Metadata(MetadataError::CandidateNotFound)) => {
+                    Err(err)
+                        if matches!(
+                            err.module::<MetadataError>(),
+                            Some(MetadataError::CandidateNotFound)
+                        ) =>
+                    {
                         asked += 1;
                         continue;
                     }
@@ -1177,7 +1183,9 @@ mod tests {
     use crate::{
         database_related_scripts::db_metadata::LIFETIME_SECONDS,
         error_types::DatabaseError,
-        test_support::{memory_connection, test_provider_keys, ProviderStub, TempDatabase},
+        test_support::{
+            memory_connection, module_error, test_provider_keys, ProviderStub, TempDatabase,
+        },
     };
     use axum::http::StatusCode;
     use rusqlite::params;
@@ -1466,8 +1474,9 @@ mod tests {
                     &conn,
                     id,
                     Some(MetadataProvider::AniList)
-                )),
-                AppErrors::Metadata(MetadataError::InvalidProvider)
+                ))
+                .module::<MetadataError>(),
+                Some(MetadataError::InvalidProvider)
             ));
         }
         assert_eq!(
@@ -1480,8 +1489,9 @@ mod tests {
                     &conn,
                     tax,
                     Some(MetadataProvider::AniList)
-                )),
-                AppErrors::Metadata(MetadataError::SensitiveItem)
+                ))
+                .module::<MetadataError>(),
+                Some(MetadataError::SensitiveItem)
             ),
             "never tells which providers a sensitive series has"
         );
@@ -1497,8 +1507,8 @@ mod tests {
         let secret = series(&conn, "Secret", true, &[manga]);
         let invalid = |cleared| {
             matches!(
-                refusal(cleared),
-                AppErrors::Metadata(MetadataError::InvalidProvider)
+                refusal(cleared).module::<MetadataError>(),
+                Some(MetadataError::InvalidProvider)
             )
         };
 
@@ -1526,8 +1536,9 @@ mod tests {
             assert!(invalid(clear_for_volumes(&conn, letters, provider)));
         }
         assert!(matches!(
-            refusal(clear_for_volumes(&conn, secret, MetadataProvider::AniList)),
-            AppErrors::Metadata(MetadataError::SensitiveItem)
+            refusal(clear_for_volumes(&conn, secret, MetadataProvider::AniList))
+                .module::<MetadataError>(),
+            Some(MetadataError::SensitiveItem)
         ));
     }
 
@@ -1540,12 +1551,12 @@ mod tests {
         let metron = Some(MetadataProvider::Metron);
 
         assert!(matches!(
-            refusal(clear_with_provider(&conn, saga, metron)),
-            AppErrors::Metadata(MetadataError::ProviderKeyMissing)
+            refusal(clear_with_provider(&conn, saga, metron)).module::<MetadataError>(),
+            Some(MetadataError::ProviderKeyMissing)
         ));
         assert!(matches!(
-            refusal(clear_with_provider(&conn, secret, metron)),
-            AppErrors::Metadata(MetadataError::SensitiveItem)
+            refusal(clear_with_provider(&conn, secret, metron)).module::<MetadataError>(),
+            Some(MetadataError::SensitiveItem)
         ));
         let own = clear(&conn, saga).unwrap();
         assert_eq!(
@@ -1573,16 +1584,17 @@ mod tests {
         let comicvine = Some(MetadataProvider::ComicVine);
 
         assert!(matches!(
-            refusal(clear_with_provider(&conn, vinland, comicvine)),
-            AppErrors::Metadata(MetadataError::ProviderKeyMissing)
+            refusal(clear_with_provider(&conn, vinland, comicvine)).module::<MetadataError>(),
+            Some(MetadataError::ProviderKeyMissing)
         ));
         assert!(matches!(
             refusal(clear_with_provider(
                 &conn,
                 vinland,
                 Some(MetadataProvider::Metron)
-            )),
-            AppErrors::Metadata(MetadataError::InvalidProvider)
+            ))
+            .module::<MetadataError>(),
+            Some(MetadataError::InvalidProvider)
         ));
 
         db_metadata::keep_key(&conn, MetadataProvider::ComicVine, "c2VhbGVkIGtleQ==", 1).unwrap();
@@ -1759,8 +1771,8 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    refusal(clear(&conn, id)),
-                    AppErrors::Metadata(MetadataError::SensitiveItem)
+                    refusal(clear(&conn, id)).module::<MetadataError>(),
+                    Some(MetadataError::SensitiveItem)
                 ),
                 "{why}"
             );
@@ -1777,8 +1789,8 @@ mod tests {
 
         for id in [loose, novel] {
             assert!(matches!(
-                refusal(clear(&conn, id)),
-                AppErrors::Metadata(MetadataError::NoProvider)
+                refusal(clear(&conn, id)).module::<MetadataError>(),
+                Some(MetadataError::NoProvider)
             ));
         }
     }
@@ -2036,8 +2048,8 @@ mod tests {
                 .fetch(&temp.db, &berserk, "1", Caller::Admin, Kept::Use, at(T))
                 .await;
             assert!(matches!(
-                result,
-                Err(AppErrors::Metadata(MetadataError::CandidateNotFound))
+                module_error::<MetadataError>(&result),
+                Some(MetadataError::CandidateNotFound)
             ));
         }
         assert_eq!(missing.requests().len(), 2, "asked again each time");

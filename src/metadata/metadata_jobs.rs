@@ -6,12 +6,12 @@ use std::{future::Future, sync::Arc, time::SystemTime};
 use tokio::sync::watch;
 
 use crate::{
+    book_errors::MetadataError,
     data_models::metadata_model::{
         BulkPassMode, BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus,
         FinishedBulkPass, RunningBulkPass,
     },
     db::convert_system_time_to_unix_time,
-    error_types::MetadataError,
 };
 
 /// The handle to the bulk pass. Its clones share the pass and its status.

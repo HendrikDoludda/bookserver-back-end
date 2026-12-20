@@ -4,7 +4,7 @@
 use std::fmt;
 
 use super::MetadataProvider;
-use crate::{error_types::MetadataError, sealed::Sealer};
+use crate::{book_errors::MetadataError, sealed::Sealer};
 
 // Changing the string makes every stored key unreadable.
 const KEY_CONTEXT: &str = "bookserver_backend 2026-11-30 metadata provider keys at rest";

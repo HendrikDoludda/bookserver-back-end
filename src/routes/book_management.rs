@@ -7,10 +7,11 @@ use std::sync::Arc;
 use rusqlite::ToSql;
 
 use crate::{
+    book_errors::CatalogError,
     book_models::{BookDatabaseColumns, BookFormat, BookMetadata, HandField, UNKNOWN_AUTHOR},
     data_models::books_model::{BookChanges, BookDetails},
     db::Database,
-    error_types::{AppErrors, LibraryError},
+    error_types::AppErrors,
     metadata::merge::stored_tags,
     routes::browse,
     scanner::{authors, descriptions, titles},
@@ -57,7 +58,7 @@ fn checked(changes: BookChanges) -> Result<Checked, AppErrors> {
     {
         return Err(AppErrors::InvalidRequest);
     }
-    let invalid = || AppErrors::from(LibraryError::InvalidBookDetails);
+    let invalid = || AppErrors::from(CatalogError::InvalidBookDetails);
     let within = |text: Option<String>, max_chars: usize| -> Result<Option<String>, AppErrors> {
         match text {
             Some(text) if text.chars().count() > max_chars => Err(invalid()),
@@ -115,12 +116,12 @@ fn stored_authors(names: Vec<String>) -> Result<Option<String>, AppErrors> {
             continue;
         }
         if name.chars().count() > authors::MAX_NAME_CHARS {
-            return Err(LibraryError::InvalidBookDetails.into());
+            return Err(CatalogError::InvalidBookDetails.into());
         }
         kept.push(name);
     }
     if kept.len() > authors::MOST_AUTHORS {
-        return Err(LibraryError::InvalidBookDetails.into());
+        return Err(CatalogError::InvalidBookDetails.into());
     }
     Ok((!kept.is_empty()).then(|| kept.join(", ")))
 }
@@ -132,7 +133,7 @@ fn checked_tags(tags: Vec<String>) -> Result<Option<String>, AppErrors> {
     };
     let kept: Vec<&str> = stored.split(',').collect();
     if kept.len() > MOST_TAGS || kept.iter().any(|tag| tag.chars().count() > MAX_TAG_CHARS) {
-        return Err(LibraryError::InvalidBookDetails.into());
+        return Err(CatalogError::InvalidBookDetails.into());
     }
     Ok(Some(stored))
 }
@@ -225,7 +226,7 @@ pub async fn change_book(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDatabase;
+    use crate::test_support::{module_error, TempDatabase};
 
     fn texts(list: &[&str]) -> Vec<String> {
         list.iter().map(|text| text.to_string()).collect()
@@ -233,8 +234,8 @@ mod tests {
 
     fn rejected(changes: BookChanges) -> bool {
         matches!(
-            checked(changes),
-            Err(AppErrors::Library(LibraryError::InvalidBookDetails))
+            module_error::<CatalogError>(&checked(changes)),
+            Some(CatalogError::InvalidBookDetails)
         )
     }
 
@@ -711,8 +712,8 @@ mod tests {
         };
         let refused = change_book(temp.db.clone(), 1, book, past_limit).await;
         assert!(matches!(
-            refused,
-            Err(AppErrors::Library(LibraryError::InvalidBookDetails))
+            module_error::<CatalogError>(&refused),
+            Some(CatalogError::InvalidBookDetails)
         ));
         let book = stored(&temp, book);
         assert_eq!(book.author, "Kentaro Miura", "nothing of it is stored");

@@ -6,7 +6,7 @@ use reqwest::{Client, Url};
 
 use super::{http, MetadataProvider};
 use crate::{
-    error_types::FetchedCoverError,
+    book_errors::FetchedCoverError,
     scanner::cover_image_retriever::{Covers, NamingGuard},
 };
 

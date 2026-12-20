@@ -27,7 +27,7 @@ use lofty::{
 use tracing::warn;
 
 use super::mp4_chapters;
-use crate::error_types::BookFileError;
+use crate::book_errors::BookFileError;
 
 /// The most chapters one file's are read.
 // A long audio book marks a few hundred; a crafted file could mark millions.

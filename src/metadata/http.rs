@@ -13,7 +13,7 @@ use super::{
     contact::Contact, provider_keys::ProviderKey, rate_limit::RateLimit, Caller, KeyPlacement,
     MetadataProvider,
 };
-use crate::error_types::MetadataError;
+use crate::book_errors::MetadataError;
 
 /// Long enough for a slow provider, short enough that an admin isn't kept waiting on a dead one.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

@@ -15,7 +15,7 @@ use quick_xml::{
 };
 use zip::ZipArchive;
 
-use crate::{book_pages, error_types::BookFileError};
+use crate::{book_errors::BookFileError, book_pages};
 
 /// Where every EPUB names its package document.
 const CONTAINER: &str = "META-INF/container.xml";
@@ -416,7 +416,7 @@ fn entry_name(package: &str, href: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::{
-        error_types::PageError,
+        book_errors::PageError,
         test_support::{package_document, TempDir},
     };
 

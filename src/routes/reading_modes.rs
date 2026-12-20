@@ -5,10 +5,11 @@ use std::sync::Arc;
 use rusqlite::Connection;
 
 use crate::{
+    book_errors::ReadingModeError,
     book_models::{BookFormat, BookMetadata, BookSeriesMetadata, LibraryMetadata, ReadingMode},
     database_related_scripts::db_reading_modes::{self, SeriesLibrary},
     db::Database,
-    error_types::{AppErrors, DatabaseError, ReadingModeError},
+    error_types::{AppErrors, DatabaseError},
     models::LibraryType,
 };
 
@@ -128,7 +129,7 @@ mod tests {
     use super::*;
     use crate::{
         book_models::{BookLanguage, HandEdited, ReadingDirection},
-        test_support::{insert_user, memory_connection, TempDatabase},
+        test_support::{insert_user, memory_connection, module_error, TempDatabase},
     };
 
     fn insert_series(conn: &Connection, name: &str) -> i64 {
@@ -465,8 +466,8 @@ mod tests {
         let answer = set_library_mode(Arc::clone(&temp.db), alice, library, "sideways").await;
         assert!(
             matches!(
-                answer,
-                Err(AppErrors::ReadingMode(ReadingModeError::InvalidReadingMode))
+                module_error::<ReadingModeError>(&answer),
+                Some(ReadingModeError::InvalidReadingMode)
             ),
             "{answer:?}"
         );
@@ -517,8 +518,8 @@ mod tests {
             let answer = set_mode(Arc::clone(&temp.db), alice, series, name).await;
             assert!(
                 matches!(
-                    answer,
-                    Err(AppErrors::ReadingMode(ReadingModeError::InvalidReadingMode))
+                    module_error::<ReadingModeError>(&answer),
+                    Some(ReadingModeError::InvalidReadingMode)
                 ),
                 "{name:?}: {answer:?}"
             );

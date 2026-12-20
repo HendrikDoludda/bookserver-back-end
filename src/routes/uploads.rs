@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::{
     audio_tracks,
+    book_errors::UploadError,
     book_models::{BookDatabaseColumns, BookFormat, BookMetadata, BookSeriesMetadata, ParsedName},
     book_pages::{self, natural_order},
     data_models::{
@@ -37,7 +38,7 @@ use crate::{
     },
     database_related_scripts::{db::checked_unix_time, db_upload_staging},
     db::Database,
-    error_types::{AppErrors, UploadError},
+    error_types::AppErrors,
     models::{Directory, QuerySeparator},
     scanner::{
         comic_info,
@@ -2689,8 +2690,10 @@ mod tests {
 
     /// The key the API answers `error` with, for the errors a preview or a folder list returns.
     fn key_of(error: AppErrors) -> &'static str {
+        if let Some(error) = error.module::<UploadError>() {
+            return error.key();
+        }
         match error {
-            AppErrors::Upload(error) => error.key(),
             AppErrors::Database(crate::error_types::DatabaseError::EntryNotFound) => "not_found",
             AppErrors::InvalidRequest => "invalid_request",
             other => panic!("unexpected: {other}"),

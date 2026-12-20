@@ -12,8 +12,9 @@ use super::{
     MetadataProviders,
 };
 use crate::{
+    book_errors::MetadataError,
     db::Database,
-    error_types::{AppErrors, DatabaseError, MetadataError},
+    error_types::{AppErrors, DatabaseError},
 };
 
 /// What a series' volumes are asked for, by number, each once, smallest first: the volumes of its
@@ -139,7 +140,7 @@ async fn cleared_for_volumes(
         .await?;
     match cleared {
         Ok(cleared) => Ok(Some(cleared)),
-        Err(AppErrors::Metadata(_)) => Ok(None),
+        Err(err) if err.module::<MetadataError>().is_some() => Ok(None),
         Err(err) => Err(err),
     }
 }
@@ -157,16 +158,19 @@ impl Described {
         let name = provider.as_str();
         let details = match asked {
             Ok(details) => details,
-            Err(AppErrors::Metadata(err)) => {
-                tracing::warn!(
-                    "The volumes of series {series_id} couldn't be described by {name}: {err}"
-                );
-                if fails_every_lookup(&err) {
-                    self.failed.push(provider);
+            Err(err) => match err.module::<MetadataError>() {
+                Some(refusal) => {
+                    tracing::warn!(
+                        "The volumes of series {series_id} couldn't be described by {name}: \
+                         {refusal}"
+                    );
+                    if fails_every_lookup(refusal) {
+                        self.failed.push(provider);
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            Err(err) => return Err(err),
+                None => return Err(err),
+            },
         };
         if details.is_empty() {
             return Ok(());

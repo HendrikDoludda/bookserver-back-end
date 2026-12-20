@@ -11,9 +11,9 @@ use tracing::warn;
 
 use crate::{
     audio_tracks,
+    book_errors::TrackError,
     book_models::BookFormat,
     data_models::books_model::{BookTracks, TrackChapter, TrackSummary},
-    error_types::TrackError,
     scanner::audio_tags::{self, chapter_name, AudioTags, Chapter, Reading, MAX_CHAPTERS},
 };
 

@@ -14,7 +14,7 @@ use super::{
     plain_text::tidy,
     Caller, Candidate, ClearedSeries,
 };
-use crate::{error_types::MetadataError, models::LibraryType};
+use crate::{book_errors::MetadataError, models::LibraryType};
 
 pub const URL: &str = "https://www.wikidata.org";
 

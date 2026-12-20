@@ -21,13 +21,14 @@ use super::{
     MetadataProviders, TitleMatch,
 };
 use crate::{
+    book_errors::MetadataError,
     book_models::LibraryMetadata,
     data_models::metadata_model::{
         BulkPassMode, BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus,
     },
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
-    error_types::{AppErrors, DatabaseError, MetadataError},
+    error_types::{AppErrors, DatabaseError},
     routes::covers::series_cover,
     scanner::cover_image_retriever::Covers,
 };
@@ -224,17 +225,19 @@ async fn look_up(
 
 /// What a lookup that failed with `err` came to.
 fn outcome_of(err: AppErrors) -> SeriesOutcome {
-    match err {
-        AppErrors::Metadata(MetadataError::SensitiveItem) => SeriesOutcome::Sensitive,
-        AppErrors::Metadata(MetadataError::NoProvider) => SeriesOutcome::NoProvider,
-        AppErrors::Metadata(MetadataError::ProviderKeyMissing) => SeriesOutcome::KeyMissing,
-        AppErrors::Database(DatabaseError::EntryNotFound) => SeriesOutcome::Skipped,
+    match err.module::<MetadataError>() {
+        Some(MetadataError::SensitiveItem) => SeriesOutcome::Sensitive,
+        Some(MetadataError::NoProvider) => SeriesOutcome::NoProvider,
+        Some(MetadataError::ProviderKeyMissing) => SeriesOutcome::KeyMissing,
         // A refused key fails every lookup alike, so it gives the provider up as a failure does.
-        AppErrors::Metadata(
+        Some(
             MetadataError::RateLimited { .. }
             | MetadataError::ProviderUnavailable
             | MetadataError::ProviderKeyRefused,
         ) => SeriesOutcome::ProviderFailed,
+        None if matches!(err, AppErrors::Database(DatabaseError::EntryNotFound)) => {
+            SeriesOutcome::Skipped
+        }
         _ => SeriesOutcome::Failed,
     }
 }
@@ -246,7 +249,14 @@ where
     Ask: Future<Output = Result<T, AppErrors>>,
 {
     match ask().await {
-        Err(AppErrors::Metadata(MetadataError::RateLimited { .. })) => ask().await,
+        Err(err)
+            if matches!(
+                err.module::<MetadataError>(),
+                Some(MetadataError::RateLimited { .. })
+            ) =>
+        {
+            ask().await
+        }
         answered => answered,
     }
 }
@@ -463,8 +473,8 @@ mod tests {
         data_models::metadata_model::FinishedBulkPass,
         metadata::{provider_keys::ProviderKey, MetadataProvider},
         test_support::{
-            capture_logs_of, encoded_image, memory_connection, test_provider_keys, ProviderStub,
-            TempDatabase,
+            capture_logs_of, encoded_image, memory_connection, module_error, test_provider_keys,
+            ProviderStub, TempDatabase,
         },
     };
 
@@ -905,12 +915,12 @@ mod tests {
             BulkPassScope::Library(manga)
         );
         assert!(matches!(
-            library_scope(&conn, private),
-            Err(AppErrors::Metadata(MetadataError::SensitiveItem))
+            module_error::<MetadataError>(&library_scope(&conn, private)),
+            Some(MetadataError::SensitiveItem)
         ));
         assert!(matches!(
-            library_scope(&conn, documents),
-            Err(AppErrors::Metadata(MetadataError::NoProvider))
+            module_error::<MetadataError>(&library_scope(&conn, documents)),
+            Some(MetadataError::NoProvider)
         ));
         assert!(matches!(
             library_scope(&conn, 999),

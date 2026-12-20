@@ -7,11 +7,12 @@ use std::{collections::HashMap, sync::Arc};
 use rusqlite::Connection;
 
 use crate::{
+    book_errors::CatalogError,
     book_models::{BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns},
     data_models::books_model::{BookListQuery, CheckpointChanges, NewCheckpoint},
     database_related_scripts::db_checkpoints,
     db::Database,
-    error_types::{AppErrors, DatabaseError, LibraryError},
+    error_types::{AppErrors, DatabaseError},
     models::{QuerySeparator, WithId},
     routes::{
         book_chapters::{has_page, is_flowing},
@@ -25,13 +26,13 @@ const MAX_DESCRIPTION_CHARS: usize = 300;
 
 /// `description` as a checkpoint keeps it: trimmed, none when that leaves nothing, and at most 300
 /// characters.
-fn checked_description(description: Option<String>) -> Result<Option<String>, LibraryError> {
+fn checked_description(description: Option<String>) -> Result<Option<String>, CatalogError> {
     let Some(text) = description else {
         return Ok(None);
     };
     let text = text.trim();
     if text.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(LibraryError::InvalidCheckpointDescription);
+        return Err(CatalogError::InvalidCheckpointDescription);
     }
     Ok((!text.is_empty()).then(|| text.to_string()))
 }
@@ -43,7 +44,7 @@ fn checked_place(
     book: &BookMetadata,
     position: i64,
     total: Option<i64>,
-) -> Result<(i64, Option<i64>), LibraryError> {
+) -> Result<(i64, Option<i64>), CatalogError> {
     let fits = if is_flowing(book) {
         total.is_some_and(|total| (0..total).contains(&position))
     } else {
@@ -52,7 +53,7 @@ fn checked_place(
     if fits {
         Ok((position, total))
     } else {
-        Err(LibraryError::InvalidCheckpointPosition)
+        Err(CatalogError::InvalidCheckpointPosition)
     }
 }
 
@@ -65,7 +66,7 @@ fn check_parent(
     book: &BookMetadata,
     parent_id: i64,
 ) -> Result<(), AppErrors> {
-    let refused = || Err(LibraryError::InvalidCheckpointParent.into());
+    let refused = || Err(CatalogError::InvalidCheckpointParent.into());
     if id == Some(parent_id) {
         return refused();
     }
@@ -261,7 +262,7 @@ pub async fn remove_checkpoint(db: Arc<Database>, id: i64) -> Result<(), AppErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDatabase;
+    use crate::{error_types::LibraryError, test_support::TempDatabase};
 
     /// A series named `name`, with plain SQL; answers its id.
     fn series(temp: &TempDatabase, name: &str) -> i64 {
@@ -320,8 +321,12 @@ mod tests {
             .id
     }
 
-    fn refused(result: Result<impl std::fmt::Debug, AppErrors>, error: LibraryError) -> bool {
-        matches!(result, Err(AppErrors::Library(refusal)) if refusal.to_string() == error.to_string())
+    fn refused(
+        result: Result<impl std::fmt::Debug, AppErrors>,
+        error: impl Into<AppErrors>,
+    ) -> bool {
+        let error: AppErrors = error.into();
+        matches!(result, Err(refusal) if refusal.to_string() == error.to_string())
     }
 
     fn not_found(result: Result<impl std::fmt::Debug, AppErrors>) -> bool {
@@ -397,7 +402,7 @@ mod tests {
         assert!(text(&"é".repeat(300)).is_ok(), "characters, not bytes");
         assert!(matches!(
             text(&"a".repeat(301)),
-            Err(LibraryError::InvalidCheckpointDescription)
+            Err(CatalogError::InvalidCheckpointDescription)
         ));
     }
 
@@ -434,12 +439,12 @@ mod tests {
         ));
         assert!(refused(
             add_checkpoint(temp.db.clone(), volume, new("Eclipse", 200, None)).await,
-            LibraryError::InvalidCheckpointPosition
+            CatalogError::InvalidCheckpointPosition
         ));
         let audio = book(&temp, "audio", None, None, None);
         assert!(refused(
             add_checkpoint(temp.db.clone(), audio, new("Heard", 0, None)).await,
-            LibraryError::InvalidCheckpointPosition
+            CatalogError::InvalidCheckpointPosition
         ));
         assert!(not_found(
             add_checkpoint(temp.db.clone(), volume + 99, new("Eclipse", 0, None)).await
@@ -475,7 +480,7 @@ mod tests {
                 refused(
                     add_checkpoint(temp.db.clone(), book_id, new("Eclipse", 0, Some(parent_id)))
                         .await,
-                    LibraryError::InvalidCheckpointParent
+                    CatalogError::InvalidCheckpointParent
                 ),
                 "under {parent_id} in {book_id}"
             );
@@ -565,7 +570,7 @@ mod tests {
                 ..CheckpointChanges::default()
             })
             .await,
-            LibraryError::InvalidCheckpointParent
+            CatalogError::InvalidCheckpointParent
         ));
         assert!(refused(
             change_checkpoint(
@@ -577,7 +582,7 @@ mod tests {
                 }
             )
             .await,
-            LibraryError::InvalidCheckpointParent
+            CatalogError::InvalidCheckpointParent
         ));
         assert!(refused(
             change(CheckpointChanges {
@@ -585,7 +590,7 @@ mod tests {
                 ..CheckpointChanges::default()
             })
             .await,
-            LibraryError::InvalidCheckpointPosition
+            CatalogError::InvalidCheckpointPosition
         ));
         assert!(refused(
             change(CheckpointChanges {
@@ -593,7 +598,7 @@ mod tests {
                 ..CheckpointChanges::default()
             })
             .await,
-            LibraryError::InvalidCheckpointDescription
+            CatalogError::InvalidCheckpointDescription
         ));
         for changes in [
             CheckpointChanges::default(),
