@@ -1,0 +1,49 @@
+[package]
+name = "bookserver_books"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The fixtures in `test_support.rs`, for the server's tests; they build on the core's and audio's.
+test-support = ["bookserver_core/test-support", "bookserver_audio/test-support"]
+
+[dependencies]
+bookserver_core.workspace = true
+bookserver_audio.workspace = true
+axum.workspace = true
+tokio.workspace = true
+futures.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+walkdir.workspace = true
+rusqlite.workspace = true
+regex.workspace = true
+blake3.workspace = true
+once_cell.workspace = true
+thiserror.workspace = true
+natord.workspace = true
+pdfium-render.workspace = true
+# Only the JPEG encoder a PDF's rendered first page needs: `guess_format` reads a table of magic
+# bytes without any codec, and no picture is ever decoded.
+image = { workspace = true, features = ["jpeg"] }
+imagesize.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+percent-encoding.workspace = true
+uuid.workspace = true
+unicode-normalization.workspace = true
+reqwest.workspace = true
+fs4.workspace = true
+
+[dev-dependencies]
+bookserver_core = { workspace = true, features = ["test-support"] }
+bookserver_audio = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+flate2.workspace = true
+# The encoders tests make their pictures with, BMP and TIFF among them as what no cover is kept as.
+image = { workspace = true, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+# Books' tests describe an audio file's tags with lofty's keys.
+lofty.workspace = true

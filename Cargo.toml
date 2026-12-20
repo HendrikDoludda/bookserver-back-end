@@ -1,11 +1,20 @@
-[package]
-name = "bookserver_backend"
+[workspace]
+members = ["crates/*"]
+# Every crate, so a plain `cargo build`, `cargo test` or `cargo clippy` covers the whole server.
+default-members = [".", "crates/*"]
+
+[workspace.package]
 version = "0.1.15"
 edition = "2021"
 license = "MIT"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+bookserver_core = { path = "crates/core" }
+bookserver_audio = { path = "crates/audio" }
+bookserver_books = { path = "crates/books" }
+bookserver_video = { path = "crates/video" }
+
 axum = "0.8.9"
 # `axum::serve` has no TLS, no time limits on a connection and no stop for a signal.
 axum-server = { version = "0.9.0", features = ["tls-rustls"] }
@@ -39,9 +48,8 @@ natord = "1.0.9"
 # The PDFium binary must be this API build or newer; with `pdfium_latest`, a crate update can
 # demand functions an installed binary lacks, which panics only when a PDF is scanned.
 pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfium_7543", "image_latest", "thread_safe"] }
-# Only the JPEG encoder a PDF's rendered first page needs: `guess_format` reads a table of magic
-# bytes without any codec, and no picture is ever decoded.
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+# Each crate names the codecs it needs: no picture format is parsed that nothing asked for.
+image = { version = "0.25.10", default-features = false }
 # Only the formats a page can be (`page_media_type`), so no other parser runs on a book's files.
 imagesize = { version = "0.15.0", default-features = false, features = ["jpeg", "png", "webp"] }
 zip = "9.9.0"
@@ -62,6 +70,25 @@ fs4 = "1.1.1"
 # Without `id3v2_compression_support`: zlib-compressed ID3v2 frames are rare, and their inflater
 # would be one more parser run on untrusted files.
 lofty = { version = "0.26.0", default-features = false }
+flate2 = "1.1.9"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+
+[package]
+name = "bookserver_backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bookserver_core.workspace = true
+bookserver_books.workspace = true
+bookserver_video.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
 
 # Unoptimised, Argon2 takes seconds per hash and a debug scan times the compiler's output rather
 # than the scanner; the project's own code stays unoptimised, so it still debugs well.
@@ -69,9 +96,8 @@ lofty = { version = "0.26.0", default-features = false }
 opt-level = 3
 
 [dev-dependencies]
-tokio = { version = "1.53.1", features = ["full", "test-util"] }
-flate2 = "1.1.9"
-# The encoders tests make their pictures with, BMP and TIFF among them as what no cover is kept as.
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
-rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
-
+bookserver_core = { workspace = true, features = ["test-support"] }
+bookserver_books = { workspace = true, features = ["test-support"] }
+bookserver_video = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true

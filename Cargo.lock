@@ -330,10 +330,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookserver_audio"
+version = "0.1.15"
+dependencies = [
+ "bookserver_core",
+ "image",
+ "lofty",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "bookserver_backend"
 version = "0.1.15"
 dependencies = [
  "anyhow",
+ "axum",
+ "bookserver_books",
+ "bookserver_core",
+ "bookserver_video",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "bookserver_books"
+version = "0.1.15"
+dependencies = [
+ "axum",
+ "blake3",
+ "bookserver_audio",
+ "bookserver_core",
+ "flate2",
+ "fs4",
+ "futures",
+ "image",
+ "imagesize",
+ "lofty",
+ "natord",
+ "once_cell",
+ "pdfium-render",
+ "percent-encoding",
+ "quick-xml",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "uuid",
+ "walkdir",
+ "zip",
+]
+
+[[package]]
+name = "bookserver_core"
+version = "0.1.15"
+dependencies = [
  "argon2",
  "axum",
  "axum-server",
@@ -342,20 +400,12 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "directories",
- "flate2",
- "fs4",
  "futures",
  "hex",
  "image",
- "imagesize",
- "lofty",
  "mail-send",
- "natord",
  "notify",
  "once_cell",
- "pdfium-render",
- "percent-encoding",
- "quick-xml",
  "r2d2",
  "r2d2_sqlite",
  "rand 0.10.5",
@@ -377,7 +427,21 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "walkdir",
- "zip",
+]
+
+[[package]]
+name = "bookserver_video"
+version = "0.1.15"
+dependencies = [
+ "axum",
+ "bookserver_core",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "uuid",
 ]
 
 [[package]]

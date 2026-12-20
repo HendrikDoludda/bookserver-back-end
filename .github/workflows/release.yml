@@ -34,7 +34,7 @@ jobs:
       - run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
-      - run: cargo test --locked
+      - run: cargo test --workspace --locked
 
   # Fails when a crate in Cargo.lock has a RustSec advisory; Cargo.lock is the same on every OS, so once is enough.
   audit:
@@ -127,7 +127,7 @@ jobs:
           persist-credentials: false
       - name: The tag matches Cargo.toml's version
         run: |
-          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[0].version')
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[] | select(.name == "bookserver_backend") | .version')
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "The tag $GITHUB_REF_NAME doesn't match Cargo.toml's version $version" >&2
             exit 1

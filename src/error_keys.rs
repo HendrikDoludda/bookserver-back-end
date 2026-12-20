@@ -1,13 +1,15 @@
 use std::collections::BTreeSet;
 
-use crate::{book_errors, database_related_scripts::translation_seed, error_types, video_errors};
+use bookserver_books::book_errors;
+use bookserver_core::{error_types, test_support::shipped_text_names};
+use bookserver_video::video_errors;
 
 #[test]
 fn the_english_error_texts_cover_exactly_the_keys_the_api_answers() {
     let cases = [
-        error_types::tests::client_error_cases(),
-        book_errors::tests::client_error_cases(),
-        video_errors::tests::client_error_cases(),
+        error_types::client_error_cases(),
+        book_errors::client_error_cases(),
+        video_errors::client_error_cases(),
     ];
     let mut answered: BTreeSet<&str> = cases.iter().flatten().map(|(_, _, key)| *key).collect();
     // Answered outside the error enums: every 500, and the router's own answers (`helpers.rs`).
@@ -18,12 +20,7 @@ fn the_english_error_texts_cover_exactly_the_keys_the_api_answers() {
         "not_implemented",
     ]);
 
-    let catalog = translation_seed::shipped().unwrap();
-    let texts: BTreeSet<&str> = catalog
-        .keys
-        .keys()
-        .filter(|key| key.namespace == "errors")
-        .map(|key| key.name.as_str())
-        .collect();
+    let texts = shipped_text_names("errors");
+    let answered: BTreeSet<String> = answered.into_iter().map(str::to_string).collect();
     assert_eq!(texts, answered);
 }

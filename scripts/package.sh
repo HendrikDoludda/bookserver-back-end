@@ -57,7 +57,7 @@ for file in index.html assets/fonts/noto/OFL.txt; do
 done
 
 metadata=$(cargo metadata --format-version 1 --no-deps --locked)
-version=$(json '.packages[0].version' <<<"$metadata")
+version=$(json '.packages[] | select(.name == "bookserver_backend") | .version' <<<"$metadata")
 target_dir=$(unix_path "$(json '.target_directory' <<<"$metadata")")
 name="bookserver-server-$version-$platform"
 dist="$target_dir/dist"

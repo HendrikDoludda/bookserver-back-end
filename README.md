@@ -49,9 +49,13 @@ that signing up or logging in answers:
 curl -H "Authorization: Bearer <session_token>" http://localhost:8080/api/v1/libraries
 ```
 
-Errors answer `{"error": "<key>"}` with a matching status code. Every route is listed in
-`set_up_routes` in [src/routes/api_routes.rs](src/routes/api_routes.rs); the handlers live in
-[src/routes/api_caller/](src/routes/api_caller/).
+Errors answer `{"error": "<key>"}` with a matching status code. The core's routes are listed
+in `core_routes` in [crates/core/src/routes/api_routes.rs](crates/core/src/routes/api_routes.rs),
+each module's in its module file ([crates/books/src/book_module.rs](crates/books/src/book_module.rs),
+[crates/video/src/video_module.rs](crates/video/src/video_module.rs)); the handlers live in
+[crates/core/src/routes/api_caller/](crates/core/src/routes/api_caller/),
+[crates/books/src/routes/api_caller/](crates/books/src/routes/api_caller/) and
+[crates/video/src/routes/api_caller/](crates/video/src/routes/api_caller/).
 
 ## Highlights
 

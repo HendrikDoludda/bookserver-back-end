@@ -2,13 +2,11 @@
 
 use std::sync::Arc;
 
-use crate::{
-    book_module::BooksModule,
-    modules::{ModuleConflict, Modules},
-    video_module::VideoModule,
-};
 #[cfg(test)]
 use axum::Router;
+use bookserver_books::book_module::BooksModule;
+use bookserver_core::modules::{ModuleConflict, Modules};
+use bookserver_video::video_module::VideoModule;
 
 /// The modules compiled into the server.
 pub fn server_modules(books: BooksModule, video: VideoModule) -> Result<Modules, ModuleConflict> {
@@ -18,12 +16,10 @@ pub fn server_modules(books: BooksModule, video: VideoModule) -> Result<Modules,
 /// The whole app as the server builds it, for route tests: books' parts from `state`, and video
 /// with rooms of its own.
 #[cfg(test)]
-pub(crate) fn test_app(state: crate::book_module::BooksState) -> Router {
-    use crate::{
-        app_state::CoreState,
-        book_module::BooksState,
-        routes::{api_routes::app, watch_rooms::WatchRooms},
-    };
+pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Router {
+    use bookserver_books::book_module::BooksState;
+    use bookserver_core::{app_state::CoreState, routes::api_routes::app};
+    use bookserver_video::routes::watch_rooms::WatchRooms;
     let BooksState {
         core,
         provider_keys,
@@ -43,14 +39,17 @@ mod tests {
     use axum::http::StatusCode;
 
     use super::*;
-    use crate::{
-        app_state::CoreState,
+    use bookserver_books::{
         book_module::BooksState,
         metadata::MetadataProviders,
+        test_support::{test_provider_keys, BooksDatabase},
+    };
+    use bookserver_core::{
+        app_state::CoreState,
         routes::{api_routes::app, email_helper::Mailer},
         test_support::{
-            add_session, authorized, bare, call, insert_user, json, logged_in, test_provider_keys,
-            unix_now, unused_port, TempDatabase,
+            add_session, authorized, bare, call, insert_user, json, logged_in, unix_now,
+            unused_port, TempDatabase,
         },
     };
 
@@ -326,12 +325,9 @@ mod tests {
 
     #[tokio::test]
     async fn each_guarded_route_is_answered_by_the_core_or_by_its_own_module_only() {
-        use crate::{
-            book_module::BooksModule,
-            modules::{Module, Modules},
-            routes::watch_rooms::WatchRooms,
-            video_module::VideoModule,
-        };
+        use bookserver_books::book_module::BooksModule;
+        use bookserver_core::modules::{Module, Modules};
+        use bookserver_video::{routes::watch_rooms::WatchRooms, video_module::VideoModule};
         use std::sync::Arc;
 
         let temp = TempDatabase::open();
@@ -380,10 +376,9 @@ mod tests {
 
     #[test]
     fn the_servers_modules_are_books_and_video_and_books_reads_every_library_type() {
-        use crate::{
-            book_module::BooksModule, metadata::metadata_jobs::MetadataJobs, models::LibraryType,
-            modules::ModuleId, routes::watch_rooms::WatchRooms, video_module::VideoModule,
-        };
+        use bookserver_books::{book_module::BooksModule, metadata::metadata_jobs::MetadataJobs};
+        use bookserver_core::{models::LibraryType, modules::ModuleId};
+        use bookserver_video::{routes::watch_rooms::WatchRooms, video_module::VideoModule};
         let metadata = MetadataProviders::at(
             &format!("http://127.0.0.1:{}", unused_port()),
             Duration::from_secs(5),

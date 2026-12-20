@@ -1,34 +1,34 @@
 use anyhow::Context;
-use bookserver_backend::app_state::CoreState;
-use bookserver_backend::book_module::BooksModule;
-use bookserver_backend::config;
-use bookserver_backend::database_related_scripts::db::checked_unix_time;
-use bookserver_backend::database_related_scripts::db_email_settings;
-use bookserver_backend::database_related_scripts::db_metadata;
-use bookserver_backend::database_related_scripts::db_users;
-use bookserver_backend::db::Database;
-use bookserver_backend::listener::{plain_http_warning, Certificate};
-use bookserver_backend::metadata::contact::Contact;
-use bookserver_backend::metadata::metadata_jobs::MetadataJobs;
-use bookserver_backend::metadata::provider_keys::ProviderKeyCipher;
-use bookserver_backend::metadata::MetadataProviders;
-use bookserver_backend::models::Directory;
-use bookserver_backend::models::{MailSource, SmtpTls};
-use bookserver_backend::routes::admin_web::PAGE_PATH;
-use bookserver_backend::routes::api_routes::start_server;
-use bookserver_backend::routes::email_helper::Mailer;
-use bookserver_backend::routes::email_settings::MailSettings;
-use bookserver_backend::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERVAL};
-use bookserver_backend::routes::registration::SetupCode;
-use bookserver_backend::routes::totp_cipher::TotpCipher;
-use bookserver_backend::routes::uploads;
-use bookserver_backend::routes::watch_rooms::{self, WatchRooms};
-use bookserver_backend::scanner::cover_image_retriever::Covers;
-use bookserver_backend::scanner::folder_watch::FolderWatch;
-use bookserver_backend::scanner::pdfium::bind_pdfium;
-use bookserver_backend::scanner::scan_jobs::ScanJobs;
 use bookserver_backend::server::server_modules;
-use bookserver_backend::video_module::VideoModule;
+use bookserver_books::book_module::BooksModule;
+use bookserver_books::database_related_scripts::db_metadata;
+use bookserver_books::metadata::contact::Contact;
+use bookserver_books::metadata::metadata_jobs::MetadataJobs;
+use bookserver_books::metadata::provider_keys::ProviderKeyCipher;
+use bookserver_books::metadata::MetadataProviders;
+use bookserver_books::routes::uploads;
+use bookserver_books::scanner::pdfium::bind_pdfium;
+use bookserver_core::app_state::CoreState;
+use bookserver_core::config;
+use bookserver_core::database_related_scripts::db::checked_unix_time;
+use bookserver_core::database_related_scripts::db_email_settings;
+use bookserver_core::database_related_scripts::db_users;
+use bookserver_core::db::Database;
+use bookserver_core::listener::{plain_http_warning, Certificate};
+use bookserver_core::models::Directory;
+use bookserver_core::models::{MailSource, SmtpTls};
+use bookserver_core::routes::admin_web::PAGE_PATH;
+use bookserver_core::routes::api_routes::start_server;
+use bookserver_core::routes::email_helper::Mailer;
+use bookserver_core::routes::email_settings::MailSettings;
+use bookserver_core::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERVAL};
+use bookserver_core::routes::registration::SetupCode;
+use bookserver_core::routes::totp_cipher::TotpCipher;
+use bookserver_core::scanner::cover_image_retriever::Covers;
+use bookserver_core::scanner::folder_watch::FolderWatch;
+use bookserver_core::scanner::scan_jobs::ScanJobs;
+use bookserver_video::routes::watch_rooms::{self, WatchRooms};
+use bookserver_video::video_module::VideoModule;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
     let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
 
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
-    let metadata_contact = config::get_metadata_contact()
+    let metadata_contact = bookserver_books::metadata::contact::get_metadata_contact()
         .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
     if email
         .as_ref()
