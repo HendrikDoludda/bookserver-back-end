@@ -44,7 +44,7 @@ use crate::{
         comic_info,
         folder_scanner::{self, match_key, parsed_name_at, series_by_title},
         folder_watch::{within, Call, FolderWatch, CALL_LIMIT},
-        lock,
+        lock, scan,
         scan_jobs::ScanJobs,
     },
 };
@@ -213,7 +213,7 @@ pub fn folder_names(folder: &str) -> Result<Vec<String>, UploadError> {
 /// on, so a library can move from any one to another.
 pub fn is_valid_new_name(name: &str) -> bool {
     (1..=MAX_NAME_BYTES).contains(&name.len())
-        && !folder_scanner::is_hidden(OsStr::new(name))
+        && !scan::is_hidden(OsStr::new(name))
         // On a drive that ignores case, a new `@EADIR` would be the NAS's hidden `@eaDir`.
         && !name.eq_ignore_ascii_case("@eaDir")
         && !name.contains(is_forbidden)
@@ -236,7 +236,7 @@ fn is_plain_visible(name: &str) -> bool {
         (components.next(), components.next()),
         (Some(Component::Normal(only)), None) if only == name
     );
-    plain && !folder_scanner::is_hidden(OsStr::new(name))
+    plain && !scan::is_hidden(OsStr::new(name))
 }
 
 /// A character no new name may hold: one a system keeps for its paths — `\ / : * ? " < > |` — a
@@ -349,7 +349,7 @@ pub fn find_folder(root: &Path, names: &[String], guarded: bool) -> Result<Folde
 fn locate(root: &Path, names: &[String], guarded: bool) -> Result<Folder, UploadError> {
     let metadata = fs::symlink_metadata(root).map_err(|_| UploadError::DirectoryUnavailable)?;
     // A write into an unplugged drive's mount point would land on the disk beneath it.
-    if !metadata.is_dir() || (guarded && !folder_scanner::holds_anything(root)) {
+    if !metadata.is_dir() || (guarded && !scan::holds_anything(root)) {
         return Err(UploadError::DirectoryUnavailable);
     }
     let mut folder = Folder {
@@ -415,7 +415,7 @@ fn visible_entries(folder: &Path) -> Result<Vec<(String, bool)>, UploadError> {
 /// An entry's name as a typed name can match it: none for a hidden entry, which the scan never
 /// reads, nor for a name that isn't UTF-8, which no typed name is.
 fn visible_name(name: OsString) -> Option<String> {
-    if folder_scanner::is_hidden(&name) {
+    if scan::is_hidden(&name) {
         return None;
     }
     name.into_string().ok()
@@ -514,7 +514,7 @@ pub fn contents_of(folder: &Path) -> Result<Contents, UploadError> {
             continue;
         };
         let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        if is_file && !folder_scanner::is_hidden(OsStr::new(&name)) {
+        if is_file && !scan::is_hidden(OsStr::new(&name)) {
             contents.books |= folder_scanner::book_format(Path::new(&name)).is_some();
             contents.tracks |= audio_tracks::is_track(&name);
             if book_pages::page_media_type(&name).is_some() {
@@ -2300,7 +2300,7 @@ mod tests {
         let covers = Covers::unmade(covers.path().to_path_buf());
         // On the blocking pool, as the scan worker runs it: it waits for the covers' lock there.
         tokio::task::spawn_blocking(move || {
-            folder_scanner::scan(
+            crate::book_module::scan_with_books(
                 &db,
                 &covers,
                 &ScanScope::All,
@@ -3229,7 +3229,7 @@ mod tests {
         let db = Arc::clone(&temp.db);
         let covers = Covers::unmade(covers.path().to_path_buf());
         let report = tokio::task::spawn_blocking(move || {
-            folder_scanner::scan(
+            crate::book_module::scan_with_books(
                 &db,
                 &covers,
                 &pending.scope,

@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     book_pages::{natural_order, page_media_type},
-    scanner::folder_scanner::is_hidden,
+    scanner::scan::is_hidden,
 };
 
 /// The extensions of a track, in any case. An `.m4b` is never a track: it is a book of its own.

@@ -1,5 +1,5 @@
-//! Books as a module of the core: today's catalog, readers, metadata and uploads, their state and
-//! their routes.
+//! Books as a module of the core: today's catalog, readers, metadata and uploads, their state,
+//! their routes and their scanner.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     app_state::CoreState,
+    data_models::scan_model::{ScanProgress, ScanReport},
     db::Database,
     error_types::AppErrors,
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
@@ -40,7 +41,14 @@ use crate::{
         uploads::{list_folders, preview_uploads, upload_file},
     },
     routes::library_management,
-    scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
+    scanner::{
+        cover_image_retriever::Covers,
+        folder_scanner,
+        folder_watch::FolderWatch,
+        heartbeat::Heartbeat,
+        scan::{ScanTarget, Scanner},
+        scan_jobs::ScanJobs,
+    },
 };
 
 /// The state of books' routes: the core's parts and books' own.
@@ -252,6 +260,24 @@ impl Module for BooksModule {
     ) -> Result<bool, AppErrors> {
         library_management::change_library_fields(conn, library_id, library_type, body)
     }
+
+    fn scanner(&self) -> Option<&dyn Scanner> {
+        Some(self)
+    }
+}
+
+impl Scanner for BooksModule {
+    fn scan(
+        &self,
+        db: &Database,
+        covers: &Covers,
+        targets: &[ScanTarget],
+        full: bool,
+        heartbeat: &Heartbeat,
+        progress: &mut dyn FnMut(ScanProgress),
+    ) -> Result<ScanReport, AppErrors> {
+        folder_scanner::scan(db, covers, targets, full, heartbeat, progress)
+    }
 }
 
 /// Books alone, its providers at a port nothing listens on, for tests that call the core's
@@ -268,6 +294,18 @@ pub(crate) fn books_modules() -> crate::modules::Modules {
         MetadataJobs::new(),
     );
     crate::modules::Modules::new(vec![Arc::new(books)]).expect("books registers")
+}
+
+/// The core's scan of `scope`, books registered: how books' scanner tests run a scan.
+#[cfg(test)]
+pub(crate) fn scan_with_books(
+    db: &Database,
+    covers: &Covers,
+    scope: &crate::data_models::scan_model::ScanScope,
+    heartbeat: &Heartbeat,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanReport, AppErrors> {
+    crate::scanner::scan::scan(db, covers, &books_modules(), scope, heartbeat, progress)
 }
 
 /// The core with books alone, as books' route tests call it.

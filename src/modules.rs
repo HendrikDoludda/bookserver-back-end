@@ -13,6 +13,7 @@ use crate::{
     app_state::CoreState,
     error_types::AppErrors,
     models::{LibraryMetadata, LibraryType, WithId},
+    scanner::scan::Scanner,
 };
 
 /// Which module a module is.
@@ -76,6 +77,11 @@ pub trait Module: Send + Sync {
         _body: &Map<String, Value>,
     ) -> Result<bool, AppErrors> {
         Ok(false)
+    }
+
+    /// This module's scanner, if it reads files of its directories.
+    fn scanner(&self) -> Option<&dyn Scanner> {
+        None
     }
 }
 

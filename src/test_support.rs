@@ -442,16 +442,21 @@ impl TempDatabase {
 
     /// The core's state on this database, with the given mailer, `TEST_SETUP_CODE`,
     /// `test_cipher()`, [`TempDatabase::covers`] as the cover folder, without PDFium, a scan
-    /// worker of its own, no directory watched, and no limit on the auth routes, whose requests
-    /// here come from no client address.
+    /// worker of its own that no module's scanner reads for, no directory watched, and no limit on
+    /// the auth routes, whose requests here come from no client address.
     pub fn core_state(&self, mailer: Mailer) -> CoreState {
+        self.core_state_scanned_by(mailer, Modules::default())
+    }
+
+    /// [`TempDatabase::core_state`], its scan worker reading through the scanners of `scanners`.
+    fn core_state_scanned_by(&self, mailer: Mailer, scanners: Modules) -> CoreState {
         let covers = Covers::in_folder(self.covers.path(), None).expect("make the cover folder");
         CoreState {
             db: Arc::clone(&self.db),
             mail: MailSettings::new(mailer, &[7; 32], None),
             setup_code: SetupCode::of(TEST_SETUP_CODE),
             totp_cipher: test_cipher(),
-            scans: ScanJobs::start(Arc::clone(&self.db), covers.clone()),
+            scans: ScanJobs::start(Arc::clone(&self.db), covers.clone(), scanners),
             covers,
             watch: FolderWatch::off(),
             auth_limits: AuthLimits::off(),
@@ -459,11 +464,12 @@ impl TempDatabase {
         }
     }
 
-    /// Books' state: [`TempDatabase::core_state`], and metadata providers at a port nothing
-    /// listens on — a test that looks something up gives its own.
+    /// Books' state: [`TempDatabase::core_state`], its scan worker reading through books' scanner,
+    /// and metadata providers at a port nothing listens on — a test that looks something up gives
+    /// its own.
     pub fn state(&self, mailer: Mailer) -> BooksState {
         BooksState {
-            core: self.core_state(mailer),
+            core: self.core_state_scanned_by(mailer, crate::book_module::books_modules()),
             provider_keys: test_provider_keys(),
             metadata: MetadataProviders::at(
                 &format!("http://127.0.0.1:{}", unused_port()),

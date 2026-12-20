@@ -113,22 +113,6 @@ async fn main() -> anyhow::Result<()> {
 
     let covers = Covers::in_folder(&data.join("covers"), bind_pdfium().map(Arc::new))
         .context("Failed to create the cover folder in the data folder")?;
-    let scans = ScanJobs::start(Arc::clone(&db), covers.clone());
-    let directories = Arc::clone(&db)
-        .read(|conn| {
-            Ok(Database::get_all_entries_with_connection::<Directory>(
-                conn,
-            )?)
-        })
-        .await
-        .context("Failed to read the added directories")?;
-    let watch = FolderWatch::start(
-        scans.clone(),
-        directories
-            .into_iter()
-            .filter(|directory| directory.data.scanned)
-            .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
-    );
 
     let contact_in_app = Arc::clone(&db)
         .read(|conn| Ok(db_metadata::stored_contact(conn)?))
@@ -150,6 +134,22 @@ async fn main() -> anyhow::Result<()> {
         VideoModule::new(watch_rooms),
     )
     .context("The compiled-in modules conflict")?;
+    let scans = ScanJobs::start(Arc::clone(&db), covers.clone(), modules.clone());
+    let directories = Arc::clone(&db)
+        .read(|conn| {
+            Ok(Database::get_all_entries_with_connection::<Directory>(
+                conn,
+            )?)
+        })
+        .await
+        .context("Failed to read the added directories")?;
+    let watch = FolderWatch::start(
+        scans.clone(),
+        directories
+            .into_iter()
+            .filter(|directory| directory.data.scanned)
+            .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
+    );
     let core = CoreState {
         db,
         mail,

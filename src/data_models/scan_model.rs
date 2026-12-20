@@ -1,7 +1,9 @@
 //! What a scan answers: the report of one run, and the status of the scan job.
 
 use std::{
+    cmp::Reverse,
     collections::BTreeSet,
+    ops::Add,
     path::{Path, PathBuf},
 };
 
@@ -42,8 +44,34 @@ pub struct ScanMeasures {
     pub slowest: Vec<SlowBook>,
 }
 
+impl ScanReport {
+    /// Adds `other`, the report of the next module's part of the same scan.
+    pub fn join(&mut self, other: ScanReport) {
+        self.added += other.added;
+        self.updated += other.updated;
+        self.unchanged += other.unchanged;
+        self.moved += other.moved;
+        self.removed += other.removed;
+        self.failures.extend(other.failures);
+        self.measures.join(other.measures);
+    }
+}
+
 impl ScanMeasures {
     pub const SLOWEST: usize = 10;
+
+    /// Adds `other`'s times and bytes, and keeps the slowest books of both.
+    fn join(&mut self, other: ScanMeasures) {
+        self.walk_ms += other.walk_ms;
+        self.hash_ms += other.hash_ms;
+        self.details_ms += other.details_ms;
+        self.store_ms += other.store_ms;
+        self.bytes_hashed += other.bytes_hashed;
+        self.slowest.extend(other.slowest);
+        // A stable sort: of two books as slow, the earlier module's stays first.
+        self.slowest.sort_by_key(|book| Reverse(book.ms));
+        self.slowest.truncate(Self::SLOWEST);
+    }
 }
 
 /// A book among a scan's slowest.
@@ -164,6 +192,22 @@ pub struct ScanProgress {
     pub unchanged: usize,
     pub moved: usize,
     pub failed: usize,
+}
+
+/// The progress of a module's part of a scan, counted on from the parts before it.
+impl Add for ScanProgress {
+    type Output = ScanProgress;
+
+    fn add(self, more: ScanProgress) -> ScanProgress {
+        ScanProgress {
+            found: self.found + more.found,
+            added: self.added + more.added,
+            updated: self.updated + more.updated,
+            unchanged: self.unchanged + more.unchanged,
+            moved: self.moved + more.moved,
+            failed: self.failed + more.failed,
+        }
+    }
 }
 
 /// A scan asked for that hasn't started: every request since the last one started, merged.
@@ -318,5 +362,128 @@ mod tests {
             .map(|key| key.name.clone())
             .collect();
         assert_eq!(texts, reported);
+    }
+
+    /// A book among the slowest: `name` in the directory `directory_id`, `ms` long.
+    fn slow(directory_id: i64, name: &str, ms: u64) -> SlowBook {
+        SlowBook {
+            directory_id,
+            relative_path: name.to_string(),
+            format: "cbz".to_string(),
+            size: None,
+            ms,
+        }
+    }
+
+    #[test]
+    fn a_joined_report_sums_both_and_keeps_the_ten_slowest_books_of_both_slowest_first() {
+        let failure = |directory_id| ScanFailure {
+            directory_id,
+            relative_path: String::new(),
+            error_key: ScanProblem::DirectoryMissing,
+        };
+        let mut report = ScanReport {
+            added: 1,
+            updated: 2,
+            unchanged: 3,
+            moved: 4,
+            removed: 5,
+            failures: vec![failure(1)],
+            measures: ScanMeasures {
+                walk_ms: 10,
+                hash_ms: 20,
+                details_ms: 30,
+                store_ms: 40,
+                bytes_hashed: 50,
+                slowest: (0..8).map(|n| slow(1, &format!("a{n}"), 100 - n)).collect(),
+            },
+        };
+        let other = ScanReport {
+            added: 10,
+            updated: 20,
+            unchanged: 30,
+            moved: 40,
+            removed: 50,
+            failures: vec![failure(2), failure(3)],
+            measures: ScanMeasures {
+                walk_ms: 1,
+                hash_ms: 2,
+                details_ms: 3,
+                store_ms: 4,
+                bytes_hashed: 5,
+                slowest: vec![slow(2, "b0", 200), slow(2, "b1", 99), slow(2, "b2", 1)],
+            },
+        };
+
+        report.join(other);
+
+        let slowest: Vec<&str> = report
+            .measures
+            .slowest
+            .iter()
+            .map(|book| book.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            slowest,
+            ["b0", "a0", "a1", "b1", "a2", "a3", "a4", "a5", "a6", "a7"],
+            "a book as slow as another stays after the earlier module's"
+        );
+        assert_eq!(
+            ScanReport {
+                measures: ScanMeasures {
+                    slowest: Vec::new(),
+                    ..report.measures
+                },
+                ..report
+            },
+            ScanReport {
+                added: 11,
+                updated: 22,
+                unchanged: 33,
+                moved: 44,
+                removed: 55,
+                failures: vec![failure(1), failure(2), failure(3)],
+                measures: ScanMeasures {
+                    walk_ms: 11,
+                    hash_ms: 22,
+                    details_ms: 33,
+                    store_ms: 44,
+                    bytes_hashed: 55,
+                    slowest: Vec::new(),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn progress_is_added_field_by_field() {
+        let before = ScanProgress {
+            found: 1,
+            added: 2,
+            updated: 3,
+            unchanged: 4,
+            moved: 5,
+            failed: 6,
+        };
+        let more = ScanProgress {
+            found: 10,
+            added: 20,
+            updated: 30,
+            unchanged: 40,
+            moved: 50,
+            failed: 60,
+        };
+
+        assert_eq!(
+            before + more,
+            ScanProgress {
+                found: 11,
+                added: 22,
+                updated: 33,
+                unchanged: 44,
+                moved: 55,
+                failed: 66,
+            }
+        );
     }
 }

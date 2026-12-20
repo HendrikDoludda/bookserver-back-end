@@ -613,7 +613,7 @@ mod tests {
         use crate::{
             data_models::scan_model::ScanScope,
             models::Directory,
-            scanner::{cover_image_retriever::Covers, folder_scanner, heartbeat::Heartbeat},
+            scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
             test_support::{package_document, TempDir},
         };
         let temp = TempDatabase::open();
@@ -641,7 +641,7 @@ mod tests {
         let scan = || {
             let (db, covers) = (Arc::clone(&temp.db), covers.clone());
             tokio::task::spawn_blocking(move || {
-                folder_scanner::scan(
+                crate::book_module::scan_with_books(
                     &db,
                     &covers,
                     &ScanScope::All,

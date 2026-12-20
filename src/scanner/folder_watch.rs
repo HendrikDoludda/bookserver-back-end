@@ -28,8 +28,8 @@ use tracing::{debug, info, warn};
 use crate::{
     data_models::scan_model::{ScanScope, ScanTrigger},
     scanner::{
-        folder_scanner::{holds_anything, is_hidden},
         lock,
+        scan::{holds_anything, is_hidden},
         scan_jobs::ScanJobs,
     },
 };

@@ -21,11 +21,11 @@ use crate::{
     },
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, ScanError},
+    modules::Modules,
     scanner::{
         cover_image_retriever::Covers,
-        folder_scanner,
         heartbeat::{Heartbeat, Spot},
-        lock,
+        lock, scan,
     },
 };
 
@@ -46,8 +46,9 @@ pub struct ScanJobs {
 }
 
 impl ScanJobs {
-    /// Starts the worker that runs every scan of `db`'s directories, one at a time.
-    pub fn start(db: Arc<Database>, covers: Covers) -> ScanJobs {
+    /// Starts the worker that runs every scan of `db`'s directories, one at a time, through the
+    /// scanners of `modules`.
+    pub fn start(db: Arc<Database>, covers: Covers, modules: Modules) -> ScanJobs {
         let jobs = ScanJobs::without_worker();
         let worker = jobs.clone();
         tokio::spawn(async move {
@@ -61,10 +62,10 @@ impl ScanJobs {
                 if !asked {
                     return;
                 }
-                let (db, covers) = (Arc::clone(&db), covers.clone());
+                let (db, covers, modules) = (Arc::clone(&db), covers.clone(), modules.clone());
                 worker
                     .run_next(STALL_LIMIT, move |scope, heartbeat, progress| {
-                        folder_scanner::scan(&db, &covers, scope, heartbeat, progress)
+                        scan::scan(&db, &covers, &modules, scope, heartbeat, progress)
                     })
                     .await;
             }
@@ -347,6 +348,9 @@ mod tests {
     use super::*;
     use crate::data_models::scan_model::{ScanFailure, ScanMeasures, ScanProblem};
     use crate::error_types::DatabaseError;
+    use crate::models::LibraryType;
+    use crate::modules::{Module, ModuleId};
+    use crate::scanner::scan::{ScanTarget, Scanner};
     use crate::test_support::{TempDatabase, TempDir};
 
     /// A report of `added` and `unchanged` books, and `failed` unreadable ones.
@@ -570,11 +574,42 @@ mod tests {
         assert_eq!(jobs.status(), ScanStatus::default());
     }
 
+    /// Books, its scanner answering a book added for each folder it is handed.
+    struct AddsOneEach;
+
+    impl Module for AddsOneEach {
+        fn id(&self) -> ModuleId {
+            ModuleId::Books
+        }
+
+        fn library_types(&self) -> &'static [LibraryType] {
+            &[]
+        }
+
+        fn scanner(&self) -> Option<&dyn Scanner> {
+            Some(self)
+        }
+    }
+
+    impl Scanner for AddsOneEach {
+        fn scan(
+            &self,
+            _db: &Database,
+            _covers: &Covers,
+            targets: &[ScanTarget],
+            _full: bool,
+            _heartbeat: &Heartbeat,
+            _progress: &mut dyn FnMut(ScanProgress),
+        ) -> Result<ScanReport, AppErrors> {
+            Ok(report(targets.len(), 0, 0))
+        }
+    }
+
     #[tokio::test]
-    async fn the_worker_runs_a_queued_scan_by_itself() {
+    async fn the_worker_runs_a_queued_scan_by_itself_through_the_modules_scanners() {
         let temp = TempDatabase::open();
         let books = TempDir::new();
-        books.write_cbz("Berserk v01.cbz", &[("001.jpg", b"not a picture")]);
+        books.write("Berserk v01.cbz", b"cbz");
         temp.db
             .setup_new_transaction(|conn| {
                 conn.execute(
@@ -586,7 +621,8 @@ mod tests {
             })
             .unwrap();
         let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
-        let jobs = ScanJobs::start(Arc::clone(&temp.db), covers);
+        let modules = Modules::new(vec![Arc::new(AddsOneEach)]).unwrap();
+        let jobs = ScanJobs::start(Arc::clone(&temp.db), covers, modules);
 
         jobs.queue(ScanScope::folder(books.path()), ScanTrigger::DirectoryAdded);
         jobs.idle().await;

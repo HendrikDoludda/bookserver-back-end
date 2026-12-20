@@ -1,9 +1,10 @@
-//! The scan: each added directory walked once, each book file, image folder and folder of tracks
-//! in it stored in a transaction of its own, and what couldn't be read or stored reported.
+//! Books' scanner: each folder the core hands it walked once, each book file, image folder and
+//! folder of tracks in it stored in a transaction of its own, and what couldn't be read or stored
+//! reported.
 
 use std::{
     collections::{BTreeSet, HashSet},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, File},
     io::{self, Read},
     mem,
@@ -16,7 +17,7 @@ use blake3::Hasher;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use rusqlite::{Connection, ToSql};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
@@ -27,9 +28,7 @@ use crate::data_models::book_models::{
     HandField, ParsedName, SeriesLibraryConnection, UNKNOWN_AUTHOR,
 };
 use crate::data_models::models::{Directory, QuerySeparator, WithId};
-use crate::data_models::scan_model::{
-    ScanFailure, ScanProblem, ScanProgress, ScanReport, ScanScope,
-};
+use crate::data_models::scan_model::{ScanFailure, ScanProblem, ScanProgress, ScanReport};
 use crate::database_related_scripts::db_checkpoints;
 use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
@@ -38,6 +37,7 @@ use crate::scanner::cover_image_retriever::{Covers, DEFAULT_IMAGE};
 use crate::scanner::file_details::{self, FileDetails, Wanted};
 use crate::scanner::heartbeat::Heartbeat;
 use crate::scanner::measure::Measure;
+use crate::scanner::scan::{self, holds_anything, is_hidden, ScanTarget};
 
 /// How much of a file is read between two signs of life: a read crawling at 5 KB/s still beats
 /// well within the 2 minutes after which a scan counts as stalled.
@@ -83,32 +83,30 @@ static TAG_REGEX: Lazy<Regex> =
 static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:volume|vol|chapter)\d").unwrap());
 
-/// Scans the directories `scope` reads — never one added unscanned — and answers what it did and
-/// where its time went, once its last book is written. `progress` hears how many books the walk found, then how far the scan got
-/// after each book. `heartbeat` hears every step; once the worker gives up on the scan, it writes
-/// nothing more.
+/// Scans `targets` — books' folders of the scan, as [`scan::Scanner::scan`] hands them over — and
+/// answers what it did and where its time went, once its last book is written. `progress` hears
+/// how many books the walk found, then how far the scan got after each book. `heartbeat` hears
+/// every step; once the worker gives up on the scan, it writes nothing more.
 pub fn scan(
     db: &Database,
     covers: &Covers,
-    scope: &ScanScope,
+    targets: &[ScanTarget],
+    full: bool,
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanReport, AppErrors> {
     let started = Instant::now();
     let measure = Measure::default();
-    let mut directories: Vec<WithId<Directory>> = db.get_all_entries::<Directory>()?;
-    directories.retain(|directory| directory.data.scanned);
+    let targets = book_targets(targets);
     // Every folder is walked before any book is read, so the progress knows how many there are.
-    let (targets, walks) = measure.time(&measure.walk, || {
-        let targets = targets(&directories, scope, heartbeat);
-        let walks: Vec<Walk> = targets
+    let walks: Vec<Walk> = measure.time(&measure.walk, || {
+        targets
             .iter()
             .map(|target| {
-                heartbeat.in_directory(target.directory.id, target.root());
-                walk(target.root(), &target.folder, heartbeat)
+                heartbeat.in_directory(target.directory_id, &target.root);
+                walk(&target.root, &target.folder, heartbeat)
             })
-            .collect();
-        (targets, walks)
+            .collect()
     });
     let found = walks.iter().map(|walk| walk.books.len()).sum();
     progress(ScanProgress {
@@ -120,12 +118,12 @@ pub fn scan(
     // The series that moved books left: those left without books go at the end.
     let mut left = BTreeSet::new();
     for (target, walk) in targets.iter().zip(walks) {
-        let directory_id = target.directory.id;
-        heartbeat.in_directory(directory_id, target.root());
+        let directory_id = target.directory_id;
+        heartbeat.in_directory(directory_id, &target.root);
         record(
             &mut report,
             directory_id,
-            target.root(),
+            &target.root,
             walk,
             |book| {
                 if heartbeat.given_up() {
@@ -144,7 +142,7 @@ pub fn scan(
                 );
                 measure.book(
                     directory_id,
-                    target.root(),
+                    &target.root,
                     &book.path,
                     &book.format,
                     reading.elapsed(),
@@ -166,7 +164,6 @@ pub fn scan(
             },
         );
     }
-    let full = *scope == ScanScope::All;
     heartbeat.beat();
     report.removed = transaction(db, heartbeat, &measure, |conn| {
         let mut removed = remove_lost(conn, &context, &mut left)?;
@@ -230,7 +227,7 @@ struct ScanContext {
 }
 
 impl ScanContext {
-    fn new(targets: &[Target], walks: &[Walk]) -> ScanContext {
+    fn new(targets: &[ScanTarget], walks: &[Walk]) -> ScanContext {
         let mut context = ScanContext::default();
         for (target, walk) in targets.iter().zip(walks) {
             let root_read = !walk.problems.iter().any(|(_, problem)| {
@@ -243,7 +240,7 @@ impl ScanContext {
             let available = root_read && (!target.whole() || !walk.books.is_empty());
             context
                 .read
-                .push((target.directory.id, target.folder.clone(), available));
+                .push((target.directory_id, target.folder.clone(), available));
             context.seen.extend(
                 walk.books
                     .iter()
@@ -284,67 +281,21 @@ impl ScanContext {
     }
 }
 
-/// A folder a scan reads, with the directory it lies in: the directory's own, or one inside it.
-struct Target<'a> {
-    directory: &'a WithId<Directory>,
-    folder: PathBuf,
-}
-
-impl Target<'_> {
-    fn root(&self) -> &Path {
-        Path::new(&self.directory.data.path)
-    }
-
-    fn whole(&self) -> bool {
-        self.folder == self.root()
-    }
-}
-
-/// The folders `scope` reads, each with its directory, and the book a disc folder is part of in its
-/// place. A folder in no directory is left out, and so is one that is gone, is a symlink or lies
-/// behind one, or is spelled in another case.
-fn targets<'a>(
-    directories: &'a [WithId<Directory>],
-    scope: &ScanScope,
-    heartbeat: &Heartbeat,
-) -> Vec<Target<'a>> {
-    match scope {
-        ScanScope::All => directories
-            .iter()
-            .map(|directory| Target {
-                directory,
-                folder: PathBuf::from(&directory.data.path),
-            })
-            .collect(),
-        ScanScope::Folders(folders) => {
-            let mut targets: Vec<Target> = Vec::new();
-            for folder in folders {
-                let Some(directory) = directories
-                    .iter()
-                    .find(|directory| folder.starts_with(&directory.data.path))
-                else {
-                    continue;
-                };
-                let root = Path::new(&directory.data.path);
-                heartbeat.in_directory(directory.id, root);
-                heartbeat.at(folder);
-                // The root is stored canonical, so a folder inside it reached without a symlink is
-                // canonical too; macOS's canonical form also carries each name's case on disk.
-                let plain =
-                    folder == root || fs::canonicalize(folder).is_ok_and(|real| real == *folder);
-                if !plain {
-                    debug!("not scanning {folder:?}: gone, or reached through a symlink");
-                    continue;
-                }
-                let folder = book_of_disc(root, folder).unwrap_or_else(|| folder.clone());
-                // Two discs of one book name it twice, and a book walked twice is stored twice.
-                if !targets.iter().any(|target| target.folder == folder) {
-                    targets.push(Target { directory, folder });
-                }
-            }
-            targets
+/// `targets`, each disc folder replaced by the book it is a disc of.
+fn book_targets(targets: &[ScanTarget]) -> Vec<ScanTarget> {
+    let mut books: Vec<ScanTarget> = Vec::new();
+    for target in targets {
+        let folder =
+            book_of_disc(&target.root, &target.folder).unwrap_or_else(|| target.folder.clone());
+        // Two discs of one book name it twice, and a book walked twice is stored twice.
+        if !books.iter().any(|book| book.folder == folder) {
+            books.push(ScanTarget {
+                folder,
+                ..target.clone()
+            });
         }
     }
+    books
 }
 
 /// The book `folder` is a disc of, when it is one inside `root`: a scan of the disc alone would make
@@ -357,12 +308,6 @@ fn book_of_disc(root: &Path, folder: &Path) -> Option<PathBuf> {
         && book.starts_with(root)
         && audio_tracks::holds_discs(book);
     is_disc.then(|| book.to_path_buf())
-}
-
-/// Whether the folder at `path` holds anything: an unplugged drive leaves its mount point missing
-/// or empty.
-pub(crate) fn holds_anything(path: &Path) -> bool {
-    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Deletes the rows of the available directories this scan read whose files no walk met; answers
@@ -557,12 +502,6 @@ fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
         }
     }
     walk
-}
-
-/// A hidden entry, never read: a dot name — macOS's `._` copies and `.Trashes` among them — or
-/// the thumbnails a Synology NAS keeps in `@eaDir`.
-pub(crate) fn is_hidden(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(b".") || name == "@eaDir"
 }
 
 /// The format of a book file, by its extension in any case.
@@ -1091,9 +1030,7 @@ fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMeta
     }
 }
 
-/// A write of the scan: one `IMMEDIATE` transaction that first checks the worker didn't give up on
-/// the scan. Checked once the write lock is held, so no write of a scan given up on can come after
-/// a write of the next one. Its time counts as storing.
+/// A write of the scan ([`scan::transaction`]), its time counted as storing.
 fn transaction<T>(
     db: &Database,
     heartbeat: &Heartbeat,
@@ -1101,10 +1038,7 @@ fn transaction<T>(
     operation: impl FnOnce(&Connection) -> Result<T, AppErrors>,
 ) -> Result<T, AppErrors> {
     measure.time(&measure.store, || {
-        db.setup_new_transaction(|conn| {
-            heartbeat.check()?;
-            operation(conn)
-        })
+        scan::transaction(db, heartbeat, operation)
     })
 }
 
@@ -1479,8 +1413,9 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::book_module::scan_with_books;
     use crate::data_models::models::{LibraryMetadata, LibraryType};
-    use crate::data_models::scan_model::ScanMeasures;
+    use crate::data_models::scan_model::{ScanMeasures, ScanScope};
     use crate::error_types::ScanError;
     use crate::test_support::{package_document, Silence, Tagging, TempDatabase, TempDir};
     use lofty::{picture::PictureType, tag::ItemKey};
@@ -2467,7 +2402,7 @@ mod tests {
         };
         let mut heard = Vec::new();
 
-        let first = scan(
+        let first = scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::Folders(BTreeSet::from([
@@ -2519,7 +2454,7 @@ mod tests {
             "the third directory was not in scope"
         );
 
-        let second = scan(
+        let second = scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::All,
@@ -3302,7 +3237,7 @@ mod tests {
     }
 
     fn scan_all(db: &Database, covers: &Covers) -> ScanReport {
-        scan(
+        scan_with_books(
             db,
             covers,
             &ScanScope::All,
@@ -3910,7 +3845,7 @@ mod tests {
              '../Downloads/Report.pdf', (SELECT id FROM series WHERE name = 'Report'))",
         );
 
-        let one_directory = scan(
+        let one_directory = scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::folder(dir.path()),
@@ -3975,7 +3910,7 @@ mod tests {
         fs::copy(&original, &copy).unwrap();
         // Unplugged: the mount point stays, empty.
         fs::remove_file(&original).unwrap();
-        let report = scan(
+        let report = scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::folder(local.path()),
@@ -4003,7 +3938,7 @@ mod tests {
             fs::write(covers.path_of(name), name).unwrap();
         }
         fs::create_dir_all(covers.path_of("folder")).unwrap();
-        scan(
+        scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::folder(dir.path()),
@@ -4044,7 +3979,7 @@ mod tests {
     }
 
     fn scan_folder(db: &Database, covers: &Covers, folder: &Path) -> ScanReport {
-        scan(
+        scan_with_books(
             db,
             covers,
             &ScanScope::folder(folder),
@@ -4086,40 +4021,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_reads_no_directory_added_unscanned_whole_or_by_a_folder_inside_it() {
-        let dir = TempDir::new();
-        let cover_folder = TempDir::new();
-        let covers = covers_in(&cover_folder);
-        let temp = TempDatabase::open();
-        let root = canonical(&dir);
-        add_directory(&temp.db, &root.join("Books"), None);
-        temp.db
-            .insert(&Directory {
-                path: root.join("Media").to_string_lossy().into_owned(),
-                library_id: None,
-                scanned: false,
-                created_at: SystemTime::now(),
-            })
-            .unwrap();
-        own_cbz(&dir, "Books/Saga v01.cbz");
-        own_cbz(&dir, "Media/Movies/Berserk v01.cbz");
-        dir.write("Media/Movies/Pluto/1.jpg", b"page one");
-
-        let whole = scan_all(&temp.db, &covers);
-        let inside = scan_folder(&temp.db, &covers, &root.join("Media/Movies"));
-        let own = scan_folder(&temp.db, &covers, &root.join("Media"));
-
-        assert_eq!((whole.added, whole.failures.len()), (1, 0));
-        assert!(row_id(&temp.db, &root.join("Books/Saga v01.cbz")).is_some());
-        for report in [inside, own] {
-            assert_eq!(changes_of(&report), (0, 0, 0));
-            assert!(report.failures.is_empty(), "{:?}", report.failures);
-        }
-        assert!(row_id(&temp.db, &root.join("Media/Movies/Berserk v01.cbz")).is_none());
-        assert!(row_id(&temp.db, &root.join("Media/Movies/Pluto")).is_none());
-    }
-
-    #[test]
     fn a_folder_inside_a_directory_can_be_an_image_folder_book_itself() {
         let dir = TempDir::new();
         let cover_folder = TempDir::new();
@@ -4134,40 +4035,6 @@ mod tests {
 
         assert_eq!(report.added, 1);
         assert!(row_id(&temp.db, &root.join("Pluto")).is_some());
-    }
-
-    #[test]
-    fn a_folder_gone_behind_a_symlink_in_another_case_or_in_no_directory_is_not_read() {
-        let dir = TempDir::new();
-        let outside = TempDir::new();
-        let cover_folder = TempDir::new();
-        let covers = covers_in(&cover_folder);
-        let temp = TempDatabase::open();
-        let root = canonical(&dir);
-        add_directory(&temp.db, &root, None);
-        own_cbz(&dir, "Manga/Berserk v01.cbz");
-        own_cbz(&outside, "Saga v01.cbz");
-        own_cbz(&outside, "Sub/Saga v02.cbz");
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut folders = vec![root.join("Gone"), root.join("manga"), canonical(&outside)];
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(outside.path(), root.join("Link")).unwrap();
-            folders.extend([root.join("Link"), root.join("Link/Sub")]);
-        }
-        scan_all(&temp.db, &covers);
-
-        for folder in folders {
-            let report = scan_folder(&temp.db, &covers, &folder);
-            let counts = ScanReport {
-                measures: Default::default(),
-                ..report
-            };
-            assert_eq!(counts, ScanReport::default(), "{folder:?}");
-        }
-
-        assert_eq!(count(&temp.db, "books"), 1);
-        assert!(row_id(&temp.db, &root.join("Manga/Berserk v01.cbz")).is_some());
     }
 
     #[test]
@@ -4262,7 +4129,7 @@ mod tests {
         let heartbeat = Heartbeat::default();
         heartbeat.give_up();
 
-        let result = scan(&temp.db, &covers, &ScanScope::All, &heartbeat, &mut |_| {});
+        let result = scan_with_books(&temp.db, &covers, &ScanScope::All, &heartbeat, &mut |_| {});
 
         assert!(matches!(result, Err(AppErrors::Scan(ScanError::GivenUp))));
         assert!(row_id(&temp.db, &lost).is_some(), "the lost row stays");
@@ -4286,7 +4153,7 @@ mod tests {
         }
         let heartbeat = Heartbeat::default();
 
-        let result = scan(
+        let result = scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::All,
@@ -4352,29 +4219,6 @@ mod tests {
 
         assert!(remove_orphan_covers(&temp.db, &covers, &heartbeat).is_err());
         assert!(covers.path_of("orphan.png").exists());
-    }
-
-    #[test]
-    fn a_write_of_a_scan_given_up_on_is_never_made() {
-        let temp = TempDatabase::open();
-        let heartbeat = Heartbeat::default();
-        let insert = |name: &'static str| {
-            move |conn: &Connection| {
-                conn.execute(
-                    "INSERT INTO series (name, match_key) VALUES (?1, lower(?1))",
-                    [name],
-                )
-                .unwrap();
-                Ok(())
-            }
-        };
-
-        transaction(&temp.db, &heartbeat, &Measure::default(), insert("Berserk")).unwrap();
-        heartbeat.give_up();
-        let refused = transaction(&temp.db, &heartbeat, &Measure::default(), insert("Pluto"));
-
-        assert!(matches!(refused, Err(AppErrors::Scan(ScanError::GivenUp))));
-        assert_eq!(count(&temp.db, "series"), 1);
     }
 
     fn stored_author(db: &Database, file_path: &Path) -> String {
@@ -5047,7 +4891,7 @@ mod tests {
         let (id, _, _, _) = stored_row(&temp.db, &dune);
 
         dir.write_audio("Dune v01/CD2/2.flac", Silence::Flac, &Tagging::default());
-        let report = scan(
+        let report = scan_with_books(
             &temp.db,
             &covers,
             &ScanScope::Folders(BTreeSet::from([dune.join("CD1"), dune.join("CD2")])),

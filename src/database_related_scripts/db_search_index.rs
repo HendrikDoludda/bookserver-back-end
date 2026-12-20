@@ -178,7 +178,7 @@ mod tests {
             directory_management::remove_directory,
             library_management::{change_series, delete_series, merge_series},
         },
-        scanner::{cover_image_retriever::Covers, folder_scanner, heartbeat::Heartbeat},
+        scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
         test_support::{memory_connection, TempDatabase, TempDir},
     };
 
@@ -372,7 +372,7 @@ mod tests {
             folder.write_cbz(name, &[("001.jpg", name.as_bytes())]);
         }
         let scan = || {
-            folder_scanner::scan(
+            crate::book_module::scan_with_books(
                 &temp.db,
                 &covers,
                 &ScanScope::All,
