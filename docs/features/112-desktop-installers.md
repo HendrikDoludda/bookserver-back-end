@@ -13,3 +13,4 @@ window of its own; the [tray app](77-tray-app.md) gives it one.
 - [ ] ? h · macOS `.dmg`, unsigned for now — macOS refuses the first launch until it is allowed in System Settings → Privacy & Security; signing comes with [76](76-release-pipeline.md) [BE]
 - [ ] ? h · Windows `.exe`, unsigned for now — SmartScreen warns before the first launch; signing comes with [76](76-release-pipeline.md) [BE]
 - [ ] ? h · Put `LICENSE` and 85's licence notices (`THIRD_PARTY_LICENSES.html` and PDFium's) into the `.dmg` and the `.exe` [BE]
+- [ ] ? h · After the first sign-up, the app lists the modules, all on, for the new admin to switch off through `PATCH /modules` ([94](94-modular-core.md)) [FE]

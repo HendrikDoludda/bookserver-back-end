@@ -2,12 +2,12 @@
 
 | Feature | Tier | State | Doc |
 |---|---|---|---|
-| Flutter app | F1 | in progress | [73-flutter-app](features/73-flutter-app.md) |
-| Video from Plex, Jellyfin and Emby | F1 | in progress | [108-media-server-video](features/108-media-server-video.md) |
-| Audiobooks | F1 | blocked | [116-audiobooks](features/116-audiobooks.md) |
-| Downloadable builds | 3 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
-| Theming & branding | 4 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
-| Packaging & deployment | 5 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
+| Flutter app | Phase 2 | in progress | [73-flutter-app](features/73-flutter-app.md) |
+| Video from Plex, Jellyfin and Emby | Phase 2 | completed | [108-media-server-video](features/108-media-server-video.md) |
+| Audiobooks | Phase 2 | blocked | [116-audiobooks](features/116-audiobooks.md) |
+| Downloadable builds | Phase 2 | blocked | [85-downloadable-builds](features/85-downloadable-builds.md) |
+| Theming & branding | Phase 2 | blocked | [08-theming-and-branding](features/08-theming-and-branding.md) |
+| Packaging & deployment | Phase 2 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
 | Collaborative documents | Phase 2 | blocked | [21-documents](features/21-documents.md) |

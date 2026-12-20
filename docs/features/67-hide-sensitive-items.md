@@ -13,4 +13,4 @@ sensitive content flag.
 
 ## Open decisions
 - [ ] Filter in the backend or the frontend? The TODO in `db.rs` leans backend — blocks: the filter. Suggested: backend, in SQL — a client-side filter is cosmetic, since the titles are already on the wire.
-- [ ] Build this together with the flag (Tier 4) instead of leaving it optional? — blocks: its tier. Suggested: yes — it is one query predicate plus a request flag.
+- [ ] Build this in Phase 2 instead of leaving it optional? — blocks: its tier. Suggested: yes — it is one query predicate plus a request flag.

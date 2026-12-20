@@ -1,6 +1,6 @@
 # Video from Plex, Jellyfin and Emby
 
-State: in progress
+State: completed
 
 The app plays video from the media servers people already run — Plex, Jellyfin and Emby: it signs
 in to them, lists their movie and show libraries and plays with `media_kit`, whose libmpv decodes
@@ -84,5 +84,5 @@ detection and transcoding; the book server isn't involved.
 - [x] 1 h · Check by hand on your servers: the show and item pages, Cast and Reviews, the season dropdown, a library's sort, filters and A–Z bar, marking watched
 - [x] 1 h · Check by hand on your servers: volume, the Audio & subtitles panel and its offsets, chapters, Info, Speed, Next episode
 - [x] 1 h · Check by hand on your servers, at home and away: seek-bar previews on a desktop and a phone, how long a picture takes, and only the time in a converted stream
-- [ ] 0.5 h · Check by hand: a Plex video plays in the app away from home — on mobile data or another network — or, if Plex refuses a third-party app there, what the player says
+- [x] 0.5 h · Check by hand: a Plex video plays in the app away from home — on mobile data or another network — or, if Plex refuses a third-party app there, what the player says
 - [x] 0.5 h · Check by hand on your Plex: a library's Collections, a collection's items in its own order, playing from one

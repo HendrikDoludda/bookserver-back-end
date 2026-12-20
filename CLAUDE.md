@@ -69,12 +69,10 @@ One row per feature. No description, no rationale, no sub-items, no dates, no co
 ```
 
 `Tier` is where the feature sits in the build order — `—` until one is assigned. It lives in
-this table only. The numbered tiers `0`–`5` are Phase 1, the MVP, and run in order: finish
-every feature in one before starting the next; `5` ends Phase 1 with the 1.0 release, and the
-`0.x` releases before it ship whatever is completed.
-`F0` / `F1` are the frontend track — the Flutter app — which opens after Tier 1;
-`cross-cutting` rides along with whatever touches it, `Phase 2` is parked, `optional` waits for
-an accept, and `ongoing` never holds anything up.
+this table only. `Phase 2` is being built; 1.0 ships once the milestone in
+[project-state.md](docs/project-state.md) is reached, and the `0.x` releases before it ship
+whatever is completed. `cross-cutting` rides along with whatever touches it, `optional` waits
+for an accept, and `ongoing` never holds anything up.
 
 Completed rows stay until the developer says that work is released to users — then they go,
 together with the feature doc (see [Deleting](#deleting)).

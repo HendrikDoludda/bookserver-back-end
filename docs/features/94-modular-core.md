@@ -2,22 +2,35 @@
 
 State: not started
 
-Split the server into a core — users, auth, permissions, libraries, the directory walk, the
-migration runner, the route table — and media modules attached to it: books first,
-[documents](21-documents.md) next, each owning its tables,
-migrations, endpoints and format-specific code, and each switchable off. It comes first in
-Phase 2, so the module interface is designed against a second real module; until then the
-Modules rules in [ARCHITECTURE.md](../ARCHITECTURE.md) keep the boundary clean, and its API
-rules settle the route shape.
+Split the server into a core — users, auth, settings, email, libraries, directories, scan jobs,
+watching, covers, migrations — and modules attached to it, each owning its tables, migrations,
+routes and format-specific code, and each switchable off: books (today's catalog, readers,
+metadata and uploads), video (the watch rooms) and [music](117-music.md), whose crate starts
+empty here and is filled by 117.
 
 ## Build
-- [ ] ? h · Cargo workspace: `crates/core`, `crates/books` and a thin `crates/server` binary — modules depend on `core`, never the other way round [BE]
-- [ ] ? h · Each module builds its own `Router` with its own state (`.with_state(...)` turns it into a `Router<()>`) and the server mounts it with `.nest(...)`; dispatch over an `enum Module { Books, Documents }` rather than `Box<dyn …>`, because native `async fn` in traits can't be called through `dyn` [BE]
-- [ ] ? h · One SQLite database: each module owns its tables (prefixed `book_`, `video_`, …) — per-user state too, such as books' `reading_progress`, with real foreign keys to its own items — and its own migration list, and the runner tracks `(module, version)` instead of one global number [DB]
-- [ ] ? h · Split the scanner along `LibraryType`: core walks the directories and hands each file to the module that owns the library; scanning is optional per module, because documents don't scan [BE]
-- [ ] ? h · Switch modules off per the switch-off decision [BE]
-
-## Open decisions
-- [ ] Which second module is the interface designed against — documents, as above, [music](117-music.md) or the [photo library](118-photo-library.md)? — blocks: the Cargo workspace. Suggested: music — scanned as books are, so it tests the scanner split, which documents can't.
-- [ ] What tells the scan that a directory's files are music, not books — its library's type, or a module the directory names when added? — blocks: the scanner split. Suggested: the directory names its module when added, fixed afterwards, as `scanned` is — a directory's library is optional, set to `NULL` when deleted and can be retyped, and every change would delete and re-create the directory's items.
-- [ ] How is a module switched off — a Cargo feature, a runtime setting, or both? The `.dmg` / `.exe` installs ([25](25-desktop-auto-update.md)) and Docker images ship one prebuilt binary, so their users only have a runtime switch; dynamic plugins are out, since Rust has no stable ABI — blocks: switching modules off. Suggested: both — a Cargo feature per module for developers, and an admin-only setting stored in the database for users, with release builds compiling every module in.
+- [ ] 2 h · The generic database functions name a table only through consts on its model (`TABLE`, `KEY`); `DatabaseTypes` goes [BE]
+- [ ] 4 h · Split `models.rs` in two: the core models — users, sessions, TOTP, settings, locales, directories, libraries, `LibraryType` — and the book models — books, series, `BookFormat`, chapters, checkpoints, reading modes; no core file imports a book model [BE]
+- [ ] 3 h · Split the errors: core's `AppErrors` keeps database, authentication, email, settings, translation, library, directory, scan and invalid request; books' error enum (pages, tracks, reading modes, scores, uploads, metadata) and video's (watch rooms) each wrap `AppErrors`, with their own `status_and_key` match and no `_` arm [BE]
+- [ ] 3 h · `Module` in core: a trait without async methods, held as `Arc<dyn Module>` — its `ModuleId` (`books`, `music`, `video`), its migrations, the library types it owns, its scanner if it has one, the cover names its rows hold, its `Router`, its numbers for each of its libraries, and its check of a change to one of them; `Modules`, the registry the server builds at start; books and video implement it [BE]
+- [ ] 3 h · Split `AppState`: core's (database, mail, setup code, TOTP cipher, covers, scan jobs, folder watch, auth limits), books' (core's, the metadata providers, provider keys and metadata jobs) and video's (core's and `WatchRooms`), each part reached through `FromRef` as now [BE]
+- [ ] 6 h · Split the route table: core's routes, and each module's `Router` built with its own state; `start_server` merges books' and video's at `/api/v1`, their paths unchanged, and nests any other module's at `/api/v1/<module>`; `api_routes.rs`'s tests move beside the routes they test [BE]
+- [ ] 5 h · Libraries to core: the `library` table and the `/libraries` routes; `GET /libraries` takes each library's numbers from its module — books': `series_count`, `book_count`, `finished_count`, `reading_mode` — and answers as now; a change to a library passes its module's check — books': `adult_metadata`, `metadata_provider`; books' per-library routes (series, tags, authors, reading mode, cover, metadata scan) answer 404 for another module's library [BE]
+- [ ] 6 h · Split the scanner: core keeps `ScanJobs`, `FolderWatch`, `Heartbeat`, the guarded `transaction` and the walk's rules (`is_hidden`, no symlinks, `within`); a scan hands each module its scanned directories — chosen by their library's type, a directory without a library going to books — or the folders of its scope inside them, and joins the modules' reports; books keeps its walk, `Measure` and its reconcile; dispatch tested with a stub module [BE]
+- [ ] 3 h · Split `Covers`: core's — the folder, `write_cover`, `path_of`, the naming and deleting holds, the fallback cover — without PDFium, which books binds; a full scan deletes only the cover files no module's rows name [BE]
+- [ ] 2 h · Separate the audio code books and music share — `audio_tags.rs`, `mp4_chapters.rs`, `audio_tracks::media_type` — from the book scanner [BE]
+- [ ] 6 h · Cargo workspace: the root package stays the server binary `bookserver_backend`; core moves to `crates/core`, its `test_support.rs` behind a `test-support` feature the other crates' dev-dependencies turn on; CI and commands.md run `cargo test --workspace` [BE]
+- [ ] 1.5 h · `crates/audio`: the shared audio code [BE]
+- [ ] 6 h · `crates/books`: the book models, routes, scanner, metadata and uploads; an upload into another module's directory answers 409 `uploads_not_supported` [BE]
+- [ ] 1.5 h · `crates/video`: the watch rooms [BE]
+- [ ] 4 h · Migrations per module: `schema_migrations` keyed by `(module, version)`, changed after the start's backup, its rows so far core's; the 33 migrations are core's, and each module numbers its own from 1, its new tables prefixed with its name (`music_…`) — books' keep theirs; core runs first, then each module; a database a newer module migrated stops the start only while that module is compiled in; a backup's file name carries the module [DB]
+- [ ] 2 h · `LibraryType::Music` (`music`) in core, whether or not music is compiled in; retyping a library into another module's type, or deleting a library of a module other than books, answers 409 `library_has_directories` while a directory names it [BE]
+- [ ] 1 h · `crates/music`: the music module, registered, with no tables, routes or scanner yet [BE]
+- [ ] 3 h · `modules` table — `name` the key, `enabled` 0 or 1, no row meaning on; `GET /api/v1/modules` for any session: each compiled-in module and whether it is on; `PATCH /api/v1/modules/{name}` for admins: `enabled`; `ApiVersions::SERVED.current` raised [DB] [BE]
+- [ ] 4 h · A module switched off: its routes answer 404 `not_found`, its directories are neither scanned nor watched — scanning one answers 409 `module_off` —, its libraries are left out of `GET /libraries`, and adding a directory or a library of its type answers 409 `module_off`; switched on again, its directories are watched and scanned; its rows stay either way [BE]
+- [ ] 2 h · Cargo features `books`, `music` and `video` on the server, all on by default; a module compiled out is never registered; CI also builds `--no-default-features --features books` [BE]
+- [ ] 0.5 h · Texts for Manage → Modules and the `module_off`, `library_has_directories` and `uploads_not_supported` errors, English and German [BE]
+- [ ] 1 h · The app reads `GET /modules` and hides a switched-off module's screens [FE]
+- [ ] 2 h · Manage → Modules: a switch per module [FE]
+- [ ] 1 h · Check by hand: a release build with every module browses, reads, plays an audiobook, uploads and scans as before; a folder added with a music library is not scanned as books
+- [ ] 0.5 h · Check by hand: music switched off and on again in the app; a `--no-default-features --features books` build starts on the same data folder

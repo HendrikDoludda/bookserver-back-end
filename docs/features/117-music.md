@@ -9,11 +9,11 @@ their tags, streamed as they are and played in 116's player, with a queue and ea
 playlists.
 
 ## Build
-- [ ] 2 h · Migration: `music_artists`; `music_albums` — title, album artist, year; `music_tracks` — album, disc and track number, title, genre, `duration_ms`, path, directory, fingerprint; `music_track_artists`, a track's artists in order [DB]
-- [ ] 1 h · Migration: `music_playlists` — owner (`user_id`, with a foreign key), name — and `music_playlist_entries` — playlist, position, track — each row deleted with its owner, playlist or track [DB]
-- [ ] 4 h · `LibraryType::Music` (`music`), and the scan of its directories through 94's split: each audio file a track, read through `lofty` — title, artists, album, album artist, disc and track number, year, genre, length; a file without tags takes its file name as title and its folder as album; only a changed file read again, by size and nanosecond time as a book's is [BE]
+- [ ] 2 h · Music's first migration, in its own list: `music_artists`; `music_albums` — title, album artist, year; `music_tracks` — album, disc and track number, title, genre, `duration_ms`, path, directory, fingerprint; `music_track_artists`, a track's artists in order [DB]
+- [ ] 1 h · Music's migration: `music_playlists` — owner (`user_id`, with a foreign key), name — and `music_playlist_entries` — playlist, position, track — each row deleted with its owner, playlist or track [DB]
+- [ ] 3.5 h · The music module's scan of its directories through 94's split: each audio file a track, read through 94's shared audio code — title, artists, album, album artist, disc and track number, year, genre, length; a file without tags takes its file name as title and its folder as album; only a changed file read again, by size and nanosecond time as a book's is [BE]
 - [ ] 2 h · Albums and artists per the album decision; one left without tracks after a scan is deleted [BE]
-- [ ] 1.5 h · An album's cover: its first track's front picture, else a `cover` or `folder` image in its folder, written through `Covers` [BE]
+- [ ] 1.5 h · An album's cover: its first track's front picture, else a `cover` or `folder` image in its folder, written through `Covers`, its name among the cover names music's `Module` gives the clean-up [BE]
 - [ ] 3 h · `GET /music/artists`, `GET /music/artists/{id}/albums`, `GET /music/albums` and `GET /music/albums/{id}/tracks`, sorted and paged as the browse lists are (`browse.rs`); `GET /music/albums/{id}/cover`; `GET /music/tracks/{id}/file` through `serve_file` [BE]
 - [ ] 2 h · Search finds artists, albums and tracks, under the FTS5 rule (`search.rs`) [BE]
 - [ ] 3 h · Playlists: `GET` and `POST /music/playlists`, `PATCH` and `DELETE /music/playlists/{id}`, `PUT /music/playlists/{id}/tracks` with the whole order — the caller's own only, `user_id` from the session [BE]
