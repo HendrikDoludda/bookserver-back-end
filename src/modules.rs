@@ -3,9 +3,10 @@
 
 use std::{fmt, sync::Arc};
 
+use axum::Router;
 use thiserror::Error;
 
-use crate::models::LibraryType;
+use crate::{app_state::CoreState, models::LibraryType};
 
 /// Which module a module is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,14 @@ pub trait Module: Send + Sync {
 
     /// The types of library whose folders this module reads.
     fn library_types(&self) -> &'static [LibraryType];
+
+    /// The module's routes, their state given, as the server mounts them under `/api/v1`.
+    fn router(&self, _core: &CoreState) -> Router {
+        Router::new()
+    }
+
+    /// Told as the server stops, before it waits for the requests under way.
+    fn stopping(&self) {}
 }
 
 /// Why a set of modules can't be registered together.
@@ -93,10 +102,23 @@ impl Modules {
             .iter()
             .find(|module| module.library_types().contains(&library_type))
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
+        self.modules.iter()
+    }
+
+    /// Tells every module the server is stopping.
+    pub fn stopping(&self) {
+        for module in self.iter() {
+            module.stopping();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     struct Stub {
@@ -207,5 +229,50 @@ mod tests {
             assert_eq!(id_of(modules.owner_of(library_type)), None);
         }
         assert_eq!(id_of(modules.get(ModuleId::Books)), None);
+    }
+
+    /// A module that counts how often it was told the server is stopping.
+    struct Stopping {
+        id: ModuleId,
+        told: Arc<AtomicUsize>,
+    }
+
+    impl Module for Stopping {
+        fn id(&self) -> ModuleId {
+            self.id
+        }
+
+        fn library_types(&self) -> &'static [LibraryType] {
+            &[]
+        }
+
+        fn stopping(&self) {
+            self.told.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn every_module_is_told_once_that_the_server_is_stopping() {
+        let told: Vec<Arc<AtomicUsize>> = (0..2).map(|_| Arc::default()).collect();
+        let modules = Modules::new(vec![
+            Arc::new(Stopping {
+                id: ModuleId::Books,
+                told: Arc::clone(&told[0]),
+            }),
+            stub(ModuleId::Music, &[]),
+            Arc::new(Stopping {
+                id: ModuleId::Video,
+                told: Arc::clone(&told[1]),
+            }),
+        ])
+        .unwrap();
+
+        modules.stopping();
+
+        let counts: Vec<usize> = told
+            .iter()
+            .map(|told| told.load(Ordering::SeqCst))
+            .collect();
+        assert_eq!(counts, [1, 1]);
     }
 }

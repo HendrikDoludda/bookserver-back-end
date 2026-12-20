@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::Path};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
     routing::{delete, get, patch, post, put},
@@ -10,10 +10,12 @@ use tracing::info;
 
 use crate::{
     app_state::AppState,
+    book_module::BooksModule,
     error_types::RoutingErrors,
     listener::{
         serve, stop_on_signal, Certificate, CERTIFICATE_CHECK_INTERVAL, CONNECTION_TIME_LIMIT,
     },
+    modules::{ModuleConflict, ModuleId, Modules},
     routes::admin_web::with_admin_page,
     routes::api_caller::{
         account::{
@@ -64,11 +66,9 @@ use crate::{
             create_reset_code, disable_user, enable_user, list_users, remove_user,
             turn_off_two_factor, update_user,
         },
-        watch_rooms::{
-            get_watch_room, join_watch_room, leave_watch_room, send_room_command, start_watch_room,
-            watch_room_events,
-        },
     },
+    routes::watch_rooms::WatchRooms,
+    video_module::VideoModule,
 };
 
 /// Binds to `address` and serves the API, and the admin page in `admin_page` if there is one —
@@ -76,12 +76,12 @@ use crate::{
 /// or SIGTERM stops it.
 pub async fn start_server(
     state: AppState,
+    modules: Modules,
     address: SocketAddr,
     admin_page: Option<&Path>,
     certificate: Option<Certificate>,
 ) -> Result<(), RoutingErrors> {
-    let rooms = state.watch_rooms.clone();
-    let app = with_admin_page(set_up_routes(), admin_page).with_state(state);
+    let router = with_admin_page(app(state, &modules), admin_page);
 
     let listener = TcpListener::bind(address)
         .await
@@ -103,18 +103,54 @@ pub async fn start_server(
     let stopping = handle.clone();
     tokio::spawn(async move {
         stop_on_signal(stopping).await;
-        // An open event stream would hold its connection, and so the stop, for the whole grace.
-        rooms.close_all();
+        modules.stopping();
     });
-    serve(app, listener, tls, handle, CONNECTION_TIME_LIMIT).await?;
+    serve(router, listener, tls, handle, CONNECTION_TIME_LIMIT).await?;
     info!("Server stopped");
     Ok(())
 }
 
-/// The route table. Everything except `/health` lives under `/api/v1`.
+/// The modules compiled into the server, each with what it needs of its own.
+pub fn server_modules(rooms: WatchRooms) -> Result<Modules, ModuleConflict> {
+    Modules::new(vec![
+        Arc::new(BooksModule),
+        Arc::new(VideoModule::new(rooms)),
+    ])
+}
+
+/// Everything the server answers: `/health`, and under `/api/v1` the core's and books' routes with
+/// each module's.
+pub fn app(state: AppState, modules: &Modules) -> Router {
+    let core = state.core.clone();
+    let api = modules
+        .iter()
+        .fold(api_routes().with_state(state), |api, module| {
+            let routes = module.router(&core);
+            match module.id() {
+                // The apps already released call books' and video's paths without a module's name.
+                ModuleId::Books | ModuleId::Video => api.merge(routes),
+                ModuleId::Music => api.nest(&format!("/{}", module.id()), routes),
+            }
+        });
+    // The fallbacks last: `method_not_allowed_fallback` reaches only the routes already there.
+    Router::new()
+        .route("/health", get(ping_server))
+        .nest("/api/v1", api)
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// The whole app as the server builds it, for route tests.
+#[cfg(test)]
+pub(crate) fn test_app(state: AppState) -> Router {
+    let modules = server_modules(WatchRooms::new()).expect("the server's modules register");
+    app(state, &modules)
+}
+
+/// The core's and books' routes, relative to `/api/v1`, until books has a router of its own.
 /// Routes mapped to `not_implemented` are placeholders whose handlers don't exist yet.
-pub fn set_up_routes() -> Router<AppState> {
-    let api = Router::new()
+fn api_routes() -> Router<AppState> {
+    Router::new()
         .route("/libraries", get(get_libraries).post(add_library))
         .route(
             "/libraries/{id}",
@@ -219,12 +255,6 @@ pub fn set_up_routes() -> Router<AppState> {
                 .delete(remove_email_settings),
         )
         .route("/email/test_mails", post(send_test_mail))
-        .route("/watch_rooms", post(start_watch_room))
-        .route("/watch_rooms/{id}", get(get_watch_room))
-        .route("/watch_rooms/{id}/events", get(watch_room_events))
-        .route("/watch_rooms/{id}/commands", post(send_room_command))
-        .route("/watch_rooms/{id}/my_membership", delete(leave_watch_room))
-        .route("/watch_room_memberships", post(join_watch_room))
         .route("/search", get(search_catalog))
         .route("/server", get(server_info))
         .route("/auth/register", post(sign_up))
@@ -277,13 +307,7 @@ pub fn set_up_routes() -> Router<AppState> {
         .route(
             "/locales/{code}/texts/{namespace}/{name}",
             put(save_locale_text).delete(delete_locale_text),
-        );
-
-    Router::new()
-        .route("/health", get(ping_server))
-        .nest("/api/v1", api)
-        .fallback(not_found)
-        .method_not_allowed_fallback(method_not_allowed)
+        )
 }
 
 #[cfg(test)]
@@ -294,15 +318,15 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use super::set_up_routes;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use super::test_app;
+    use std::time::Duration;
 
     use axum::{extract::FromRef, http::HeaderMap, Router};
 
     use rusqlite::OptionalExtension;
 
     use crate::{
-        app_state::AppState,
+        app_state::{AppState, CoreState},
         database_related_scripts::{db_email_settings, db_metadata, db_sign_up_settings},
         metadata::{contact::ContactSource, MetadataProvider, MetadataProviders},
         models::{EmailConfig, SmtpTls},
@@ -314,16 +338,17 @@ mod tests {
         },
         scanner::folder_watch::FolderWatch,
         test_support::{
-            capture_logs_of, code_in, encoded_image, insert_texts, insert_user, test_provider_keys,
-            unreachable_mailer, unused_port, Chaptered, ProviderStub, Silence, SmtpStub,
-            SmtpStubAnswer, TempDatabase, TempDir, TEST_SETUP_CODE,
+            add_session, authorized, call, capture_logs_of, code_in, encoded_image, insert_texts,
+            insert_user, json, test_provider_keys, unix_now, unreachable_mailer, unused_port,
+            Chaptered, ProviderStub, Silence, SmtpStub, SmtpStubAnswer, TempDatabase, TempDir,
+            TEST_SETUP_CODE,
         },
     };
 
     #[tokio::test]
     async fn health_answers_pong_through_the_router() {
         let temp = TempDatabase::open();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let response = app
             .oneshot(Request::get("/health").body(Body::empty()).unwrap())
@@ -353,7 +378,7 @@ mod tests {
             "expired-refresh",
             unix_now() - 1,
         );
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let served = ApiVersions::SERVED;
         let to_anyone = serde_json::json!({
             "name": "bookserver",
@@ -389,7 +414,7 @@ mod tests {
 
     async fn json_answer(request: Request<Body>) -> (StatusCode, serde_json::Value) {
         let temp = TempDatabase::open();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let response = app.oneshot(request).await.unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
@@ -407,7 +432,7 @@ mod tests {
     async fn a_missing_book_answers_404_json() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) =
             call(&app, authorized("GET", "/api/v1/books/999", &member, None)).await;
@@ -456,7 +481,7 @@ mod tests {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for uri in [
             "/api/v1/libraries",
@@ -542,7 +567,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_path_answers_404_json_and_a_wrong_method_405_json() {
         let temp = TempDatabase::open();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for uri in ["/nope", "/api/v1/nope", "/api/v1/books/1/nope"] {
             let (status, _, body) = call(&app, bare("GET", uri)).await;
@@ -598,7 +623,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) =
             call(&app, authorized("GET", "/api/v1/libraries", &member, None)).await;
@@ -667,7 +692,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for uri in [
             "/api/v1/libraries".to_string(),
@@ -697,7 +722,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let berserk = scanned_series(&temp, "berserk");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let body = serde_json::json!({
             "name": " Favourites ",
@@ -839,7 +864,7 @@ mod tests {
     async fn a_library_with_an_unknown_type_a_blank_name_or_no_change_is_refused() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let create =
             |body: serde_json::Value| authorized("POST", "/api/v1/libraries", &admin, Some(body));
 
@@ -911,7 +936,7 @@ mod tests {
                 Ok(conn.last_insert_rowid())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let membership = format!("/api/v1/libraries/{library}/series/{berserk}");
 
         for (method, uri, body) in [
@@ -1030,7 +1055,7 @@ mod tests {
         let berserk = scanned_series(&temp, "berserk");
         let monster = scanned_series(&temp, "monster");
         scanned_book(&temp, berserk, "/books/Berserk v01.cbz");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let berserk_uri = format!("/api/v1/series/{berserk}");
         let monster_uri = format!("/api/v1/series/{monster}");
 
@@ -1092,7 +1117,7 @@ mod tests {
                     .unwrap())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/books/{book}");
 
         let body = serde_json::json!({
@@ -1192,7 +1217,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let berserk = scanned_series(&temp, "berserk");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let body = serde_json::json!({ "name": "Manga", "library_type": "manga" });
         let (status, _, created) = call(
             &app,
@@ -1275,7 +1300,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) = call(
             &app,
@@ -1325,7 +1350,7 @@ mod tests {
     async fn a_search_without_a_query_or_with_one_of_no_or_too_many_characters_answers_400() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let too_long = format!("/api/v1/search?query={}", "x".repeat(201));
 
         for uri in [
@@ -1367,7 +1392,7 @@ mod tests {
         scanned_book(&temp, kept, "/books/upper/v10.cbz");
         scanned_book(&temp, merged, "/books/lower/v10.cbz");
         scanned_book(&temp, merged, "/books/lower/v11.cbz");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let merges = format!("/api/v1/series/{kept}/merges");
 
         let body = serde_json::json!({ "series_id": merged });
@@ -1435,7 +1460,7 @@ mod tests {
                     .unwrap())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/books/{book}/progress");
         let unread = serde_json::json!({ "position": null, "total": null, "finished": false });
 
@@ -1500,7 +1525,7 @@ mod tests {
                     .unwrap())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/books/{book}/progress");
         let patch = |body: serde_json::Value| {
             let app = app.clone();
@@ -1570,7 +1595,7 @@ mod tests {
                 Ok(library)
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let uri = format!("/api/v1/libraries/{library}");
         let (status, _, _) = call(&app, authorized("DELETE", &uri, &admin, None)).await;
@@ -1587,7 +1612,7 @@ mod tests {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (token, username, role) in [(&member, "bob", "member"), (&admin, "alice", "admin")] {
             let (status, _, body) =
@@ -1610,7 +1635,7 @@ mod tests {
     async fn deleting_a_library_no_one_has_answers_404_json() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) = call(
             &app,
@@ -1641,10 +1666,10 @@ mod tests {
         let mut state = temp.state(Mailer::Disabled);
         // No worker: the scan adding the folder asks for would otherwise move the fixture's book
         // into a series of its own while the test reads the library.
-        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
-        state.watch = FolderWatch::start(state.scans.clone(), []);
-        let watch = state.watch.clone();
-        let app = set_up_routes().with_state(state);
+        state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        state.core.watch = FolderWatch::start(state.core.scans.clone(), []);
+        let watch = state.core.watch.clone();
+        let app = test_app(state);
         let folder = files.path().join("Manga");
 
         let body = serde_json::json!({
@@ -1720,7 +1745,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let files = TempDir::new();
         files.write("Manga/Berserk v01.cbz", b"cbz");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let path = |relative: &str| files.path().join(relative).to_string_lossy().into_owned();
         let (status, _, _) = call(
             &app,
@@ -1800,7 +1825,7 @@ mod tests {
                 Ok(conn.last_insert_rowid())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (method, uri, body) in [
             ("GET", "/api/v1/directories".to_string(), None),
@@ -1863,7 +1888,7 @@ mod tests {
             files.write(name, b"file");
         }
         let directory = added_directory(&temp, files.path());
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let folders = |query: &str| format!("/api/v1/directories/{directory}/folders{query}");
 
         for (query, expected) in [
@@ -1933,7 +1958,7 @@ mod tests {
                 Ok(series)
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/directories/{directory}/upload_previews");
         let preview = |folder: &str, names: serde_json::Value| {
             Some(serde_json::json!({ "folder": folder, "names": names }))
@@ -2160,8 +2185,8 @@ mod tests {
             .unwrap();
         let root = std::fs::canonicalize(files.path()).unwrap();
         let mut state = temp.state(Mailer::Disabled);
-        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
-        let app = set_up_routes().with_state(state.clone());
+        state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        let app = test_app(state.clone());
 
         let (status, _, answer) = call(
             &app,
@@ -2214,7 +2239,10 @@ mod tests {
             std::fs::read(root.join("Berserk (1997)/Berserk (1997).en.srt")).unwrap(),
             b"subtitle"
         );
-        assert!(state.scans.status().pending.is_none(), "no scan queued");
+        assert!(
+            state.core.scans.status().pending.is_none(),
+            "no scan queued"
+        );
     }
 
     #[tokio::test]
@@ -2226,8 +2254,8 @@ mod tests {
         let directory = added_directory(&temp, files.path());
         let root = std::fs::canonicalize(files.path()).unwrap();
         let mut state = temp.state(Mailer::Disabled);
-        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
-        let app = set_up_routes().with_state(state.clone());
+        state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        let app = test_app(state.clone());
         // Three pieces of 1 MiB and a few bytes more.
         let bytes: Vec<u8> = (0..3 * 1024 * 1024 + 17)
             .map(|at| (at % 251) as u8)
@@ -2256,7 +2284,7 @@ mod tests {
         );
         assert_eq!(staging_files_in(&root.join("Berserk/Extras")), 0);
         assert!(upload_notes(&temp).is_empty());
-        let pending = state.scans.status().pending.expect("a scan waits");
+        let pending = state.core.scans.status().pending.expect("a scan waits");
         assert_eq!(
             pending.scope,
             crate::data_models::scan_model::ScanScope::folder(root.join("Berserk/Extras"))
@@ -2294,7 +2322,7 @@ mod tests {
         let directory = added_directory(&temp, files.path());
         let root = std::fs::canonicalize(files.path()).unwrap();
         let before = everything_under(&root);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let unread = || {
             let read = std::sync::Arc::clone(&read);
@@ -2469,7 +2497,7 @@ mod tests {
         let directory = added_directory(&temp, files.path());
         let root = std::fs::canonicalize(files.path()).unwrap();
         let before = everything_under(&root);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/directories/{directory}/files/New/Deeper/Saga%20v01.cbz");
         let broken = Body::from_stream(futures::stream::iter([
             Ok(axum::body::Bytes::from_static(b"half")),
@@ -2505,7 +2533,7 @@ mod tests {
         files.write("Berserk/Berserk v01.cbz", b"cbz");
         let directory = added_directory(&temp, files.path());
         let root = std::fs::canonicalize(files.path()).unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (folder, names, refusals) in [
             (
@@ -2578,7 +2606,7 @@ mod tests {
         let directory = added_directory(&temp, files.path());
         let root = std::fs::canonicalize(files.path()).unwrap();
         let before = everything_under(&root);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let (sender, body) = held_body();
         let request = upload_request(
             &format!("/api/v1/directories/{directory}/files/Saga/Saga%20v01.cbz"),
@@ -2622,7 +2650,7 @@ mod tests {
         let copied = files.write("copied.txt", b"copied");
         let directory = added_directory(&temp, files.path());
         let root = std::fs::canonicalize(files.path()).unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, _) = call(
             &app,
@@ -2662,7 +2690,7 @@ mod tests {
             std::fs::set_permissions(&berserk, std::fs::Permissions::from_mode(0o755)).unwrap();
             return;
         }
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for path in [
             "Berserk/Berserk%20v02.cbz",
@@ -2731,7 +2759,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let pairs = |body: &[u8], key: &str, count: &str| -> Vec<(serde_json::Value, i64)> {
             json(body)
                 .as_array()
@@ -2810,7 +2838,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = |query: &str| format!("/api/v1/libraries/{library}/series{query}");
         let names = |query| {
             let uri = uri(query);
@@ -2896,7 +2924,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let names = |query: &str| {
             let uri = format!("/api/v1/libraries/{library}/series{query}");
             let (app, member) = (app.clone(), member.clone());
@@ -2992,7 +3020,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let names = |query: &str| {
             let uri = format!("/api/v1/libraries/{library}/series{query}");
             let (app, member) = (app.clone(), member.clone());
@@ -3053,7 +3081,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = |query: &str| format!("/api/v1/series/{series}/books{query}");
         let ids = |query| {
             let uri = uri(query);
@@ -3124,7 +3152,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let ids = |query: &str| {
             let uri = format!("/api/v1/series/{series}/books{query}");
             let (app, member) = (app.clone(), member.clone());
@@ -3186,7 +3214,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "admin");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         for (token, position) in [(&alice, 9), (&bob, 3)] {
             let uri = format!("/api/v1/books/{v2}/progress");
             let body = serde_json::json!({ "position": position, "total": 10 });
@@ -3256,7 +3284,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let current = |series: i64, token: &str| {
             let uri = format!("/api/v1/series/{series}/current_book");
             let (app, token) = (app.clone(), token.to_string());
@@ -3333,7 +3361,7 @@ mod tests {
     async fn a_browse_list_refuses_an_order_a_filter_or_a_page_it_does_not_know() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for uri in [
             "/api/v1/libraries/1/series?sort=volume",
@@ -3433,7 +3461,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         for book in [berserk_1, berserk_2, pluto] {
             let uri = format!("/api/v1/books/{book}/progress");
             let body = serde_json::json!({ "finished": true });
@@ -3515,7 +3543,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/books/{second}/progress");
         let body = serde_json::json!({ "finished": true });
         let (status, _, _) = call(&app, authorized("PATCH", &uri, &alice, Some(body))).await;
@@ -3587,7 +3615,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let answer = |path: String| {
             let (app, member) = (app.clone(), member.clone());
             async move {
@@ -3676,7 +3704,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         for book in [first, second] {
             let uri = format!("/api/v1/books/{book}/progress");
             let body = serde_json::json!({ "finished": true });
@@ -3748,7 +3776,7 @@ mod tests {
             })
             .unwrap();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let get = |uri: String| {
             let (app, admin) = (app.clone(), admin.clone());
             async move {
@@ -3799,7 +3827,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let uri = format!("/api/v1/series/{series}");
         let (status, _, body) = call(&app, authorized("GET", &uri, &member, None)).await;
@@ -3862,7 +3890,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let uri = format!("/api/v1/series/{series}/books");
         let (status, _, body) = call(&app, authorized("GET", &uri, &member, None)).await;
@@ -3916,7 +3944,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let uri = format!("/api/v1/books/{book}");
         let (status, _, body) = call(&app, authorized("GET", &uri, &member, None)).await;
@@ -4000,7 +4028,7 @@ mod tests {
                 Ok(library)
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (token, finished) in [(&alice, 2), (&bob, 0)] {
             let (_, _, body) =
@@ -4043,7 +4071,7 @@ mod tests {
                 Ok((series, book))
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let get = |uri: String| authorized("GET", &uri, &alice, None);
 
         let (_, _, one) = call(&app, get(format!("/api/v1/books/{book}"))).await;
@@ -4104,7 +4132,7 @@ mod tests {
                 Ok((series_book, loose_book))
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) = call(
             &app,
@@ -4179,7 +4207,7 @@ mod tests {
                 Ok((library, berserk))
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let planned_uri = format!("/api/v1/series/{berserk}/planned");
         let list_uri = format!("/api/v1/libraries/{library}/series");
         let series_uri = format!("/api/v1/series/{berserk}");
@@ -4266,7 +4294,7 @@ mod tests {
     async fn planning_a_series_that_does_not_exist_answers_404_either_way() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for method in ["PUT", "DELETE"] {
             let (status, _, body) = call(
@@ -4315,7 +4343,7 @@ mod tests {
                 ))
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let score_uri = |series: i64| format!("/api/v1/series/{series}/my_score");
         let scored = |series: i64, token: &str, score: i64| {
             let (app, uri, token) = (app.clone(), score_uri(series), token.to_string());
@@ -4413,7 +4441,7 @@ mod tests {
                 Ok(conn.last_insert_rowid())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/series/{series}/my_score");
 
         for (body, key) in [
@@ -4517,7 +4545,7 @@ mod tests {
                 Ok((library, series, books[0], books[1]))
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let finished = serde_json::json!({ "position": 9, "total": 10, "finished": true });
         let started = serde_json::json!({ "position": 3, "total": 10, "finished": false });
         let unread = serde_json::json!({ "position": null, "total": null, "finished": false });
@@ -4579,7 +4607,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let mode_of = |book: i64, token: &str| {
             authorized("GET", &format!("/api/v1/books/{book}"), token, None)
         };
@@ -4675,7 +4703,7 @@ mod tests {
             .unwrap();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/libraries/{library}/reading_mode");
         let book = format!("/api/v1/books/{scan}");
         async fn field(app: &Router, request: Request<Body>, name: &str) -> serde_json::Value {
@@ -4807,7 +4835,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let field = |body: &[u8], name: &str| -> Vec<serde_json::Value> {
             json(body)
                 .as_array()
@@ -4902,7 +4930,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (uri, expected) in [
             (format!("/api/v1/covers/book/{volume_three}"), "three.png"),
@@ -4956,7 +4984,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for uri in [
             format!("/api/v1/covers/book/{coverless_book}"),
@@ -5045,7 +5073,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let (series, second, library) = covered_series(&temp);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let series_cover = format!("/api/v1/series/{series}/cover");
         let library_cover = format!("/api/v1/libraries/{library}/cover");
         let shown_for_series = format!("/api/v1/covers/series/{series}");
@@ -5097,7 +5125,7 @@ mod tests {
         let member = logged_in(&temp, "bob", "member");
         let (series, second, library) = covered_series(&temp);
         let monster = scanned_series(&temp, "monster");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let series_cover = format!("/api/v1/series/{series}/cover");
         let library_cover = format!("/api/v1/libraries/{library}/cover");
 
@@ -5222,7 +5250,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let uri = format!("/api/v1/books/{pdf_book}/file");
         let (status, headers, body) = call(&app, authorized("GET", &uri, &member, None)).await;
@@ -5297,7 +5325,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (book, count) in [(folder_book, 3), (cbz_book, 2)] {
             let uri = format!("/api/v1/books/{book}/pages");
@@ -5355,7 +5383,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (book, expected) in [
             (
@@ -5409,7 +5437,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let answer = |status: StatusCode, key: &str| (status, serde_json::json!({ "error": key }));
 
         let cases = [
@@ -5488,7 +5516,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let get = |uri: String| authorized("GET", &uri, &member, None);
         // A lossy codec's length runs to its last whole frame, past its seconds of sound.
         let lasts = |listed: &serde_json::Value, seconds: u64| {
@@ -5585,7 +5613,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let not_found = (
             StatusCode::NOT_FOUND,
             serde_json::json!({ "error": "not_found" }),
@@ -5656,7 +5684,7 @@ mod tests {
             })
             .unwrap();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let mut uris = vec![format!("/api/v1/covers/book/{outside_book}")];
         for book in [unplaced_book, outside_book] {
@@ -5678,7 +5706,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_that_cannot_be_read_answers_400_json() {
         let temp = TempDatabase::open();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let login = |content_type: Option<&str>, body: &str| {
             let mut request = Request::post("/api/v1/auth/login");
             if let Some(content_type) = content_type {
@@ -5739,7 +5767,7 @@ mod tests {
             "refresh-1",
             unix_now() + 600,
         );
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let broken_body = |token: Option<&str>| {
             let mut request = Request::post("/api/v1/account/totp/confirm")
                 .header("content-type", "application/json");
@@ -5768,7 +5796,7 @@ mod tests {
     async fn an_id_that_is_not_a_number_answers_400_json() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for (method, uri) in [
             ("GET", "/api/v1/books/abc"),
@@ -5813,7 +5841,7 @@ mod tests {
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
 
         let mut answers = Vec::new();
         for email in ["alice@example.com", "nobody@example.com"] {
@@ -5847,7 +5875,7 @@ mod tests {
     #[tokio::test]
     async fn too_many_logins_answer_429_with_retry_after() {
         let temp = TempDatabase::open();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let wrong_login = || {
             post_json(
                 "/api/v1/auth/login",
@@ -5897,54 +5925,6 @@ mod tests {
         );
     }
 
-    fn unix_now() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-    }
-
-    fn add_session(
-        temp: &TempDatabase,
-        user_id: i64,
-        device: &str,
-        session_token: &str,
-        refresh_token: &str,
-        session_expires_at: i64,
-    ) {
-        let device = device.to_string();
-        let session_hash = hash_token(session_token);
-        let refresh_hash = hash_token(refresh_token);
-        temp.db
-            .setup_new_transaction(move |conn| {
-                conn.execute(
-                    "INSERT INTO sessions (user_id, device_id, device_name, platform, \
-                     refresh_token_hashed, refresh_token_valid_until, session_token_hashed, \
-                     session_token_valid_until, last_used_at) \
-                     VALUES (?1, ?2, 'phone', 'ios', ?3, ?4, ?5, ?6, 0)",
-                    rusqlite::params![
-                        user_id,
-                        device,
-                        refresh_hash,
-                        session_expires_at + 3600,
-                        session_hash,
-                        session_expires_at
-                    ],
-                )
-                .unwrap();
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    async fn call(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let response = app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body = to_bytes(response.into_body(), 4096).await.unwrap().to_vec();
-        (status, headers, body)
-    }
-
     /// `call` for an answer longer than its 4 KB, such as a whole language's texts.
     async fn call_long(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
         let response = app.clone().oneshot(request).await.unwrap();
@@ -5986,7 +5966,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, headers, body) = call(
             &app,
@@ -6038,7 +6018,7 @@ mod tests {
             "old-refresh",
             unix_now() - 1,
         );
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for accepted in ["Bearer live-token", "bearer live-token"] {
             let (status, _, _) = call(&app, guarded(Some(accepted))).await;
@@ -6079,7 +6059,7 @@ mod tests {
             "refresh-1",
             unix_now() + 600,
         );
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, _) =
             call(&app, post_with_bearer("/api/v1/auth/refresh", "session-1")).await;
@@ -6127,10 +6107,6 @@ mod tests {
         })
     }
 
-    fn json(body: &[u8]) -> serde_json::Value {
-        serde_json::from_slice(body).unwrap()
-    }
-
     /// Opens sign-up to everyone, as it was before invites.
     fn open_sign_up(temp: &TempDatabase) {
         temp.db
@@ -6152,7 +6128,7 @@ mod tests {
     #[tokio::test]
     async fn a_sign_up_over_http_stores_its_language_and_refuses_one_not_offered() {
         let temp = TempDatabase::open();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let mut body = sign_up_body("alice", "alice@example.com");
 
         body["locale"] = serde_json::json!("fr");
@@ -6181,7 +6157,7 @@ mod tests {
     async fn signing_up_and_verifying_over_http() {
         let temp = TempDatabase::open();
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
         let register = |username: &str| {
             post_json(
                 "/api/v1/auth/register",
@@ -6245,7 +6221,7 @@ mod tests {
             .unwrap();
         open_sign_up(&temp);
         let (mailer, _sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
         let mut body = sign_up_body("bob", "bob@example.com");
         body["role"] = "admin".into();
         body["email_verified"] = true.into();
@@ -6275,7 +6251,7 @@ mod tests {
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
         open_sign_up(&temp);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let cases = [
             (
@@ -6313,7 +6289,7 @@ mod tests {
             .setup_new_transaction(|conn| Ok(insert_user(conn, "bob")))
             .unwrap();
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
 
         let mut answers = Vec::new();
         for name in ["bob", "nobody"] {
@@ -6340,26 +6316,6 @@ mod tests {
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].email, "bob@example.com");
-    }
-
-    /// A request with `Authorization: Bearer <token>` and, if given, a JSON body.
-    fn authorized(
-        method: &str,
-        uri: &str,
-        token: &str,
-        body: Option<serde_json::Value>,
-    ) -> Request<Body> {
-        let request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("authorization", format!("Bearer {token}"));
-        match body {
-            Some(body) => request
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string())),
-            None => request.body(Body::empty()),
-        }
-        .unwrap()
     }
 
     /// Every route except `/health`, `GET /api/v1/server`, the public `/api/v1/auth/…` routes and
@@ -6496,7 +6452,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for token in [None, Some("not-a-session")] {
             let request = |uri: &str| match token {
@@ -6534,7 +6490,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for uri in [
             "/api/v1/locales/fr/translations",
@@ -6607,7 +6563,7 @@ mod tests {
     async fn the_catalog_answers_304_to_an_app_that_has_its_etag() {
         let temp = TempDatabase::open();
         add_catalog_fixture(&temp);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = "/api/v1/locales/de/translations?sections=test,other";
 
         let (status, headers, body) = call(&app, catalog_request(uri, None)).await;
@@ -6641,7 +6597,7 @@ mod tests {
     async fn the_etag_changes_exactly_when_the_answer_does() {
         let temp = TempDatabase::open();
         add_catalog_fixture(&temp);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let change = |sql: &str| {
             temp.db
                 .setup_new_transaction(|conn| {
@@ -6681,7 +6637,7 @@ mod tests {
     async fn only_an_admin_manages_languages_and_their_texts() {
         let temp = TempDatabase::open();
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let text = serde_json::json!({ "text": "Verfasser" });
 
         for (method, uri, body) in [
@@ -6724,7 +6680,7 @@ mod tests {
     async fn an_admin_adds_a_language_translates_it_and_offers_it() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let send = |method: &'static str, uri: &'static str, body: Option<serde_json::Value>| {
             call(&app, authorized(method, uri, &admin, body))
         };
@@ -6855,7 +6811,7 @@ mod tests {
     async fn the_editor_s_refusals_answer_their_own_status_and_key() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let text = |text: &str| Some(serde_json::json!({ "text": text }));
 
         for (method, uri, body, status, key) in [
@@ -6983,7 +6939,7 @@ mod tests {
             "expired-refresh",
             unix_now() - 1,
         );
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for &(method, uri) in GUARDED_ROUTES {
             for token in [None, Some("expired")] {
@@ -7028,7 +6984,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
         let scan = measured_book(&temp, "/books/scan.pdf", "pdf", Some(20));
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let chapters = format!("/api/v1/books/{scan}/chapters");
 
         let (status, _, body) = call(
@@ -7127,7 +7083,7 @@ mod tests {
                 Ok(series)
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let add = |book: i64, body: serde_json::Value| {
             authorized(
                 "POST",
@@ -7281,7 +7237,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
         let scan = measured_book(&temp, "/books/scan.pdf", "pdf", Some(20));
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let chapters = format!("/api/v1/books/{scan}/chapters");
         let (_, _, body) = call(
             &app,
@@ -7329,7 +7285,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let scan = measured_book(&temp, "/books/scan.pdf", "pdf", Some(20));
         let flowing = measured_book(&temp, "/books/novel.epub", "epub", None);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let chapters = format!("/api/v1/books/{scan}/chapters");
         let (_, _, body) = call(
             &app,
@@ -7458,8 +7414,8 @@ mod tests {
             })
             .unwrap();
         let state = temp.state(Mailer::Disabled);
-        let scans = state.scans.clone();
-        let app = set_up_routes().with_state(state);
+        let scans = state.core.scans.clone();
+        let app = test_app(state);
         let delete = format!("/api/v1/libraries/{library}");
         let libraries = |temp: &TempDatabase| -> i64 {
             temp.db
@@ -7586,8 +7542,8 @@ mod tests {
             .unwrap();
         // No worker, so the first scan waits for as long as the test runs.
         let mut state = temp.state(Mailer::Disabled);
-        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
-        let app = set_up_routes().with_state(state);
+        state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        let app = test_app(state);
         let one_folder = format!("/api/v1/directories/{directory}/scan");
         let waiting = serde_json::json!({
             "scope": { "folders": ["/books"] },
@@ -7626,10 +7582,10 @@ mod tests {
         files.write_cbz("Media/Berserk v01.cbz", &[("001.jpg", b"not a picture")]);
         // No worker: a scan queued would wait in the status for as long as the test runs.
         let mut state = temp.state(Mailer::Disabled);
-        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
-        state.watch = FolderWatch::start(state.scans.clone(), []);
-        let watch = state.watch.clone();
-        let app = set_up_routes().with_state(state);
+        state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        state.core.watch = FolderWatch::start(state.core.scans.clone(), []);
+        let watch = state.core.watch.clone();
+        let app = test_app(state);
         let folder = files.path().join("Media");
 
         let with_library = serde_json::json!({
@@ -7699,8 +7655,8 @@ mod tests {
         let files = TempDir::new();
         files.write_cbz("Manga/Berserk v01.cbz", &[("001.jpg", b"not a picture")]);
         let state = temp.state(Mailer::Disabled);
-        let scans = state.scans.clone();
-        let app = set_up_routes().with_state(state);
+        let scans = state.core.scans.clone();
+        let app = test_app(state);
         let body = serde_json::json!({
             "path": files.path().join("Manga").to_string_lossy(),
             "create_library": true,
@@ -7797,7 +7753,7 @@ mod tests {
         logged_in(&temp, "alice", "member");
         with_password(&temp, "alice", "alice's password").await;
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let (_, first) = sign_in_with(&app, "alice", "alice's password").await;
         let (_, second) = sign_in_with(&app, "alice", "alice's password").await;
         let first = first["session_token"].as_str().unwrap().to_string();
@@ -7882,7 +7838,7 @@ mod tests {
         let member = logged_in(&temp, "bob", "member");
         with_password(&temp, "bob", "bob's password").await;
         let bob = id_of(&temp, "bob");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = format!("/api/v1/users/{bob}/disabled");
 
         let (status, _, body) = call(&app, authorized("PUT", &uri, &admin, None)).await;
@@ -7944,7 +7900,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
         let (alice, bob) = (id_of(&temp, "alice"), id_of(&temp, "bob"));
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let routes = |id: i64| {
             [
                 ("PUT", format!("/api/v1/users/{id}/disabled")),
@@ -8002,7 +7958,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
         let bob = id_of(&temp, "bob");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) = call(
             &app,
@@ -8026,7 +7982,7 @@ mod tests {
         logged_in(&temp, "bob", "member");
         with_password(&temp, "bob", "forgotten password").await;
         let bob = id_of(&temp, "bob");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, headers, body) = call(
             &app,
@@ -8092,7 +8048,7 @@ mod tests {
             })
             .unwrap();
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
         let (_, body) = sign_in_with(&app, "bob", "bob's password").await;
         assert!(body["challenge_token"].is_string(), "{body}");
         let uri = format!("/api/v1/users/{bob}/two_factor");
@@ -8140,7 +8096,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let list_as = |token: &str| authorized("GET", "/api/v1/users", token, None);
         let patch = |id: &str, body: serde_json::Value| {
             authorized("PATCH", &format!("/api/v1/users/{id}"), &admin, Some(body))
@@ -8258,7 +8214,7 @@ mod tests {
             "refresh-1",
             unix_now() + 600,
         );
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let body = serde_json::json!({ "code": "123456" });
 
         for uri in [
@@ -8355,7 +8311,7 @@ mod tests {
     async fn logging_in_with_2fa_and_turning_it_off_over_http() {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let setup_session = json(&body)["session_token"].as_str().unwrap().to_string();
         let (authenticator, recovery_codes) = enroll_over_http(&app, &setup_session).await;
@@ -8427,7 +8383,7 @@ mod tests {
     async fn renewing_the_recovery_codes_over_http() {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let session = json(&body)["session_token"].as_str().unwrap().to_string();
         let (authenticator, old_codes) = enroll_over_http(&app, &session).await;
@@ -8478,7 +8434,7 @@ mod tests {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let this_device = json(&body)["session_token"].as_str().unwrap().to_string();
         let (_, _, body) = call(&app, log_in_as_alice()).await;
@@ -8563,7 +8519,7 @@ mod tests {
         temp.db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "bob")))
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let session = json(&body)["session_token"].as_str().unwrap().to_string();
         let rename = |name: &str| {
@@ -8621,7 +8577,7 @@ mod tests {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let session = json(&body)["session_token"].as_str().unwrap().to_string();
 
@@ -8694,7 +8650,7 @@ mod tests {
         temp.db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "bob")))
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let (_, _, body) = call(&app, log_in_as_alice()).await;
         let session = json(&body)["session_token"].as_str().unwrap().to_string();
         let change_to = |email: &str| {
@@ -8730,7 +8686,7 @@ mod tests {
         let temp = TempDatabase::open();
         let alice = logged_in(&temp, "alice", "member");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let read_as = |token: &str| authorized("GET", "/api/v1/account/settings", token, None);
         let replace = |settings: serde_json::Value| {
             authorized("PUT", "/api/v1/account/settings", &alice, Some(settings))
@@ -8788,7 +8744,7 @@ mod tests {
     async fn setting_up_2fa_over_http() {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let log_in = log_in_as_alice;
         let (_, _, body) = call(&app, log_in()).await;
         let session = json(&body)["session_token"].as_str().unwrap().to_string();
@@ -8938,7 +8894,7 @@ mod tests {
             })
             .unwrap();
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = test_app(asking(&temp, &stub));
         let series_uri = format!("/api/v1/series/{berserk}");
         let library_uri = format!("/api/v1/libraries/{library}");
         let candidates = format!("/api/v1/series/{berserk}/metadata/candidates");
@@ -9021,7 +8977,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let berserk = series_in_library(&temp, "Berserk", "manga", false);
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
-        let app = set_up_routes().with_state(on_anilists_image_host(&temp, &stub));
+        let app = test_app(on_anilists_image_host(&temp, &stub));
         let uri = format!("/api/v1/series/{berserk}/metadata/candidates");
 
         let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
@@ -9133,7 +9089,7 @@ mod tests {
         )
         .await;
         // MangaDex's own image host: the cover would be fetched from there, were it confirmed.
-        let app = set_up_routes().with_state(AppState {
+        let app = test_app(AppState {
             metadata: MetadataProviders::at_with_covers(
                 &stub.url,
                 "https://uploads.mangadex.org",
@@ -9192,7 +9148,7 @@ mod tests {
             entry(4, "http://192.168.1.1/admin"),
         );
         let stub = ProviderStub::answering(StatusCode::OK, &[], &answer).await;
-        let app = set_up_routes().with_state(on_anilists_image_host(&temp, &stub));
+        let app = test_app(on_anilists_image_host(&temp, &stub));
 
         let (status, _, body) = call(
             &app,
@@ -9232,7 +9188,7 @@ mod tests {
         let private = series_in_library(&temp, "Tax forms", "manga", true);
         let novel = series_in_library(&temp, "Dune", "documents", false);
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = test_app(asking(&temp, &stub));
         let candidates = |series: i64, query: &str| {
             format!("/api/v1/series/{series}/metadata/candidates{query}")
         };
@@ -9315,7 +9271,7 @@ mod tests {
             r#"{"data":null}"#,
         )
         .await;
-        let app = set_up_routes().with_state(asking(&temp, &busy));
+        let app = test_app(asking(&temp, &busy));
         let (status, headers, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(headers["retry-after"], "30");
@@ -9325,7 +9281,7 @@ mod tests {
         );
 
         let failing = ProviderStub::answering(StatusCode::INTERNAL_SERVER_ERROR, &[], "{}").await;
-        let app = set_up_routes().with_state(asking(&temp, &failing));
+        let app = test_app(asking(&temp, &failing));
         let (status, headers, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(!headers.contains_key("retry-after"));
@@ -9385,7 +9341,7 @@ mod tests {
         let berserk = series_in_library(&temp, "My Berserk", "manga", false);
         let volume = add_book(&temp, berserk, "Vol 1");
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_ENTRY).await;
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = test_app(asking(&temp, &stub));
         let uri = format!("/api/v1/series/{berserk}/metadata_source");
         let body = serde_json::json!({ "external_id": "30002" });
 
@@ -9449,7 +9405,7 @@ mod tests {
         let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
         let entry = entry_with_cover(&format!("{}/bx30002.png", images.url));
         let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
-        let app = set_up_routes().with_state(AppState {
+        let app = test_app(AppState {
             metadata: MetadataProviders::at_with_covers(
                 &api.url,
                 &images.url,
@@ -9500,7 +9456,7 @@ mod tests {
         let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
         let entry = entry_with_cover(&format!("{}/bx30002.png", images.url));
         let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
-        let app = set_up_routes().with_state(AppState {
+        let app = test_app(AppState {
             metadata: MetadataProviders::at_with_covers(
                 &api.url,
                 &images.url,
@@ -9553,7 +9509,7 @@ mod tests {
         // AniList's real host: off the stand-in's, so it is never asked.
         let entry = entry_with_cover("https://s4.anilist.co/file/anilistcdn/bx30002.png");
         let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
-        let app = set_up_routes().with_state(asking(&temp, &api));
+        let app = test_app(asking(&temp, &api));
         let body = serde_json::json!({ "external_id": "30002" });
 
         let (status, _, _) = call(
@@ -9591,7 +9547,7 @@ mod tests {
         let berserk = series_in_library(&temp, "Berserk", "manga", false);
         let private = series_in_library(&temp, "Tax forms", "manga", true);
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_ENTRY).await;
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = test_app(asking(&temp, &stub));
         let source = |series: i64| format!("/api/v1/series/{series}/metadata_source");
         let entry = serde_json::json!({ "external_id": "30002" });
 
@@ -9652,7 +9608,7 @@ mod tests {
             r#"{"errors":[{"message":"Not Found.","status":404}],"data":{"Media":null}}"#,
         )
         .await;
-        let app = set_up_routes().with_state(asking(&temp, &missing));
+        let app = test_app(asking(&temp, &missing));
         let (status, _, answer) = call(
             &app,
             authorized("PUT", &source(berserk), &admin, Some(entry)),
@@ -9695,7 +9651,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let state = asking(&temp, &stub);
         let jobs = state.metadata_jobs.clone();
-        let app = set_up_routes().with_state(state);
+        let app = test_app(state);
         let status_uri = "/api/v1/metadata/scan/status";
 
         let (status, _, body) = call(
@@ -9774,7 +9730,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let state = asking(&temp, &stub);
         let jobs = state.metadata_jobs.clone();
-        let app = set_up_routes().with_state(state);
+        let app = test_app(state);
 
         let (status, _, body) = call(
             &app,
@@ -9826,7 +9782,7 @@ mod tests {
         let silent = ProviderStub::silent().await;
         let admin = logged_in(&temp, "alice", "admin");
         // The pass waits on the silent provider for longer than the test runs.
-        let app = set_up_routes().with_state(AppState {
+        let app = test_app(AppState {
             metadata: MetadataProviders::at(&silent.url, Duration::from_secs(60)),
             ..temp.state(Mailer::Disabled)
         });
@@ -9862,7 +9818,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = "/api/v1/metadata/providers";
 
         let (status, _, body) = call(&app, authorized("GET", uri, &member, None)).await;
@@ -9929,7 +9885,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = "/api/v1/metadata/providers/metron/key";
         let body = |key: &str| Some(serde_json::json!({ "key": key }));
 
@@ -9979,7 +9935,7 @@ mod tests {
     async fn a_key_is_refused_for_a_provider_that_takes_none_and_when_it_cannot_be_one() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let key = |provider: &str| format!("/api/v1/metadata/providers/{provider}/key");
         let body = |key: &str| Some(serde_json::json!({ "key": key }));
 
@@ -10044,7 +10000,7 @@ mod tests {
         let member = logged_in(&temp, "bob", "member");
         let state = temp.state(Mailer::Disabled);
         let providers = state.metadata.clone();
-        let app = set_up_routes().with_state(state);
+        let app = test_app(state);
         let uri = "/api/v1/metadata/contact";
         let body = |contact: &str| Some(serde_json::json!({ "contact": contact }));
 
@@ -10113,7 +10069,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let nowhere = format!("http://127.0.0.1:{}", unused_port());
-        let app = set_up_routes().with_state(AppState {
+        let app = test_app(AppState {
             metadata: MetadataProviders::at_with(
                 &nowhere,
                 &nowhere,
@@ -10153,7 +10109,7 @@ mod tests {
     async fn a_contact_that_cannot_be_one_is_refused_and_nothing_is_kept() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let uri = "/api/v1/metadata/contact";
 
         let too_long = format!("{}@example.org", "a".repeat(190));
@@ -10254,7 +10210,7 @@ mod tests {
             from: "server@example.org".to_string(),
             from_name: "Server".to_string(),
         })));
-        let app = set_up_routes().with_state(state.clone());
+        let app = test_app(state.clone());
         let server = serde_json::json!({
             "source": "server",
             "host": "smtp.server.example",
@@ -10370,7 +10326,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let state = temp.state(Mailer::Disabled);
-        let app = set_up_routes().with_state(state.clone());
+        let app = test_app(state.clone());
         let off = serde_json::json!({
             "source": null,
             "host": null,
@@ -10482,10 +10438,13 @@ mod tests {
             })
             .unwrap();
         let state = AppState {
-            mail: MailSettings::new(Mailer::Disabled, &[7; 32], Some(sealed_elsewhere)),
+            core: CoreState {
+                mail: MailSettings::new(Mailer::Disabled, &[7; 32], Some(sealed_elsewhere)),
+                ..temp.core_state(Mailer::Disabled)
+            },
             ..temp.state(Mailer::Disabled)
         };
-        let app = set_up_routes().with_state(state.clone());
+        let app = test_app(state.clone());
 
         let shown = email_settings_shown(&app, &admin).await;
         assert_eq!(
@@ -10548,7 +10507,7 @@ mod tests {
             })
             .unwrap();
         let (mailer, sent) = Mailer::capture();
-        let app = set_up_routes().with_state(temp.state(mailer));
+        let app = test_app(temp.state(mailer));
 
         let (status, _, _) = call(&app, authorized("POST", TEST_MAILS, &member, None)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -10594,7 +10553,7 @@ mod tests {
     ) {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         for _ in 0..3 {
             let (status, _, answer) =
@@ -10640,7 +10599,7 @@ mod tests {
     async fn a_test_mail_that_fails_answers_502_with_the_step_and_counts_all_the_same() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = set_up_routes().with_state(temp.state(unreachable_mailer()));
+        let app = test_app(temp.state(unreachable_mailer()));
 
         for _ in 0..3 {
             let (status, _, answer) =
@@ -10655,7 +10614,7 @@ mod tests {
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
         let stub = SmtpStub::start(SmtpStubAnswer::Takes).await;
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let without_starttls = email_change(serde_json::json!({
             "host": "127.0.0.1",
             "port": stub.port,
@@ -10699,7 +10658,7 @@ mod tests {
         let stub = ProviderStub::answering(StatusCode::OK, &[], ANILIST_SEARCH).await;
         let admin = logged_in(&temp, "alice", "admin");
         let member = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = test_app(asking(&temp, &stub));
         let library_pass = |library: i64| format!("/api/v1/libraries/{library}/metadata/scan");
         let library_rematch =
             |library: i64| format!("/api/v1/libraries/{library}/metadata/rematch");
@@ -10758,7 +10717,7 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let saga = series_in_library(&temp, "Saga", "comics", false);
         let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
-        let app = set_up_routes().with_state(on_anilists_image_host(&temp, &stub));
+        let app = test_app(on_anilists_image_host(&temp, &stub));
         let candidates = format!("/api/v1/series/{saga}/metadata/candidates?provider=metron");
         let choose = format!("/api/v1/series/{saga}/metadata_source");
         let choice = serde_json::json!({ "external_id": "2020", "provider": "metron" });
@@ -10808,7 +10767,7 @@ mod tests {
             (StatusCode::OK, body).into_response()
         })
         .await;
-        let app = set_up_routes().with_state(asking(&temp, &stub));
+        let app = test_app(asking(&temp, &stub));
         let candidates = |series: i64, provider: &str| {
             format!("/api/v1/series/{series}/metadata/candidates?provider={provider}")
         };
@@ -10905,7 +10864,7 @@ mod tests {
         })
         .await;
         // Open Library's own image host: candidates keep their addresses, and nothing fetches one.
-        let app = set_up_routes().with_state(AppState {
+        let app = test_app(AppState {
             metadata: MetadataProviders::at_with_covers(
                 &stub.url,
                 "https://covers.openlibrary.org",
@@ -11027,7 +10986,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
 
         let (status, _, body) = call(
             &app,
@@ -11099,7 +11058,7 @@ mod tests {
         let temp = TempDatabase::open();
         add_alice_with_password(&temp).await;
         let alice = id_of(&temp, "alice");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let login = |name: &str, password: &str| {
             post_json(
                 "/api/v1/auth/login",
@@ -11212,7 +11171,7 @@ mod tests {
                     .unwrap())
             })
             .unwrap();
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let mut logs = String::new();
 
         let end = authorized(
@@ -11373,7 +11332,7 @@ mod tests {
         let temp = TempDatabase::open();
         let carol = logged_in(&temp, "carol", "admin");
         let bob = logged_in(&temp, "bob", "member");
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
+        let app = test_app(temp.state(Mailer::Disabled));
         let open = serde_json::json!({ "open": true });
 
         for (method, uri, body) in [
@@ -11476,8 +11435,11 @@ mod tests {
     ];
 
     fn paced_app(temp: &TempDatabase) -> Router {
-        set_up_routes().with_state(AppState {
-            auth_limits: AuthLimits::new(AUTH_PACE),
+        test_app(AppState {
+            core: CoreState {
+                auth_limits: AuthLimits::new(AUTH_PACE),
+                ..temp.core_state(Mailer::Disabled)
+            },
             ..temp.state(Mailer::Disabled)
         })
     }
@@ -11554,357 +11516,111 @@ mod tests {
         assert!(logged.contains("no client address"), "{logged}");
     }
 
-    /// Users with a live session each, their tokens their names; their ids in the same order.
-    fn viewers(temp: &TempDatabase, names: &[&'static str], expires_in: i64) -> Vec<i64> {
-        names
-            .iter()
-            .map(|name| {
-                let user = temp
-                    .db
-                    .setup_new_transaction(move |conn| Ok(insert_user(conn, name)))
-                    .unwrap();
-                let refresh = format!("{name}-refresh");
-                add_session(temp, user, "d1", name, &refresh, unix_now() + expires_in);
-                user
-            })
-            .collect()
-    }
+    /// A module whose one route, `GET /things`, answers its id.
+    struct Mounted(crate::modules::ModuleId);
 
-    fn new_room_body() -> serde_json::Value {
-        serde_json::json!({
-            "server_id": "jf-1",
-            "server_name": "Home",
-            "item": {"id": "m1", "kind": "movie", "title": "A Movie"},
-            "position_ms": 12_000,
-        })
-    }
-
-    /// Starts a room as `token`: its id and code.
-    async fn start_room(app: &Router, token: &str) -> (String, String) {
-        let request = authorized("POST", "/api/v1/watch_rooms", token, Some(new_room_body()));
-        let (status, _, body) = call(app, request).await;
-        assert_eq!(status, StatusCode::CREATED);
-        let room = json(&body);
-        (
-            room["id"].as_str().unwrap().to_string(),
-            room["code"].as_str().unwrap().to_string(),
-        )
-    }
-
-    async fn join_room(app: &Router, token: &str, code: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let body = serde_json::json!({ "code": code });
-        let uri = "/api/v1/watch_room_memberships";
-        call(app, authorized("POST", uri, token, Some(body))).await
-    }
-
-    fn unix_ms_now() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64
-    }
-
-    #[tokio::test]
-    async fn two_people_start_join_steer_and_leave_a_room() {
-        let temp = TempDatabase::open();
-        let ids = viewers(&temp, &["alice", "bob"], 600);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
-
-        let request = authorized(
-            "POST",
-            "/api/v1/watch_rooms",
-            "alice",
-            Some(new_room_body()),
-        );
-        let (status, headers, body) = call(&app, request).await;
-        assert_eq!(status, StatusCode::CREATED);
-        assert_eq!(
-            headers["cache-control"], "no-store",
-            "the answer holds the code"
-        );
-        let room = json(&body);
-        let id = room["id"].as_str().unwrap().to_string();
-        let code = room["code"].as_str().unwrap().to_string();
-        assert_eq!(room["server_id"], "jf-1");
-        assert_eq!(room["server_name"], "Home");
-        let state = &room["state"];
-        assert_eq!(
-            state["item"],
-            serde_json::json!({"id": "m1", "kind": "movie", "title": "A Movie", "show_title": null})
-        );
-        assert_eq!(
-            (
-                &state["playing"],
-                &state["waiting"],
-                &state["position_ms"],
-                &state["revision"]
-            ),
-            (
-                &serde_json::json!(false),
-                &serde_json::json!(false),
-                &serde_json::json!(12_000),
-                &serde_json::json!(1)
-            )
-        );
-        assert_eq!(
-            room["members"],
-            serde_json::json!([
-                {"user_id": ids[0], "username": "alice", "ready": false, "connected": false}
-            ])
-        );
-        let server_time = room["server_time_ms"].as_i64().unwrap();
-        assert!(
-            (server_time - unix_ms_now()).abs() < 60_000,
-            "{server_time}"
-        );
-
-        let (status, _, body) = join_room(&app, "bob", &code.to_lowercase()).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(json(&body)["members"][1]["username"], "bob");
-
-        let pause = serde_json::json!({"action": "pause", "position_ms": 30_000});
-        let uri = format!("/api/v1/watch_rooms/{id}/commands");
-        let (status, _, body) = call(&app, authorized("POST", &uri, "bob", Some(pause))).await;
-        assert_eq!(status, StatusCode::OK);
-        let paused = json(&body)["state"].clone();
-        assert_eq!(paused["playing"], false);
-        assert_eq!(paused["position_ms"], 30_000);
-        assert_eq!(paused["revision"], 2);
-
-        let room_uri = format!("/api/v1/watch_rooms/{id}");
-        let (status, _, body) = call(&app, authorized("GET", &room_uri, "alice", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(json(&body)["state"], paused);
-
-        for command in [
-            serde_json::json!({"action": "rewind"}),
-            serde_json::json!({"action": "seek"}),
-            serde_json::json!({"action": "seek", "position_ms": -1}),
-        ] {
-            let (status, _, body) = call(
-                &app,
-                authorized("POST", &uri, "alice", Some(command.clone())),
-            )
-            .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{command}");
-            assert_eq!(json(&body), serde_json::json!({"error": "invalid_request"}));
+    impl crate::modules::Module for Mounted {
+        fn id(&self) -> crate::modules::ModuleId {
+            self.0
         }
 
-        let leave = format!("/api/v1/watch_rooms/{id}/my_membership");
-        let (status, _, _) = call(&app, authorized("DELETE", &leave, "bob", None)).await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _, _) = call(&app, authorized("GET", &room_uri, "bob", None)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        let (_, _, body) = call(&app, authorized("GET", &room_uri, "alice", None)).await;
-        assert_eq!(json(&body)["members"].as_array().unwrap().len(), 1);
+        fn library_types(&self) -> &'static [crate::models::LibraryType] {
+            &[]
+        }
 
-        let (status, _, _) = call(&app, authorized("DELETE", &leave, "alice", None)).await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _, body) = call(&app, authorized("GET", &room_uri, "alice", None)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(json(&body), serde_json::json!({"error": "not_found"}));
+        fn router(&self, _core: &CoreState) -> Router {
+            let id = self.0.as_str();
+            Router::new().route("/things", axum::routing::get(move || async move { id }))
+        }
+    }
+
+    fn mounted_app(temp: &TempDatabase) -> Router {
+        use crate::modules::{ModuleId, Modules};
+        let modules = Modules::new(vec![
+            std::sync::Arc::new(Mounted(ModuleId::Video)),
+            std::sync::Arc::new(Mounted(ModuleId::Music)),
+        ])
+        .unwrap();
+        super::app(temp.state(Mailer::Disabled), &modules)
     }
 
     #[tokio::test]
-    async fn a_room_is_hidden_from_everyone_outside_it_and_turns_the_eleventh_away() {
+    async fn video_routes_are_mounted_under_api_v1_and_a_new_modules_under_its_name() {
         let temp = TempDatabase::open();
-        let names = [
-            "alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi", "ivan", "judy",
-            "mallory",
-        ];
-        viewers(&temp, &names, 600);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
-        let (id, code) = start_room(&app, "alice").await;
+        let app = mounted_app(&temp);
 
-        for (method, uri, body) in [
-            ("GET", format!("/api/v1/watch_rooms/{id}"), None),
-            ("GET", format!("/api/v1/watch_rooms/{id}/events"), None),
+        for (uri, expected) in [
+            ("/api/v1/things", "video"),
+            ("/api/v1/music/things", "music"),
+        ] {
+            let request = Request::get(uri).body(Body::empty()).unwrap();
+            let (status, _, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(body, expected.as_bytes(), "{uri}");
+        }
+        let (status, _, _) = call(&app, guarded(None)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the core's routes are there too"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_modules_routes_answer_a_wrong_method_or_path_as_the_cores_do() {
+        let temp = TempDatabase::open();
+        let mounted = mounted_app(&temp);
+        let server = test_app(temp.state(Mailer::Disabled));
+
+        for (app, method, uri, status, key) in [
             (
-                "POST",
-                format!("/api/v1/watch_rooms/{id}/commands"),
-                Some(serde_json::json!({"action": "play", "position_ms": 0})),
+                &server,
+                "PUT",
+                "/api/v1/watch_rooms",
+                405,
+                "method_not_allowed",
             ),
             (
+                &server,
+                "GET",
+                "/api/v1/watch_room_memberships",
+                405,
+                "method_not_allowed",
+            ),
+            (
+                &mounted,
                 "DELETE",
-                format!("/api/v1/watch_rooms/{id}/my_membership"),
-                None,
+                "/api/v1/music/things",
+                405,
+                "method_not_allowed",
             ),
+            (&mounted, "GET", "/api/v1/music/nothing", 404, "not_found"),
+            (&mounted, "GET", "/api/v1/video/things", 404, "not_found"),
         ] {
-            let (status, _, answer) = call(&app, authorized(method, &uri, "mallory", body)).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
-            assert_eq!(json(&answer), serde_json::json!({"error": "not_found"}));
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let (answered, _, body) = call(app, request).await;
+            assert_eq!(answered.as_u16(), status, "{method} {uri}");
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": key }),
+                "{method} {uri}"
+            );
         }
-
-        for name in &names[1..10] {
-            let (status, _, _) = join_room(&app, name, &code).await;
-            assert_eq!(status, StatusCode::OK, "{name}");
-        }
-        let (status, _, body) = join_room(&app, "mallory", &code).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(json(&body), serde_json::json!({"error": "room_full"}));
     }
 
-    #[tokio::test]
-    async fn wrong_room_codes_answer_404_then_429_with_retry_after() {
-        let temp = TempDatabase::open();
-        viewers(&temp, &["alice", "mallory"], 600);
-        let app = set_up_routes().with_state(temp.state(Mailer::Disabled));
-        let (_, code) = start_room(&app, "alice").await;
-        let wrong = if code == "AAAAAAAA" {
-            "BBBBBBBB"
-        } else {
-            "AAAAAAAA"
-        };
-
-        for _ in 0..10 {
-            let (status, _, body) = join_room(&app, "mallory", wrong).await;
-            assert_eq!(status, StatusCode::NOT_FOUND);
-            assert_eq!(json(&body), serde_json::json!({"error": "not_found"}));
+    #[test]
+    fn the_servers_modules_are_books_and_video_and_books_reads_every_library_type() {
+        use crate::{models::LibraryType, modules::ModuleId, routes::watch_rooms::WatchRooms};
+        let modules = super::server_modules(WatchRooms::new()).unwrap();
+        let ids: Vec<ModuleId> = modules.iter().map(|module| module.id()).collect();
+        assert_eq!(ids, [ModuleId::Books, ModuleId::Video]);
+        for library_type in LibraryType::ALL {
+            let owner = modules.owner_of(library_type).map(|module| module.id());
+            assert_eq!(owner, Some(ModuleId::Books), "{library_type:?}");
         }
-        let (status, headers, body) = join_room(&app, "mallory", &code).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(headers["retry-after"], "6");
-        assert_eq!(
-            json(&body),
-            serde_json::json!({"error": "too_many_room_codes"})
-        );
-    }
-
-    /// The event's name and its data, or `None` for a keep-alive.
-    fn sse_event(frame: &[u8]) -> Option<(String, serde_json::Value)> {
-        let text = std::str::from_utf8(frame).unwrap();
-        if text == ":\n\n" {
-            return None;
-        }
-        let name = text.lines().find_map(|line| line.strip_prefix("event: "));
-        let data = text.lines().find_map(|line| line.strip_prefix("data: "));
-        Some((
-            name.unwrap().to_string(),
-            serde_json::from_str(data.unwrap()).unwrap(),
-        ))
-    }
-
-    /// The stream's next frame as [`sse_event`] reads it; `None` once the stream ended.
-    async fn next_sse(
-        frames: &mut axum::body::BodyDataStream,
-    ) -> Option<Option<(String, serde_json::Value)>> {
-        use futures::StreamExt;
-        let frame = frames.next().await?;
-        Some(sse_event(&frame.unwrap()))
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_rooms_events_stream_its_changes_keep_alive_and_end_with_the_session() {
-        let temp = TempDatabase::open();
-        viewers(&temp, &["alice"], 25);
-        viewers(&temp, &["bob"], 600);
-        let state = temp.state(Mailer::Disabled);
-        let rooms = state.watch_rooms.clone();
-        let app = set_up_routes().with_state(state);
-        let (id, code) = start_room(&app, "alice").await;
-
-        let uri = format!("/api/v1/watch_rooms/{id}/events");
-        let response = app
-            .clone()
-            .oneshot(authorized("GET", &uri, "alice", None))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let headers = response.headers();
-        assert_eq!(headers["content-type"], "text/event-stream");
-        assert_eq!(headers["cache-control"], "no-cache");
-        assert_eq!(headers["x-accel-buffering"], "no");
-        let mut frames = response.into_body().into_data_stream();
-
-        let started = tokio::time::Instant::now();
-        let (name, first) = next_sse(&mut frames).await.unwrap().unwrap();
-        assert_eq!(
-            (name.as_str(), &first["revision"]),
-            ("state", &serde_json::json!(1))
-        );
-        let (name, members) = next_sse(&mut frames).await.unwrap().unwrap();
-        assert_eq!(name, "members");
-        assert_eq!(members[0]["connected"], true);
-
-        join_room(&app, "bob", &code).await;
-        let (name, members) = next_sse(&mut frames).await.unwrap().unwrap();
-        assert_eq!(
-            (name.as_str(), members[1]["username"].as_str()),
-            ("members", Some("bob"))
-        );
-
-        let commands = format!("/api/v1/watch_rooms/{id}/commands");
-        let play = serde_json::json!({"action": "play", "position_ms": 90_000});
-        call(&app, authorized("POST", &commands, "bob", Some(play))).await;
-        let (name, sought) = next_sse(&mut frames).await.unwrap().unwrap();
-        assert_eq!(
-            (name.as_str(), &sought["position_ms"]),
-            ("state", &serde_json::json!(90_000))
-        );
-
-        assert_eq!(sought["waiting"], true);
-
-        let ready = serde_json::json!({"action": "ready", "revision": sought["revision"]});
-        call(&app, authorized("POST", &commands, "alice", Some(ready))).await;
-        let (name, members) = next_sse(&mut frames).await.unwrap().unwrap();
-        assert_eq!(
-            (name.as_str(), &members[0]["ready"]),
-            ("members", &serde_json::json!(true))
-        );
-        let (name, playing) = next_sse(&mut frames).await.unwrap().unwrap();
-        assert_eq!(
-            (name.as_str(), &playing["waiting"]),
-            ("state", &serde_json::json!(false)),
-            "bob has no stream open, so alice is everyone the wait waits for"
-        );
-
-        for seconds in [10, 20] {
-            assert_eq!(next_sse(&mut frames).await, Some(None), "a keep-alive");
-            assert_eq!(started.elapsed().as_secs(), seconds);
-        }
-        assert!(
-            next_sse(&mut frames).await.is_none(),
-            "the stream ends with alice's session, 25 s in"
-        );
-        assert!(
-            started.elapsed() <= Duration::from_secs(25),
-            "{:?}",
-            started.elapsed()
-        );
-        // As the server does once a body has ended.
-        drop(frames);
-        let members = rooms
-            .view(&id, 2, crate::routes::watch_rooms::Now::current())
-            .unwrap()
-            .members;
-        assert!(!members[0].connected, "and stops counting her as connected");
-    }
-
-    #[tokio::test]
-    async fn closing_every_room_ends_its_streams_with_ended() {
-        use futures::StreamExt;
-
-        let temp = TempDatabase::open();
-        viewers(&temp, &["alice"], 600);
-        let state = temp.state(Mailer::Disabled);
-        let rooms = state.watch_rooms.clone();
-        let app = set_up_routes().with_state(state);
-        let (id, _) = start_room(&app, "alice").await;
-        let uri = format!("/api/v1/watch_rooms/{id}/events");
-        let response = app
-            .oneshot(authorized("GET", &uri, "alice", None))
-            .await
-            .unwrap();
-        let mut frames = response.into_body().into_data_stream();
-        frames.next().await;
-        frames.next().await;
-
-        rooms.close_all();
-        let ended = frames.next().await.unwrap().unwrap();
-        assert_eq!(
-            sse_event(&ended),
-            Some(("ended".to_string(), serde_json::json!({})))
-        );
-        assert!(frames.next().await.is_none());
     }
 }

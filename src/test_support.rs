@@ -6,11 +6,12 @@ use std::{
     io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    http::{HeaderName, HeaderValue, StatusCode},
+    body::Body,
+    http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
     Router,
 };
@@ -25,12 +26,13 @@ use lofty::{
 };
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
+use tower::ServiceExt;
 use tracing::{instrument::WithSubscriber, subscriber::NoSubscriber, Dispatch, Subscriber};
 use uuid::Uuid;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 use crate::{
-    app_state::AppState,
+    app_state::{AppState, CoreState},
     database_related_scripts::{
         db::{configure, Database},
         migrations, translation_seed,
@@ -39,12 +41,12 @@ use crate::{
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     models::{EmailConfig, SmtpTls},
     routes::{
+        auth::hash_token,
         email_helper::{EmailInformation, Mailer},
         email_settings::MailSettings,
         rate_limit::AuthLimits,
         registration::SetupCode,
         totp_cipher::TotpCipher,
-        watch_rooms::WatchRooms,
     },
     scanner::{
         audio_tags::Chapter, cover_image_retriever::Covers, folder_watch::FolderWatch,
@@ -435,31 +437,116 @@ impl TempDatabase {
         self.folder.path().join("app_data.sqlite")
     }
 
-    /// Router state on this database, with the given mailer, `TEST_SETUP_CODE`,
+    /// The core's state on this database, with the given mailer, `TEST_SETUP_CODE`,
     /// `test_cipher()`, [`TempDatabase::covers`] as the cover folder, without PDFium, a scan
-    /// worker of its own, no directory watched, and metadata providers at a port nothing listens
-    /// on — a test that looks something up gives its own — and no limit on the auth routes, whose
-    /// requests here come from no client address.
-    pub fn state(&self, mailer: Mailer) -> AppState {
+    /// worker of its own, no directory watched, and no limit on the auth routes, whose requests
+    /// here come from no client address.
+    pub fn core_state(&self, mailer: Mailer) -> CoreState {
         let covers = Covers::in_folder(self.covers.path(), None).expect("make the cover folder");
-        AppState {
+        CoreState {
             db: Arc::clone(&self.db),
             mail: MailSettings::new(mailer, &[7; 32], None),
             setup_code: SetupCode::of(TEST_SETUP_CODE),
             totp_cipher: test_cipher(),
-            provider_keys: test_provider_keys(),
             scans: ScanJobs::start(Arc::clone(&self.db), covers.clone()),
             covers,
             watch: FolderWatch::off(),
+            auth_limits: AuthLimits::off(),
+        }
+    }
+
+    /// Router state: [`TempDatabase::core_state`], and metadata providers at a port nothing
+    /// listens on — a test that looks something up gives its own.
+    pub fn state(&self, mailer: Mailer) -> AppState {
+        AppState {
+            core: self.core_state(mailer),
+            provider_keys: test_provider_keys(),
             metadata: MetadataProviders::at(
                 &format!("http://127.0.0.1:{}", unused_port()),
                 Duration::from_secs(5),
             ),
             metadata_jobs: MetadataJobs::new(),
-            auth_limits: AuthLimits::off(),
-            watch_rooms: WatchRooms::new(),
         }
     }
+}
+
+/// Now, in unix seconds.
+pub fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A session of `user_id` on `device`, its tokens these, live until `session_expires_at` and its
+/// refresh token an hour longer.
+pub fn add_session(
+    temp: &TempDatabase,
+    user_id: i64,
+    device: &str,
+    session_token: &str,
+    refresh_token: &str,
+    session_expires_at: i64,
+) {
+    let device = device.to_string();
+    let session_hash = hash_token(session_token);
+    let refresh_hash = hash_token(refresh_token);
+    temp.db
+        .setup_new_transaction(move |conn| {
+            conn.execute(
+                "INSERT INTO sessions (user_id, device_id, device_name, platform, \
+                 refresh_token_hashed, refresh_token_valid_until, session_token_hashed, \
+                 session_token_valid_until, last_used_at) \
+                 VALUES (?1, ?2, 'phone', 'ios', ?3, ?4, ?5, ?6, 0)",
+                params![
+                    user_id,
+                    device,
+                    refresh_hash,
+                    session_expires_at + 3600,
+                    session_hash,
+                    session_expires_at
+                ],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Sends `request` through `app`: the status, the headers and up to 4 KB of the body.
+pub async fn call(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, headers, body)
+}
+
+/// A request with `Authorization: Bearer <token>` and, if given, a JSON body.
+pub fn authorized(
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> Request<Body> {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"));
+    match body {
+        Some(body) => request
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .unwrap()
+}
+
+pub fn json(body: &[u8]) -> Value {
+    serde_json::from_slice(body).unwrap()
 }
 
 /// A metadata provider's stand-in on a local port: it answers each request as its reply makes of

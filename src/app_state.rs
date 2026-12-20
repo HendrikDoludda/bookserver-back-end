@@ -1,8 +1,9 @@
 //! The state every handler can reach. A handler asks for just the part it needs —
 //! `State<Arc<Database>>`, `State<Mailer>`, `State<MailSettings>`, `State<SetupCode>`,
 //! `State<TotpCipher>`, `State<ProviderKeyCipher>`, `State<Covers>`, `State<ScanJobs>`,
-//! `State<FolderWatch>`, `State<MetadataProviders>`, `State<MetadataJobs>`, `State<WatchRooms>` or
-//! the `AuthLimits` `AuthPace` counts against — and the `FromRef` impls hand it over.
+//! `State<FolderWatch>`, `State<MetadataProviders>`, `State<MetadataJobs>` or the `AuthLimits`
+//! `AuthPace` counts against — and the `FromRef` impls hand it over. `CoreState` holds the core's
+//! parts, which every module's state builds on.
 
 use std::sync::Arc;
 
@@ -13,42 +14,42 @@ use crate::{
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     routes::{
         email_helper::Mailer, email_settings::MailSettings, rate_limit::AuthLimits,
-        registration::SetupCode, totp_cipher::TotpCipher, watch_rooms::WatchRooms,
+        registration::SetupCode, totp_cipher::TotpCipher,
     },
     scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
 
+/// The core's parts of the state, the same for every module.
 #[derive(Clone)]
-pub struct AppState {
+pub struct CoreState {
     pub db: Arc<Database>,
     pub mail: MailSettings,
     pub setup_code: SetupCode,
     pub totp_cipher: TotpCipher,
-    pub provider_keys: ProviderKeyCipher,
     pub covers: Covers,
     pub scans: ScanJobs,
     pub watch: FolderWatch,
-    pub metadata: MetadataProviders,
-    pub metadata_jobs: MetadataJobs,
     pub auth_limits: AuthLimits,
-    pub watch_rooms: WatchRooms,
 }
 
-impl FromRef<AppState> for WatchRooms {
-    fn from_ref(state: &AppState) -> Self {
-        state.watch_rooms.clone()
-    }
+/// The state of the core's and books' routes, which share one table until books has its own.
+#[derive(Clone)]
+pub struct AppState {
+    pub core: CoreState,
+    pub provider_keys: ProviderKeyCipher,
+    pub metadata: MetadataProviders,
+    pub metadata_jobs: MetadataJobs,
 }
 
 impl FromRef<AppState> for AuthLimits {
     fn from_ref(state: &AppState) -> Self {
-        state.auth_limits.clone()
+        state.core.auth_limits.clone()
     }
 }
 
 impl FromRef<AppState> for Arc<Database> {
     fn from_ref(state: &AppState) -> Self {
-        Arc::clone(&state.db)
+        Arc::clone(&state.core.db)
     }
 }
 
@@ -56,25 +57,25 @@ impl FromRef<AppState> for Arc<Database> {
 /// whatever an admin sets meanwhile.
 impl FromRef<AppState> for Mailer {
     fn from_ref(state: &AppState) -> Self {
-        state.mail.current()
+        state.core.mail.current()
     }
 }
 
 impl FromRef<AppState> for MailSettings {
     fn from_ref(state: &AppState) -> Self {
-        state.mail.clone()
+        state.core.mail.clone()
     }
 }
 
 impl FromRef<AppState> for SetupCode {
     fn from_ref(state: &AppState) -> Self {
-        state.setup_code
+        state.core.setup_code
     }
 }
 
 impl FromRef<AppState> for TotpCipher {
     fn from_ref(state: &AppState) -> Self {
-        state.totp_cipher.clone()
+        state.core.totp_cipher.clone()
     }
 }
 
@@ -86,19 +87,19 @@ impl FromRef<AppState> for ProviderKeyCipher {
 
 impl FromRef<AppState> for Covers {
     fn from_ref(state: &AppState) -> Self {
-        state.covers.clone()
+        state.core.covers.clone()
     }
 }
 
 impl FromRef<AppState> for ScanJobs {
     fn from_ref(state: &AppState) -> Self {
-        state.scans.clone()
+        state.core.scans.clone()
     }
 }
 
 impl FromRef<AppState> for FolderWatch {
     fn from_ref(state: &AppState) -> Self {
-        state.watch.clone()
+        state.core.watch.clone()
     }
 }
 

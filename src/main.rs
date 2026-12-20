@@ -1,5 +1,5 @@
 use anyhow::Context;
-use bookserver_backend::app_state::AppState;
+use bookserver_backend::app_state::{AppState, CoreState};
 use bookserver_backend::config;
 use bookserver_backend::database_related_scripts::db::checked_unix_time;
 use bookserver_backend::database_related_scripts::db_email_settings;
@@ -14,7 +14,7 @@ use bookserver_backend::metadata::MetadataProviders;
 use bookserver_backend::models::Directory;
 use bookserver_backend::models::{MailSource, SmtpTls};
 use bookserver_backend::routes::admin_web::PAGE_PATH;
-use bookserver_backend::routes::api_routes::start_server;
+use bookserver_backend::routes::api_routes::{server_modules, start_server};
 use bookserver_backend::routes::email_helper::Mailer;
 use bookserver_backend::routes::email_settings::MailSettings;
 use bookserver_backend::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERVAL};
@@ -143,24 +143,33 @@ async fn main() -> anyhow::Result<()> {
     let watch_rooms = WatchRooms::new();
     tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
 
-    let state = AppState {
+    let core = CoreState {
         db,
         mail,
         setup_code,
         totp_cipher,
-        provider_keys,
         covers,
         scans,
         watch,
+        auth_limits,
+    };
+    let state = AppState {
+        core,
+        provider_keys,
         metadata,
         metadata_jobs: MetadataJobs::new(),
-        auth_limits,
-        watch_rooms,
     };
+    let modules = server_modules(watch_rooms).context("The compiled-in modules conflict")?;
 
-    let stopped = start_server(state, listen_address, admin_page.as_deref(), certificate)
-        .await
-        .context("Server stopped with an error");
+    let stopped = start_server(
+        state,
+        modules,
+        listen_address,
+        admin_page.as_deref(),
+        certificate,
+    )
+    .await
+    .context("Server stopped with an error");
     // Returning would end the runtime, which waits for every blocking task, and one can be stuck
     // for good on a share that stopped answering (`within`, folder_watch.rs).
     std::process::exit(match stopped {

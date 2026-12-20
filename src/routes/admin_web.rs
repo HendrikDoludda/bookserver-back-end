@@ -99,7 +99,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        routes::{api_routes::set_up_routes, email_helper::Mailer},
+        routes::{api_routes::test_app, email_helper::Mailer},
         test_support::{TempDatabase, TempDir},
     };
 
@@ -129,8 +129,10 @@ mod tests {
         fs::write(dir.path().join("secret.txt"), "outside the page").unwrap();
 
         let database = TempDatabase::open();
-        let app = with_admin_page(set_up_routes(), mounted.then_some(page.as_path()))
-            .with_state(database.state(Mailer::Disabled));
+        let app = with_admin_page(
+            test_app(database.state(Mailer::Disabled)),
+            mounted.then_some(page.as_path()),
+        );
         Served {
             _database: database,
             dir,
