@@ -10,7 +10,7 @@ pub struct ApiVersions {
 impl ApiVersions {
     /// What this server serves; ARCHITECTURE.md says when each number rises.
     pub const SERVED: ApiVersions = ApiVersions {
-        current: 13,
+        current: 14,
         oldest: 1,
     };
 }

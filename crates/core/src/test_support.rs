@@ -1,7 +1,7 @@
 //! Shared fixtures for the unit tests.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     future::Future,
     io::{Cursor, Write},
@@ -30,8 +30,8 @@ use crate::{
         migrations, translation_seed,
     },
     error_types::{AppErrors, ModuleError, INTERNAL},
-    models::{EmailConfig, SmtpTls},
-    modules::Modules,
+    models::{EmailConfig, LibraryType, SmtpTls},
+    modules::{Module, ModuleId, ModuleSwitches, Modules},
     routes::{
         api_routes::core_app,
         auth::{hash_secret, hash_token},
@@ -74,10 +74,79 @@ pub fn memory_connection() -> Connection {
 /// A fresh in-memory database with every migration applied and every table empty, for tests of
 /// the schema and of the sync itself.
 pub fn migrated_connection() -> Connection {
+    migrated_with(&Modules::default())
+}
+
+/// A fresh in-memory database with the core's migrations and those of `modules` applied, every
+/// table empty: for a module's tests of its own tables.
+pub fn migrated_with(modules: &Modules) -> Connection {
     let mut conn = Connection::open_in_memory().expect("open an in-memory database");
     configure(&conn).expect("configure the connection");
-    migrations::run(&mut conn).expect("run the migrations");
+    migrations::run(&mut conn, modules).expect("run the migrations");
     conn
+}
+
+/// What each of `modules`' migrations does to the schema that is not its own, run on the core's
+/// alone: each object it adds whose table is not named `<module>_…`, and each of the core's it
+/// changes or drops. Empty when every module keeps to its own.
+pub fn schema_trespasses(modules: &Modules) -> Vec<String> {
+    let core = schema_objects(&migrated_connection());
+    let mut trespasses = Vec::new();
+    for module in modules.iter() {
+        let id = module.id();
+        let alone = Modules::new(vec![Arc::clone(module)]).expect("one module registers");
+        let objects = schema_objects(&migrated_with(&alone));
+        for (key, sql) in &core {
+            match objects.get(key) {
+                None => trespasses.push(format!("{id} drops {} {}", key.0, key.1)),
+                Some(changed) if changed != sql => {
+                    trespasses.push(format!("{id} changes {} {}", key.0, key.1))
+                }
+                Some(_) => {}
+            }
+        }
+        let prefix = format!("{id}_");
+        for (kind, name, table) in objects.keys().filter(|key| !core.contains_key(*key)) {
+            let named = name.starts_with(&prefix) || name.starts_with("sqlite_autoindex_");
+            if !named || !table.starts_with(&prefix) {
+                trespasses.push(format!("{id} adds {kind} {name} on {table}"));
+            }
+        }
+    }
+    trespasses
+}
+
+/// Every object of `conn`'s schema, `(type, name, table)`, with the SQL that made it.
+fn schema_objects(conn: &Connection) -> BTreeMap<(String, String, String), Option<String>> {
+    conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master")
+        .expect("read the schema")
+        .query_map([], |row| {
+            Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
+        })
+        .expect("read the schema")
+        .collect::<Result<_, _>>()
+        .expect("read the schema")
+}
+
+/// A module that reads libraries of `library_types` and does nothing else, for a test that needs
+/// a type some module reads.
+pub fn reader(id: ModuleId, library_types: &'static [LibraryType]) -> Arc<dyn Module> {
+    struct Reader {
+        id: ModuleId,
+        library_types: &'static [LibraryType],
+    }
+
+    impl Module for Reader {
+        fn id(&self) -> ModuleId {
+            self.id
+        }
+
+        fn library_types(&self) -> &'static [LibraryType] {
+            self.library_types
+        }
+    }
+
+    Arc::new(Reader { id, library_types })
 }
 
 /// Inserts a user with plain SQL, so fixtures don't depend on the model code under test.
@@ -422,7 +491,8 @@ impl TempDatabase {
         // the database's folder, where no directory may be added.
         let folder = TempDir::new();
         fs::create_dir_all(folder.path()).expect("make the database's folder");
-        let db = Database::in_folder(folder.path()).expect("open a temp-file database");
+        let db = Database::in_folder(folder.path(), &Modules::default())
+            .expect("open a temp-file database");
         Self {
             db: Arc::new(db),
             covers: TempDir::new(),
@@ -445,16 +515,23 @@ impl TempDatabase {
     /// [`TempDatabase::core_state`], its scan worker reading through the scanners of `scanners`.
     pub fn core_state_scanned_by(&self, mailer: Mailer, scanners: Modules) -> CoreState {
         let covers = Covers::in_folder(self.covers.path()).expect("make the cover folder");
+        let switches = ModuleSwitches::default();
         CoreState {
             db: Arc::clone(&self.db),
             mail: MailSettings::new(mailer, &[7; 32], None),
             setup_code: SetupCode::of(TEST_SETUP_CODE),
             totp_cipher: test_cipher(),
-            scans: ScanJobs::start(Arc::clone(&self.db), covers.clone(), scanners),
+            scans: ScanJobs::start(
+                Arc::clone(&self.db),
+                covers.clone(),
+                scanners,
+                switches.clone(),
+            ),
             covers,
             watch: FolderWatch::off(),
             auth_limits: AuthLimits::off(),
             modules: Modules::default(),
+            switches,
         }
     }
 }

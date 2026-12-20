@@ -55,6 +55,7 @@ pub async fn get_series_in_library(
     PathParams(library_id): PathParams<i64>,
     QueryParams(query): QueryParams<SeriesListQuery>,
 ) -> Result<Json<Vec<WithId<LibrarySeries>>>, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     Ok(Json(
         browse::series_of_library(db, session.0.user_id, library_id, query).await?,
     ))
@@ -82,6 +83,7 @@ pub async fn get_library_tags(
     State(db): State<Arc<Database>>,
     PathParams(library_id): PathParams<i64>,
 ) -> Result<Json<Vec<String>>, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     Ok(Json(browse::tags_of_library(db, library_id).await?))
 }
 
@@ -92,6 +94,7 @@ pub async fn get_library_authors(
     State(db): State<Arc<Database>>,
     PathParams(library_id): PathParams<i64>,
 ) -> Result<Json<Vec<String>>, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     Ok(Json(browse::authors_of_library(db, library_id).await?))
 }
 
@@ -453,6 +456,7 @@ pub async fn set_library_reading_mode(
     PathParams(library_id): PathParams<i64>,
     JsonBody(change): JsonBody<ReadingModeChange>,
 ) -> Result<Json<ReadingModeSetting>, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     let mode =
         reading_modes::set_library_mode(db, session.0.user_id, library_id, &change.mode).await?;
     Ok(Json(ReadingModeSetting { mode }))
@@ -465,6 +469,7 @@ pub async fn clear_library_reading_mode(
     State(db): State<Arc<Database>>,
     PathParams(library_id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     reading_modes::clear_library_mode(db, session.0.user_id, library_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -552,6 +557,7 @@ pub async fn add_series_to_library(
     State(db): State<Arc<Database>>,
     PathParams((library_id, series_id)): PathParams<(i64, i64)>,
 ) -> Result<StatusCode, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     library_management::add_series(db, library_id, series_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -563,6 +569,7 @@ pub async fn remove_series_from_library(
     State(db): State<Arc<Database>>,
     PathParams((library_id, series_id)): PathParams<(i64, i64)>,
 ) -> Result<StatusCode, AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     library_management::remove_series(db, library_id, series_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -632,6 +639,7 @@ pub async fn choose_library_cover(
     PathParams(id): PathParams<i64>,
     JsonBody(choice): JsonBody<LibraryCoverChoice>,
 ) -> Result<StatusCode, AppErrors> {
+    library_management::books_library(Arc::clone(&db), id).await?;
     library_management::choose_library_cover(db, id, choice.series_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -642,6 +650,7 @@ pub async fn reset_library_cover(
     State(db): State<Arc<Database>>,
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
+    library_management::books_library(Arc::clone(&db), id).await?;
     library_management::reset_library_cover(db, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

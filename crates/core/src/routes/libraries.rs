@@ -9,9 +9,12 @@ use serde_json::{Map, Value};
 use crate::{
     data_models::library_model::{LibraryAnswer, LibraryChanges, NewLibrary},
     db::Database,
-    error_types::{AppErrors, DatabaseError, LibraryError},
-    models::{LibraryDatabaseColumns, LibraryMetadata, WithId},
-    modules::{read_fields, Modules},
+    error_types::{AppErrors, LibraryError},
+    models::{
+        Directory, DirectoryDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata, LibraryType,
+        QuerySeparator, WithId,
+    },
+    modules::{read_fields, ModuleSwitches, Modules},
 };
 
 /// Room for any real title, while a pasted page of text is still refused.
@@ -41,14 +44,17 @@ pub fn checked_description(description: Option<&str>) -> Result<(), LibraryError
     }
 }
 
-/// Every library, each answered as `user_id` sees it.
+/// Every library but those of a module switched off, each answered as `user_id` sees it.
 pub async fn list_libraries(
     db: Arc<Database>,
     modules: Modules,
+    switches: ModuleSwitches,
     user_id: i64,
 ) -> Result<Vec<LibraryAnswer>, AppErrors> {
     db.read(move |conn| {
-        let libraries = Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?;
+        let mut libraries = Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?;
+        libraries
+            .retain(|library| !switches.reader_is_off(&modules, Some(library.data.library_type)));
         let mut fields = module_fields(conn, &modules, user_id, &libraries)?;
         Ok(libraries
             .iter()
@@ -60,10 +66,12 @@ pub async fn list_libraries(
     .await
 }
 
-/// Creates a library and answers it; its module's fields keep their columns' defaults.
+/// Creates a library and answers it; its module's fields keep their columns' defaults. 409
+/// `module_off` for a type no registered module reads, or one switched off.
 pub async fn create_library(
     db: Arc<Database>,
     modules: Modules,
+    switches: ModuleSwitches,
     user_id: i64,
     new: NewLibrary,
 ) -> Result<LibraryAnswer, AppErrors> {
@@ -74,6 +82,7 @@ pub async fn create_library(
         description: new.description,
         is_sensitive: false,
     };
+    check_read(&modules, &switches, library.library_type)?;
     db.transact(move |conn| {
         let id = Database::insert_with_connection(conn, &library)?;
         answer(conn, &modules, user_id, id)
@@ -83,10 +92,11 @@ pub async fn create_library(
 
 /// Applies an admin's changes to a library — the core's fields here, its module's through
 /// `Module::change_library` — and answers it as it is now. A body naming no field of either is
-/// refused.
+/// refused, and so is a new type as [`check_retype`] says.
 pub async fn change_library(
     db: Arc<Database>,
     modules: Modules,
+    switches: ModuleSwitches,
     user_id: i64,
     library_id: i64,
     body: Map<String, Value>,
@@ -106,6 +116,16 @@ pub async fn change_library(
     db.transact(move |conn| {
         // Read first: an unknown id answers 404 instead of quietly changing nothing.
         let stored = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+        if let Some(new_type) = library_type.filter(|&new_type| new_type != stored.library_type) {
+            check_retype(
+                conn,
+                &modules,
+                &switches,
+                library_id,
+                stored.library_type,
+                new_type,
+            )?;
+        }
         let type_name = library_type.map(|library_type| library_type.as_str());
         let mut columns = Vec::new();
         let mut values: Vec<&dyn ToSql> = Vec::new();
@@ -145,19 +165,68 @@ pub async fn change_library(
     .await
 }
 
-/// Deletes a library; 404 when no library has the id.
-pub async fn delete_library(db: Arc<Database>, library_id: i64) -> Result<(), AppErrors> {
-    let deleted = db
-        .transact(move |conn| {
-            Ok(Database::remove_entry_with_connection::<LibraryMetadata>(
-                conn, library_id,
-            )?)
-        })
-        .await?;
-    if deleted == 0 {
-        return Err(DatabaseError::EntryNotFound.into());
+/// Deletes a library; 404 when no library has the id. Its directories are left without a library,
+/// so 409 `library_has_directories` while one names it and they would go to another module.
+pub async fn delete_library(
+    db: Arc<Database>,
+    modules: Modules,
+    library_id: i64,
+) -> Result<(), AppErrors> {
+    db.transact(move |conn| {
+        let stored = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+        if modules.reader_of(Some(stored.library_type)) != modules.reader_of(None)
+            && has_directories(conn, library_id)?
+        {
+            return Err(LibraryError::HasDirectories.into());
+        }
+        Database::remove_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+        Ok(())
+    })
+    .await
+}
+
+/// 409 `module_off` unless a registered module that is switched on reads libraries of
+/// `library_type`.
+pub fn check_read(
+    modules: &Modules,
+    switches: &ModuleSwitches,
+    library_type: LibraryType,
+) -> Result<(), AppErrors> {
+    match modules.owner_of(library_type) {
+        Some(owner) if switches.is_on(owner.id()) => Ok(()),
+        _ => Err(LibraryError::ModuleOff.into()),
+    }
+}
+
+/// Refuses retyping a library `from` one type `to` another: 409 `module_off` as [`check_read`]
+/// says, and `library_has_directories` when another module would read its directories than reads
+/// them now.
+fn check_retype(
+    conn: &Connection,
+    modules: &Modules,
+    switches: &ModuleSwitches,
+    library_id: i64,
+    from: LibraryType,
+    to: LibraryType,
+) -> Result<(), AppErrors> {
+    check_read(modules, switches, to)?;
+    if modules.reader_of(Some(from)) != modules.reader_of(Some(to))
+        && has_directories(conn, library_id)?
+    {
+        return Err(LibraryError::HasDirectories.into());
     }
     Ok(())
+}
+
+/// Whether a directory names the library.
+fn has_directories(conn: &Connection, library_id: i64) -> Result<bool, AppErrors> {
+    let directory = Database::search_for_single_row_with_connection::<Directory>(
+        conn,
+        &[DirectoryDatabaseColumns::LibraryId],
+        &[&library_id],
+        QuerySeparator::And,
+    )?;
+    Ok(directory.is_some())
 }
 
 /// Each module's part of the answers of `libraries`, by library id: one call to each module, with
@@ -208,9 +277,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        models::LibraryType,
+        error_types::DatabaseError,
         modules::{fields_of, Module, ModuleId},
-        test_support::{json_object, TempDatabase},
+        test_support::{json_object, reader, TempDatabase},
     };
 
     /// The caller every answer here is for.
@@ -224,14 +293,32 @@ mod tests {
         }
     }
 
+    /// The registry most tests here run with: one module that reads books, comics and manga and adds
+    /// nothing to their answers.
+    fn readers() -> Modules {
+        Modules::new(vec![reader(
+            ModuleId::Books,
+            &[LibraryType::Books, LibraryType::Comics, LibraryType::Manga],
+        )])
+        .unwrap()
+    }
+
     async fn create(temp: &TempDatabase, new: NewLibrary) -> Result<LibraryAnswer, AppErrors> {
-        create_library(temp.db.clone(), Modules::default(), CALLER, new).await
+        create_library(
+            temp.db.clone(),
+            readers(),
+            ModuleSwitches::default(),
+            CALLER,
+            new,
+        )
+        .await
     }
 
     async fn change(temp: &TempDatabase, id: i64, body: Value) -> Result<LibraryAnswer, AppErrors> {
         change_library(
             temp.db.clone(),
-            Modules::default(),
+            readers(),
+            ModuleSwitches::default(),
             CALLER,
             id,
             json_object(body),
@@ -262,7 +349,7 @@ mod tests {
                 "description": "Picked by hand",
                 "is_sensitive": false,
             }),
-            "no module owns comics here"
+            "its module adds nothing here"
         );
         let stored = stored(&temp, id(&created));
         assert_eq!(stored.name, "Favourites");
@@ -452,14 +539,16 @@ mod tests {
         let temp = TempDatabase::open();
         let id = id(&create(&temp, new_library("Manga")).await.unwrap());
 
-        delete_library(temp.db.clone(), id).await.unwrap();
+        delete_library(temp.db.clone(), readers(), id)
+            .await
+            .unwrap();
         assert!(temp
             .db
             .get_all_entries::<LibraryMetadata>()
             .unwrap()
             .is_empty());
 
-        let again = delete_library(temp.db.clone(), id).await;
+        let again = delete_library(temp.db.clone(), readers(), id).await;
         assert!(matches!(
             again,
             Err(AppErrors::Database(DatabaseError::EntryNotFound))
@@ -480,7 +569,7 @@ mod tests {
         stub: Option<String>,
     }
 
-    /// A module that owns comics libraries: it adds `stub` — the library's id —, the caller and a
+    /// A module that owns comics libraries, registered beside one that reads books and manga: it adds `stub` — the library's id —, the caller and a
     /// `name` of its own to each one's answer, takes `stub` in a change, refusing `"refuse"`, and
     /// keeps the library and type each change was handed with.
     #[derive(Default)]
@@ -534,14 +623,24 @@ mod tests {
 
     fn with_stub() -> (Arc<Stub>, Modules) {
         let stub = Arc::new(Stub::default());
-        let modules = Modules::new(vec![Arc::clone(&stub) as Arc<dyn Module>]).unwrap();
+        let modules = Modules::new(vec![
+            reader(ModuleId::Books, &[LibraryType::Books, LibraryType::Manga]),
+            Arc::clone(&stub) as Arc<dyn Module>,
+        ])
+        .unwrap();
         (stub, modules)
     }
 
     async fn create_with(temp: &TempDatabase, modules: &Modules, new: NewLibrary) -> LibraryAnswer {
-        create_library(temp.db.clone(), modules.clone(), CALLER, new)
-            .await
-            .unwrap()
+        create_library(
+            temp.db.clone(),
+            modules.clone(),
+            ModuleSwitches::default(),
+            CALLER,
+            new,
+        )
+        .await
+        .unwrap()
     }
 
     async fn change_with(
@@ -553,6 +652,7 @@ mod tests {
         change_library(
             temp.db.clone(),
             modules.clone(),
+            ModuleSwitches::default(),
             CALLER,
             id,
             json_object(body),
@@ -584,12 +684,17 @@ mod tests {
         assert_eq!(comics.0.len(), 7, "the core's five and the stub's two");
         assert!(books.0.get("stub").is_none(), "{:?}", books.0);
 
-        let listed: Vec<Value> = list_libraries(temp.db.clone(), modules.clone(), CALLER)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|answer| Value::Object(answer.0))
-            .collect();
+        let listed: Vec<Value> = list_libraries(
+            temp.db.clone(),
+            modules.clone(),
+            ModuleSwitches::default(),
+            CALLER,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|answer| Value::Object(answer.0))
+        .collect();
         assert_eq!(
             listed,
             [Value::Object(comics.0), Value::Object(books.0)],
@@ -670,5 +775,267 @@ mod tests {
             [(id, LibraryType::Comics)],
             "asked, and it named nothing"
         );
+    }
+
+    /// A library stored with plain SQL, of a type the tests' modules may not read.
+    fn insert_library(temp: &TempDatabase, library_type: LibraryType) -> i64 {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Stored', ?1)",
+                    [library_type.as_str()],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
+    fn insert_directory(temp: &TempDatabase, library_id: i64, path: &str) -> i64 {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO directories (path, library_id) VALUES (?1, ?2)",
+                    rusqlite::params![path, library_id],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
+    fn remove_directory(temp: &TempDatabase, directory_id: i64) {
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute("DELETE FROM directories WHERE id = ?1", [directory_id])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn library_of(temp: &TempDatabase, directory_id: i64) -> Option<i64> {
+        temp.db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT library_id FROM directories WHERE id = ?1",
+                        [directory_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    }
+
+    fn refused_as(result: Result<impl std::fmt::Debug, AppErrors>, expected: LibraryError) {
+        match result {
+            Err(AppErrors::Library(error)) => assert_eq!(
+                std::mem::discriminant(&error),
+                std::mem::discriminant(&expected),
+                "{error:?}"
+            ),
+            other => panic!("expected {expected:?}, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_library_of_a_type_no_module_reads_is_neither_created_nor_retyped_into() {
+        let temp = TempDatabase::open();
+        let modules = Modules::new(vec![reader(ModuleId::Books, &[LibraryType::Books])]).unwrap();
+        let typed = |library_type| NewLibrary {
+            library_type,
+            ..new_library("Typed")
+        };
+
+        for library_type in [LibraryType::Comics, LibraryType::Music] {
+            let created = create_library(
+                temp.db.clone(),
+                modules.clone(),
+                ModuleSwitches::default(),
+                CALLER,
+                typed(library_type),
+            )
+            .await;
+            refused_as(created, LibraryError::ModuleOff);
+        }
+        let none = create_library(
+            temp.db.clone(),
+            Modules::default(),
+            ModuleSwitches::default(),
+            CALLER,
+            typed(LibraryType::Books),
+        );
+        refused_as(none.await, LibraryError::ModuleOff);
+        assert!(
+            temp.db
+                .get_all_entries::<LibraryMetadata>()
+                .unwrap()
+                .is_empty(),
+            "a refused library is not stored"
+        );
+
+        let id = id(&create_with(&temp, &modules, typed(LibraryType::Books)).await);
+        let retyped = change_with(
+            &temp,
+            &modules,
+            id,
+            serde_json::json!({ "name": "Renamed", "library_type": "music" }),
+        )
+        .await;
+        refused_as(retyped, LibraryError::ModuleOff);
+        let stored = stored(&temp, id);
+        assert_eq!(stored.name, "Typed", "a refused change changes nothing");
+        assert_eq!(stored.library_type, LibraryType::Books);
+    }
+
+    #[tokio::test]
+    async fn a_library_of_a_module_switched_off_is_left_out_and_neither_created_nor_retyped_into() {
+        let temp = TempDatabase::open();
+        let (_, modules) = with_stub();
+        let comics = id(&create_with(&temp, &modules, new_library("Comics")).await);
+        let shelf = id(&create_with(
+            &temp,
+            &modules,
+            NewLibrary {
+                library_type: LibraryType::Books,
+                ..new_library("Shelf")
+            },
+        )
+        .await);
+        let switches = ModuleSwitches::default();
+        switches.set(ModuleId::Music, false);
+        let listed = |switches: &ModuleSwitches| {
+            list_libraries(temp.db.clone(), modules.clone(), switches.clone(), CALLER)
+        };
+        let change = |id: i64, body: Value| {
+            change_library(
+                temp.db.clone(),
+                modules.clone(),
+                switches.clone(),
+                CALLER,
+                id,
+                json_object(body),
+            )
+        };
+
+        let ids: Vec<i64> = listed(&switches).await.unwrap().iter().map(id).collect();
+        assert_eq!(ids, [shelf], "the comics library is left out");
+        let created = create_library(
+            temp.db.clone(),
+            modules.clone(),
+            switches.clone(),
+            CALLER,
+            new_library("More comics"),
+        );
+        refused_as(created.await, LibraryError::ModuleOff);
+        let retyped = change(shelf, serde_json::json!({ "library_type": "comics" }));
+        refused_as(retyped.await, LibraryError::ModuleOff);
+        assert_eq!(stored(&temp, shelf).library_type, LibraryType::Books);
+        let renamed = change(shelf, serde_json::json!({ "name": "Renamed" })).await;
+        assert_eq!(renamed.unwrap().0["name"], "Renamed", "books' is still on");
+
+        switches.set(ModuleId::Music, true);
+        let ids: Vec<i64> = listed(&switches).await.unwrap().iter().map(id).collect();
+        assert_eq!(ids, [comics, shelf], "on again, as before");
+    }
+
+    #[tokio::test]
+    async fn a_library_no_module_reads_keeps_its_type_through_a_change_that_names_it_again() {
+        let temp = TempDatabase::open();
+        let id = insert_library(&temp, LibraryType::Music);
+        insert_directory(&temp, id, "/media/music");
+
+        let changed = change(
+            &temp,
+            id,
+            serde_json::json!({ "name": "Albums", "library_type": "music" }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(changed.0["name"], "Albums");
+        assert_eq!(changed.0["library_type"], "music");
+    }
+
+    #[tokio::test]
+    async fn a_library_with_a_directory_is_retyped_only_into_a_type_its_module_reads() {
+        let temp = TempDatabase::open();
+        let (_, modules) = with_stub();
+        let retype = |id: i64, library_type: &str| {
+            change_with(
+                &temp,
+                &modules,
+                id,
+                serde_json::json!({ "library_type": library_type }),
+            )
+        };
+        let id = id(&create_with(
+            &temp,
+            &modules,
+            NewLibrary {
+                library_type: LibraryType::Books,
+                ..new_library("Shelf")
+            },
+        )
+        .await);
+        let shelf = insert_directory(&temp, id, "/media/shelf");
+
+        let manga = retype(id, "manga").await.unwrap();
+        assert_eq!(manga.0["library_type"], "manga", "one module reads both");
+
+        refused_as(retype(id, "comics").await, LibraryError::HasDirectories);
+        assert_eq!(stored(&temp, id).library_type, LibraryType::Manga);
+
+        remove_directory(&temp, shelf);
+        let comics = retype(id, "comics").await.unwrap();
+        assert_eq!(
+            comics.0["library_type"], "comics",
+            "no folder changes hands"
+        );
+
+        insert_directory(&temp, id, "/media/comics");
+        refused_as(retype(id, "books").await, LibraryError::HasDirectories);
+        assert_eq!(stored(&temp, id).library_type, LibraryType::Comics);
+    }
+
+    #[tokio::test]
+    async fn a_library_with_a_directory_is_deleted_only_while_the_module_of_libraryless_ones_reads_it(
+    ) {
+        let temp = TempDatabase::open();
+        let (_, modules) = with_stub();
+        let delete = |id: i64| delete_library(temp.db.clone(), modules.clone(), id);
+        let comics = id(&create_with(&temp, &modules, new_library("Comics")).await);
+        let books = id(&create_with(
+            &temp,
+            &modules,
+            NewLibrary {
+                library_type: LibraryType::Books,
+                ..new_library("Books")
+            },
+        )
+        .await);
+        let documents = insert_library(&temp, LibraryType::Documents);
+        let of_comics = insert_directory(&temp, comics, "/media/comics");
+        let of_books = insert_directory(&temp, books, "/media/books");
+        insert_directory(&temp, documents, "/media/documents");
+
+        refused_as(delete(comics).await, LibraryError::HasDirectories);
+        refused_as(delete(documents).await, LibraryError::HasDirectories);
+        delete(books).await.unwrap();
+
+        let left: Vec<i64> = temp
+            .db
+            .get_all_entries::<LibraryMetadata>()
+            .unwrap()
+            .into_iter()
+            .map(|library| library.id)
+            .collect();
+        assert_eq!(left, [comics, documents]);
+        assert_eq!(library_of(&temp, of_books), None, "books reads it on");
+        assert_eq!(library_of(&temp, of_comics), Some(comics));
+
+        remove_directory(&temp, of_comics);
+        delete(comics).await.unwrap();
     }
 }

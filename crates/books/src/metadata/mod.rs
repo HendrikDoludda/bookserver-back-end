@@ -205,7 +205,10 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
             MetadataProvider::Metron,
             MetadataProvider::ComicVine,
         ],
-        LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
+        LibraryType::Magazines
+        | LibraryType::Documents
+        | LibraryType::Others
+        | LibraryType::Music => &[],
     }
 }
 
@@ -216,7 +219,10 @@ pub fn volume_sources_for(library_type: LibraryType) -> &'static [MetadataProvid
         LibraryType::Manga | LibraryType::Books | LibraryType::Audiobooks | LibraryType::Comics => {
             &[MetadataProvider::Wikidata, MetadataProvider::OpenLibrary]
         }
-        LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
+        LibraryType::Magazines
+        | LibraryType::Documents
+        | LibraryType::Others
+        | LibraryType::Music => &[],
     }
 }
 
@@ -1416,7 +1422,10 @@ mod tests {
                 | LibraryType::Manga => {
                     &[MetadataProvider::Wikidata, MetadataProvider::OpenLibrary]
                 }
-                LibraryType::Magazines | LibraryType::Documents | LibraryType::Others => &[],
+                LibraryType::Magazines
+                | LibraryType::Documents
+                | LibraryType::Others
+                | LibraryType::Music => &[],
             };
             assert_eq!(
                 volume_sources_for(library_type),

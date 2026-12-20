@@ -18,6 +18,7 @@ use crate::{
         BookSeriesMetadata, HandField, SeriesDatabaseColumns, SeriesLibraryConnection,
         SeriesMatchKey,
     },
+    book_module::LIBRARY_TYPES,
     data_models::books_model::{
         BookLibraryChanges, BookLibraryFields, SeriesChanges, SeriesListing, SeriesSummary,
     },
@@ -37,6 +38,21 @@ use bookserver_core::{
 
 /// Four-digit years: no release lies outside them, and a typo such as 20255 is caught.
 pub(crate) const RELEASE_YEARS: RangeInclusive<i64> = 1..=9999;
+
+/// 404 `not_found` for a library of a type books doesn't read: books' routes under a library serve
+/// its own alone. An unknown id passes, for each route to answer as it does.
+pub async fn books_library(db: Arc<Database>, library_id: i64) -> Result<(), AppErrors> {
+    db.read(move |conn| {
+        match Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id) {
+            Ok(library) if !LIBRARY_TYPES.contains(&library.library_type) => {
+                Err(DatabaseError::EntryNotFound.into())
+            }
+            Ok(_) | Err(DatabaseError::EntryNotFound) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await
+}
 
 /// Books' part of each library's answer (`Module::library_fields`): its adult switch and
 /// provider, how many series and books it holds, how many of those books `user_id` finished and the
@@ -578,9 +594,15 @@ mod tests {
             library_type,
             description: Some("Picked by hand".to_string()),
         };
-        libraries::create_library(temp.db.clone(), books_modules(), 0, new)
-            .await
-            .unwrap()
+        libraries::create_library(
+            temp.db.clone(),
+            books_modules(),
+            bookserver_core::modules::ModuleSwitches::default(),
+            0,
+            new,
+        )
+        .await
+        .unwrap()
     }
 
     /// `body` sent as `PATCH /libraries/{id}` with books registered.
@@ -589,7 +611,15 @@ mod tests {
         id: i64,
         body: serde_json::Value,
     ) -> Result<LibraryAnswer, AppErrors> {
-        libraries::change_library(temp.db.clone(), books_modules(), 0, id, json_object(body)).await
+        libraries::change_library(
+            temp.db.clone(),
+            books_modules(),
+            bookserver_core::modules::ModuleSwitches::default(),
+            0,
+            id,
+            json_object(body),
+        )
+        .await
     }
 
     fn id(answer: &LibraryAnswer) -> i64 {
@@ -1016,6 +1046,7 @@ mod tests {
             libraries::change_library(
                 temp.db.clone(),
                 Modules::default(),
+                bookserver_core::modules::ModuleSwitches::default(),
                 0,
                 library,
                 json_object(serde_json::json!({ "is_sensitive": on })),

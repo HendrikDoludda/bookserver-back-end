@@ -82,6 +82,11 @@ impl Module for VideoModule {
     fn stopping(&self) {
         self.rooms.close_all();
     }
+
+    // Its routes answer 404 from now on, so no member could reach a room left open.
+    fn switched_off(&self) {
+        self.rooms.close_all();
+    }
 }
 
 #[cfg(test)]
@@ -464,5 +469,38 @@ mod tests {
             Some(("ended".to_string(), serde_json::json!({})))
         );
         assert!(frames.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn switching_video_off_ends_its_rooms_and_a_room_starts_after_it_is_on_again() {
+        use futures::StreamExt;
+
+        let temp = TempDatabase::open();
+        viewers(&temp, &["alice"], 600);
+        let video = VideoModule::new(WatchRooms::new());
+        let app = video_app(&temp, &video);
+        let (id, _) = start_room(&app, "alice").await;
+        let uri = format!("/api/v1/watch_rooms/{id}/events");
+        let response = app
+            .clone()
+            .oneshot(authorized("GET", &uri, "alice", None))
+            .await
+            .unwrap();
+        let mut frames = response.into_body().into_data_stream();
+        frames.next().await;
+        frames.next().await;
+
+        video.switched_off();
+        let ended = frames.next().await.unwrap().unwrap();
+        assert_eq!(
+            sse_event(&ended),
+            Some(("ended".to_string(), serde_json::json!({})))
+        );
+        assert!(frames.next().await.is_none());
+        let room = format!("/api/v1/watch_rooms/{id}");
+        let (status, _, _) = call(&app, authorized("GET", &room, "alice", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "the room is gone");
+
+        start_room(&app, "alice").await;
     }
 }

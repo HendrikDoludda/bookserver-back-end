@@ -15,12 +15,13 @@ use bookserver_core::database_related_scripts::db_email_settings;
 use bookserver_core::database_related_scripts::db_users;
 use bookserver_core::db::Database;
 use bookserver_core::listener::{plain_http_warning, Certificate};
-use bookserver_core::models::Directory;
 use bookserver_core::models::{MailSource, SmtpTls};
+use bookserver_core::modules::ModuleSwitches;
 use bookserver_core::routes::admin_web::PAGE_PATH;
 use bookserver_core::routes::api_routes::start_server;
 use bookserver_core::routes::email_helper::Mailer;
 use bookserver_core::routes::email_settings::MailSettings;
+use bookserver_core::routes::module_switches::watched_directories;
 use bookserver_core::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERVAL};
 use bookserver_core::routes::registration::SetupCode;
 use bookserver_core::routes::totp_cipher::TotpCipher;
@@ -29,7 +30,6 @@ use bookserver_core::scanner::folder_watch::FolderWatch;
 use bookserver_core::scanner::scan_jobs::ScanJobs;
 use bookserver_video::routes::watch_rooms::{self, WatchRooms};
 use bookserver_video::video_module::VideoModule;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -66,9 +66,6 @@ async fn main() -> anyhow::Result<()> {
             "No admin page found, so nothing is served at {PAGE_PATH}: put the release's admin folder beside the binary, or name it with ADMIN_WEB_DIR"
         ),
     }
-    let db = Arc::new(Database::in_folder(&data).context("Failed to initialize the database")?);
-    let started = checked_unix_time(SystemTime::now()).unwrap_or_default();
-    tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
     let secrets = config::load_or_create_secrets(&data).context("Failed to load secrets.toml")?;
     let signing_key = secrets.signing_key()?;
     let totp_cipher = TotpCipher::from_signing_key(&signing_key);
@@ -77,6 +74,26 @@ async fn main() -> anyhow::Result<()> {
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
     let metadata_contact = bookserver_books::metadata::contact::get_metadata_contact()
         .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
+
+    // The modules are built before the database opens, which runs their migrations too; the
+    // contact set in the app is read into the providers' contact once it is open.
+    let contact = Contact::new(metadata_contact, None);
+    let metadata = MetadataProviders::new(contact.clone(), provider_keys.clone())
+        .context("Failed to set up the HTTP client for the metadata providers")?;
+    let watch_rooms = WatchRooms::new();
+    tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
+    let modules = server_modules(
+        BooksModule::new(provider_keys, metadata, MetadataJobs::new())
+            .with_pdfium(bind_pdfium().map(Arc::new)),
+        VideoModule::new(watch_rooms),
+    )
+    .context("The compiled-in modules conflict")?;
+
+    let db = Arc::new(
+        Database::in_folder(&data, &modules).context("Failed to initialize the database")?,
+    );
+    let started = checked_unix_time(SystemTime::now()).unwrap_or_default();
+    tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
     if email
         .as_ref()
         .is_some_and(|email| email.tls == SmtpTls::Off)
@@ -120,39 +137,22 @@ async fn main() -> anyhow::Result<()> {
         .read(|conn| Ok(db_metadata::stored_contact(conn)?))
         .await
         .context("Failed to read the metadata contact set in the app")?;
-    let metadata = MetadataProviders::new(
-        Contact::new(metadata_contact, contact_in_app),
-        provider_keys.clone(),
-    )
-    .context("Failed to set up the HTTP client for the metadata providers")?;
+    contact.set_in_app(contact_in_app);
 
     let auth_limits = AuthLimits::new(AUTH_PACE);
     tokio::spawn(auth_limits.clone().sweep_every(SWEEP_INTERVAL));
-    let watch_rooms = WatchRooms::new();
-    tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
-
-    let modules = server_modules(
-        BooksModule::new(provider_keys, metadata, MetadataJobs::new())
-            .with_pdfium(bind_pdfium().map(Arc::new)),
-        VideoModule::new(watch_rooms),
-    )
-    .context("The compiled-in modules conflict")?;
-    let scans = ScanJobs::start(Arc::clone(&db), covers.clone(), modules.clone());
-    let directories = Arc::clone(&db)
-        .read(|conn| {
-            Ok(Database::get_all_entries_with_connection::<Directory>(
-                conn,
-            )?)
-        })
-        .await
-        .context("Failed to read the added directories")?;
-    let watch = FolderWatch::start(
-        scans.clone(),
-        directories
-            .into_iter()
-            .filter(|directory| directory.data.scanned)
-            .map(|directory| (directory.id, PathBuf::from(directory.data.path))),
+    let switches = ModuleSwitches::load(&db, &modules)
+        .context("Failed to read which modules are switched off")?;
+    let scans = ScanJobs::start(
+        Arc::clone(&db),
+        covers.clone(),
+        modules.clone(),
+        switches.clone(),
     );
+    let directories = db
+        .read_now(|conn| watched_directories(conn, &modules, &switches))
+        .context("Failed to read the added directories")?;
+    let watch = FolderWatch::start(scans.clone(), directories);
     let core = CoreState {
         db,
         mail,
@@ -163,6 +163,7 @@ async fn main() -> anyhow::Result<()> {
         watch,
         auth_limits,
         modules,
+        switches,
     };
 
     let stopped = start_server(core, listen_address, admin_page.as_deref(), certificate)

@@ -14,10 +14,10 @@ use rusqlite::Connection;
 use crate::{
     data_models::directory_model::{DirectorySummary, NewDirectory},
     db::Database,
-    error_types::{AppErrors, DatabaseError, DirectoryError},
+    error_types::{AppErrors, DatabaseError, DirectoryError, LibraryError},
     models::{Directory, LibraryMetadata, LibraryType, WithId},
-    modules::Modules,
-    routes::libraries::checked_name,
+    modules::{ModuleSwitches, Modules},
+    routes::libraries::{check_read, checked_name},
 };
 
 /// The library a folder added with its toggle on gets: the name the request gives, else the
@@ -30,9 +30,12 @@ struct OwnLibrary {
 /// Adds the folder at `new.path` and answers it. Refused unless the path names an existing folder
 /// that is neither added yet nor inside or around another directory, `cover_folder` or the
 /// database's folder. Asking for a library of its own for one the scans don't read is 400
-/// `invalid_request`.
+/// `invalid_request`; one the scans read is 409 `module_off` while no module that is on would read
+/// it (`libraries::check_read`, `ModuleSwitches::reader_is_off`).
 pub async fn add_directory(
     db: Arc<Database>,
+    modules: Modules,
+    switches: ModuleSwitches,
     cover_folder: PathBuf,
     new: NewDirectory,
 ) -> Result<WithId<DirectorySummary>, AppErrors> {
@@ -47,6 +50,13 @@ pub async fn add_directory(
             library_type,
         }),
     };
+    match &library {
+        Some(library) => check_read(&modules, &switches, library.library_type)?,
+        None if new.scanned && switches.reader_is_off(&modules, None) => {
+            return Err(LibraryError::ModuleOff.into());
+        }
+        None => {}
+    }
 
     let scanned = new.scanned;
     let reserved = [cover_folder, db.folder().to_path_buf()];
@@ -194,7 +204,7 @@ mod tests {
         error_types::LibraryError,
         modules::{Module, ModuleId},
         scanner::cover_image_retriever::Covers,
-        test_support::{TempDatabase, TempDir},
+        test_support::{reader, TempDatabase, TempDir},
     };
 
     /// `path` canonical, as a directory stores it.
@@ -230,8 +240,27 @@ mod tests {
         temp: &TempDatabase,
         new: NewDirectory,
     ) -> Result<WithId<DirectorySummary>, AppErrors> {
+        let books = reader(ModuleId::Books, &[LibraryType::Books, LibraryType::Comics]);
+        add_switched(temp, vec![books], &ModuleSwitches::default(), new).await
+    }
+
+    /// `add`, with the modules `readers` switched as `switches` has them.
+    async fn add_switched(
+        temp: &TempDatabase,
+        readers: Vec<Arc<dyn Module>>,
+        switches: &ModuleSwitches,
+        new: NewDirectory,
+    ) -> Result<WithId<DirectorySummary>, AppErrors> {
         let covers = Covers::in_folder(temp.covers.path()).unwrap();
-        add_directory(Arc::clone(&temp.db), covers.folder, new).await
+        let modules = Modules::new(readers).unwrap();
+        add_directory(
+            Arc::clone(&temp.db),
+            modules,
+            switches.clone(),
+            covers.folder,
+            new,
+        )
+        .await
     }
 
     fn sql<T>(temp: &TempDatabase, run: impl FnOnce(&Connection) -> T) -> T {
@@ -268,6 +297,67 @@ mod tests {
         assert_eq!(library.library_type, LibraryType::Comics);
         let stored = temp.db.get_entry::<Directory>(added.id).unwrap();
         assert_eq!(stored.library_id, Some(library_id));
+    }
+
+    #[tokio::test]
+    async fn a_folder_asking_for_a_library_of_a_type_no_module_reads_is_not_added() {
+        let temp = TempDatabase::open();
+        let dir = TempDir::new();
+        fs::create_dir_all(dir.path().join("Music")).unwrap();
+        let music = dir.path().join("Music");
+
+        for library_type in [LibraryType::Music, LibraryType::Magazines] {
+            let refused = add(&temp, request(&music, Some((library_type, None)))).await;
+            assert!(
+                matches!(refused, Err(AppErrors::Library(LibraryError::ModuleOff))),
+                "{library_type:?}: {refused:?}"
+            );
+        }
+        assert_eq!(count(&temp, "directories"), 0, "nothing is stored");
+        assert_eq!(count(&temp, "library"), 0);
+
+        let added = add(&temp, request(&music, None)).await.unwrap();
+        assert_eq!(
+            added.data.library_id, None,
+            "without a library of its own it is books'"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_the_scans_would_hand_a_module_switched_off_is_not_added() {
+        let temp = TempDatabase::open();
+        let dir = TempDir::new();
+        let media = dir.path().join("Media");
+        fs::create_dir_all(&media).unwrap();
+        let switches = ModuleSwitches::default();
+        let add = |new| {
+            let readers = vec![
+                reader(ModuleId::Books, &[LibraryType::Books, LibraryType::Comics]),
+                reader(ModuleId::Music, &[LibraryType::Music]),
+            ];
+            add_switched(&temp, readers, &switches, new)
+        };
+        let refused = |result: Result<WithId<DirectorySummary>, AppErrors>| {
+            assert!(
+                matches!(result, Err(AppErrors::Library(LibraryError::ModuleOff))),
+                "{result:?}"
+            );
+        };
+
+        switches.set(ModuleId::Music, false);
+        refused(add(request(&media, Some((LibraryType::Music, None)))).await);
+        let books = add(request(&media, Some((LibraryType::Books, None)))).await;
+        let books = books.expect("books' is still on");
+        remove_directory(Arc::clone(&temp.db), Modules::default(), books.id)
+            .await
+            .unwrap();
+        switches.set(ModuleId::Books, false);
+        refused(add(request(&media, None)).await);
+        refused(add(request(&media, Some((LibraryType::Comics, None)))).await);
+        assert_eq!(count(&temp, "directories"), 0, "nothing is stored");
+
+        let added = add(unscanned(&media)).await;
+        assert!(!added.unwrap().data.scanned, "no scan hands it to anyone");
     }
 
     #[tokio::test]
@@ -466,10 +556,23 @@ mod tests {
         let dir = TempDir::new();
         let elsewhere = TempDir::new();
         fs::create_dir_all(dir.path().join("data")).unwrap();
-        let db = Arc::new(Database::open(&dir.path().join("data/app_data.sqlite")).unwrap());
+        let db = Arc::new(
+            Database::open(
+                &dir.path().join("data/app_data.sqlite"),
+                &Modules::default(),
+            )
+            .unwrap(),
+        );
         let covers = Covers::in_folder(&elsewhere.path().join("covers")).unwrap();
         let add = |path: PathBuf| {
-            add_directory(Arc::clone(&db), covers.folder.clone(), request(&path, None))
+            let modules = Modules::default();
+            add_directory(
+                Arc::clone(&db),
+                modules,
+                ModuleSwitches::default(),
+                covers.folder.clone(),
+                request(&path, None),
+            )
         };
         for folder in ["data/books", "books"] {
             fs::create_dir_all(dir.path().join(folder)).unwrap();

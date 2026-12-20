@@ -1,0 +1,1 @@
+- `../bookserver-front-end/lib/data/browse_api.dart:928` · the library list throws "Not a library." for an entry without `series_count`, books' field, which a music library (task 14 on) or one of a compiled-out module's type answers without · one such library stops the library list loading for every user

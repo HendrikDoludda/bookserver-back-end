@@ -7,8 +7,9 @@ use axum::{extract::State, http::StatusCode, Json};
 use crate::{
     data_models::scan_model::{ScanScope, ScanStatus},
     db::Database,
-    error_types::{AppErrors, DirectoryError},
-    models::Directory,
+    error_types::{AppErrors, DirectoryError, LibraryError},
+    models::{Directory, LibraryMetadata},
+    modules::{ModuleSwitches, Modules},
     scanner::scan_jobs::ScanJobs,
 };
 
@@ -24,19 +25,33 @@ pub async fn scan_all_directories(
 }
 
 /// `POST /api/v1/directories/{id}/scan`: scans one added folder in the background; answers as
-/// `POST /api/v1/scan` does, 404 for a folder that isn't added and 409 `directory_not_scanned`
-/// for one added unscanned.
+/// `POST /api/v1/scan` does, 404 for a folder that isn't added, 409 `directory_not_scanned` for
+/// one added unscanned and `module_off` for one whose module is switched off.
 pub async fn scan_directory(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
     State(scans): State<ScanJobs>,
+    State(modules): State<Modules>,
+    State(switches): State<ModuleSwitches>,
     PathParams(id): PathParams<i64>,
 ) -> Result<(StatusCode, Json<ScanStatus>), AppErrors> {
-    let directory = db
-        .read(move |conn| Ok(Database::get_entry_with_connection::<Directory>(conn, id)?))
+    let (directory, library_type) = db
+        .read(move |conn| {
+            let directory = Database::get_entry_with_connection::<Directory>(conn, id)?;
+            let library = directory
+                .library_id
+                .map(|library| {
+                    Database::get_entry_with_connection::<LibraryMetadata>(conn, library)
+                })
+                .transpose()?;
+            Ok((directory, library.map(|library| library.library_type)))
+        })
         .await?;
     if !directory.scanned {
         return Err(DirectoryError::NotScanned.into());
+    }
+    if switches.reader_is_off(&modules, library_type) {
+        return Err(LibraryError::ModuleOff.into());
     }
     let status = scans.request(ScanScope::folder(directory.path))?;
     Ok((StatusCode::ACCEPTED, Json(status)))
@@ -53,6 +68,7 @@ mod tests {
     use axum::http::StatusCode;
 
     use crate::{
+        modules::ModuleId,
         routes::email_helper::Mailer,
         scanner::folder_watch::FolderWatch,
         test_support::{authorized, call, json, TempDatabase, TempDir},
@@ -105,6 +121,41 @@ mod tests {
         assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
         let (_, _, body) = call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
         assert_eq!(json(&body)["pending"], waiting, "still the one scan");
+    }
+
+    #[tokio::test]
+    async fn a_folder_whose_module_is_switched_off_is_not_scanned_alone() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let directory = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("INSERT INTO directories (path) VALUES ('/books')", [])
+                    .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let mut state = temp.core_state(Mailer::Disabled);
+        state.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        let switches = state.switches.clone();
+        let app = core_app(state);
+        let uri = format!("/api/v1/directories/{directory}/scan");
+
+        switches.set(ModuleId::Books, false);
+        let (status, _, body) = call(&app, authorized("POST", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(json(&body), serde_json::json!({ "error": "module_off" }));
+        let (_, _, scans) =
+            call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
+        assert_eq!(json(&scans)["pending"], serde_json::Value::Null);
+
+        switches.set(ModuleId::Books, true);
+        let (status, _, _) = call(&app, authorized("POST", &uri, &admin, None)).await;
+        assert_eq!(
+            status,
+            StatusCode::ACCEPTED,
+            "books reads a folder without a library"
+        );
     }
 
     #[tokio::test]

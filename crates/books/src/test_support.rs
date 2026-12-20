@@ -26,7 +26,7 @@ use bookserver_core::{
     data_models::scan_model::{ScanProgress, ScanReport, ScanScope},
     db::Database,
     error_types::AppErrors,
-    modules::Modules,
+    modules::{ModuleSwitches, Modules},
     routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
     test_support::{unused_port, TempDatabase, TempDir},
@@ -77,7 +77,15 @@ pub fn scan_with_books(
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanReport, AppErrors> {
-    bookserver_core::scanner::scan::scan(db, covers, &books_modules(), scope, heartbeat, progress)
+    bookserver_core::scanner::scan::scan(
+        db,
+        covers,
+        &books_modules(),
+        &ModuleSwitches::default(),
+        scope,
+        heartbeat,
+        progress,
+    )
 }
 
 /// The core with books alone, as books' route tests call it.

@@ -71,6 +71,7 @@ fn type_rank(library_type: LibraryType) -> u8 {
         LibraryType::Audiobooks => 4,
         LibraryType::Documents => 5,
         LibraryType::Others => 6,
+        LibraryType::Music => 7,
     }
 }
 

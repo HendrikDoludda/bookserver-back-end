@@ -95,10 +95,14 @@ pub enum DatabaseError {
     InvalidParameters,
 
     #[error(
-        "The database's schema is version {found}, newer than this server's {known}: start the \
-         newer server again, or restore a backup from the data folder's backups folder"
+        "The database's {module} schema is version {found}, newer than this server's {known}: \
+         start the newer server again, or restore a backup from the data folder's backups folder"
     )]
-    SchemaTooNew { found: i64, known: i64 },
+    SchemaTooNew {
+        module: &'static str,
+        found: i64,
+        known: i64,
+    },
 
     #[error("Could not back up the database before migrating it")]
     BackupFailure,
@@ -414,6 +418,10 @@ pub enum LibraryError {
     InvalidName,
     #[error("A library's or a series' description is longer than 10 000 characters")]
     InvalidDescription,
+    #[error("No module of this server reads libraries of this type")]
+    ModuleOff,
+    #[error("A directory names the library, and its folders would go to another module")]
+    HasDirectories,
 }
 
 impl LibraryError {
@@ -421,6 +429,8 @@ impl LibraryError {
         match self {
             LibraryError::InvalidName => (StatusCode::BAD_REQUEST, "invalid_name"),
             LibraryError::InvalidDescription => (StatusCode::BAD_REQUEST, "invalid_description"),
+            LibraryError::ModuleOff => (StatusCode::CONFLICT, "module_off"),
+            LibraryError::HasDirectories => (StatusCode::CONFLICT, "library_has_directories"),
         }
     }
 }
@@ -876,6 +886,16 @@ pub fn client_error_cases() -> Vec<(AppErrors, StatusCode, &'static str)> {
             LibraryError::InvalidDescription.into(),
             StatusCode::BAD_REQUEST,
             "invalid_description",
+        ),
+        (
+            LibraryError::ModuleOff.into(),
+            StatusCode::CONFLICT,
+            "module_off",
+        ),
+        (
+            LibraryError::HasDirectories.into(),
+            StatusCode::CONFLICT,
+            "library_has_directories",
         ),
         (
             DirectoryError::NotFound.into(),

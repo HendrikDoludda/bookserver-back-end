@@ -14,7 +14,7 @@ pub struct WithId<T: Serialize> {
 
 // === Library type ============================================================
 /// What a library holds; stored as text in `library.library_type`, and sent as `"books"`,
-/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"` or `"others"`.
+/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"`, `"others"` or `"music"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryType {
@@ -25,10 +25,11 @@ pub enum LibraryType {
     Magazines,
     Documents,
     Others,
+    Music,
 }
 
 impl LibraryType {
-    pub const ALL: [LibraryType; 7] = [
+    pub const ALL: [LibraryType; 8] = [
         LibraryType::Books,
         LibraryType::Audiobooks,
         LibraryType::Comics,
@@ -36,6 +37,7 @@ impl LibraryType {
         LibraryType::Magazines,
         LibraryType::Documents,
         LibraryType::Others,
+        LibraryType::Music,
     ];
 
     #[allow(
@@ -50,6 +52,7 @@ impl LibraryType {
             "manga" => LibraryType::Manga,
             "magazines" => LibraryType::Magazines,
             "documents" => LibraryType::Documents,
+            "music" => LibraryType::Music,
             _ => LibraryType::Others,
         }
     }
@@ -62,6 +65,7 @@ impl LibraryType {
             LibraryType::Magazines => "magazines",
             LibraryType::Documents => "documents",
             LibraryType::Others => "others",
+            LibraryType::Music => "music",
         }
     }
 }

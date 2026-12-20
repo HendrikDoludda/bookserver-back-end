@@ -1,25 +1,30 @@
 use crate::database_related_scripts::db::logged;
 use crate::error_types::DatabaseError;
+use crate::modules::Modules;
 use chrono::{DateTime, Local, NaiveDateTime};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use unicode_normalization::UnicodeNormalization;
 
-// A single migration: a version number, a human-readable label, the SQL
-// to run, and a Rust step to run after it for a change SQLite's SQL can't
-// make. Versions must be unique and applied in ascending order.
-struct Migration {
-    version: i64,
-    name: &'static str,
-    sql: &'static str,
-    step: Option<Step>,
+/// One migration of the core's or of a module's: its version, a label, the SQL it runs and a Rust
+/// step after it for a change SQLite's SQL can't make. A schema's versions are unique, and applied
+/// in ascending order.
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    pub sql: &'static str,
+    pub step: Option<Step>,
 }
 
 /// Rust a migration runs after its SQL, inside the migration's transaction.
-type Step = fn(&Connection) -> Result<(), DatabaseError>;
+pub type Step = fn(&Connection) -> Result<(), DatabaseError>;
+
+/// The name the core's migrations are recorded under in `schema_migrations`, beside each module's
+/// id.
+pub const CORE: &str = "core";
 
 // `include_str!` reads the file at COMPILE time and bakes its contents into
 // the binary as a &'static str. That means the migrations/ folder does not
@@ -224,6 +229,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0033_audiobooks.sql"),
         step: None,
     },
+    Migration {
+        version: 34,
+        name: "modules",
+        sql: include_str!("../../migrations/0034_modules.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -255,91 +266,145 @@ fn compose_match_keys(conn: &Connection) -> Result<(), DatabaseError> {
     Ok(())
 }
 
-/// The newest schema this server knows.
-const KNOWN: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
-
-/// The newest migration `schema_migrations` records, or `None` for a fresh database: no such
-/// table, or nothing in it.
-fn latest_applied(conn: &Connection) -> Result<Option<i64>, DatabaseError> {
-    let has_table = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-            [],
-            |_| Ok(()),
+/// The migrations of each schema this server knows, in the order they run: the core's, then each
+/// registered module's in the registry's order.
+fn schemas(modules: &Modules) -> Vec<(&'static str, &'static [Migration])> {
+    std::iter::once((CORE, MIGRATIONS))
+        .chain(
+            modules
+                .iter()
+                .map(|module| (module.id().as_str(), module.migrations())),
         )
-        .optional()
-        .map_err(logged(
-            "reading",
-            "sqlite_master",
-            DatabaseError::QueryFailure,
-        ))?
-        .is_some();
-    if !has_table {
-        return Ok(None);
-    }
-    conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
-        row.get(0)
-    })
-    .map_err(logged(
-        "reading",
-        "schema_migrations",
-        DatabaseError::QueryFailure,
-    ))
+        .collect()
 }
 
-/// Refuses a database a newer server has migrated: this one would run against tables it doesn't
-/// know.
-fn refuse_unknown(latest: Option<i64>) -> Result<(), DatabaseError> {
-    match latest {
-        Some(found) if found > KNOWN => Err(DatabaseError::SchemaTooNew {
-            found,
-            known: KNOWN,
-        }),
-        _ => Ok(()),
-    }
+/// How `schema_migrations` records what was applied.
+#[derive(Debug, PartialEq)]
+enum Bookkeeping {
+    /// No such table: a fresh database.
+    Missing,
+    /// By version alone, as before modules had migrations of their own: every row is the core's.
+    ByVersion,
+    /// By module and version.
+    ByModule,
 }
 
-/// The first migration `run` would apply to a database that already holds a schema, or `None`
-/// when it is fresh or up to date. A database newer than this server is refused.
-pub fn first_pending(conn: &Connection) -> Result<Option<i64>, DatabaseError> {
-    let latest = latest_applied(conn)?;
-    refuse_unknown(latest)?;
-    if latest.is_none() {
-        return Ok(None);
-    }
-    let applied = conn
-        .prepare("SELECT version FROM schema_migrations")
+fn bookkeeping(conn: &Connection) -> Result<Bookkeeping, DatabaseError> {
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('schema_migrations')")
         .and_then(|mut statement| {
             statement
-                .query_map([], |row| row.get::<_, i64>(0))?
-                .collect::<Result<HashSet<_>, _>>()
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()
+        })
+        .map_err(logged(
+            "reading the columns of",
+            "schema_migrations",
+            DatabaseError::QueryFailure,
+        ))?;
+    Ok(if columns.is_empty() {
+        Bookkeeping::Missing
+    } else if columns.iter().any(|column| column == "module") {
+        Bookkeeping::ByModule
+    } else {
+        Bookkeeping::ByVersion
+    })
+}
+
+/// The versions of `module`'s migrations `schema_migrations` records.
+fn applied_versions(conn: &Connection, module: &str) -> Result<HashSet<i64>, DatabaseError> {
+    let (sql, params): (&str, Vec<&str>) = match bookkeeping(conn)? {
+        Bookkeeping::Missing => return Ok(HashSet::new()),
+        Bookkeeping::ByVersion if module != CORE => return Ok(HashSet::new()),
+        Bookkeeping::ByVersion => ("SELECT version FROM schema_migrations", vec![]),
+        Bookkeeping::ByModule => (
+            "SELECT version FROM schema_migrations WHERE module = ?1",
+            vec![module],
+        ),
+    };
+    conn.prepare(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(rusqlite::params_from_iter(params), |row| row.get(0))?
+                .collect::<Result<_, _>>()
         })
         .map_err(logged(
             "reading",
             "schema_migrations",
             DatabaseError::QueryFailure,
-        ))?;
-    Ok(MIGRATIONS
-        .iter()
-        .map(|m| m.version)
-        .find(|version| !applied.contains(version)))
+        ))
 }
 
-/// The name of the backup taken before `first_pending` runs, at the local time `at`. No `:`:
-/// Windows refuses it in a file name.
-fn backup_file_name(first_pending: i64, at: NaiveDateTime) -> String {
+/// Refuses a database a newer server migrated, schema by schema: this one would run against
+/// tables it doesn't know. A module's rows count only while it is registered.
+fn refuse_unknown(
+    conn: &Connection,
+    schemas: &[(&'static str, &'static [Migration])],
+) -> Result<(), DatabaseError> {
+    for &(module, migrations) in schemas {
+        let known = migrations.last().map_or(0, |last| last.version);
+        let latest = applied_versions(conn, module)?.into_iter().max();
+        if let Some(found) = latest.filter(|&found| found > known) {
+            return Err(DatabaseError::SchemaTooNew {
+                module,
+                found,
+                known,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A migration `run` would apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pending {
+    pub module: &'static str,
+    pub version: i64,
+}
+
+/// The first migration `run` would apply to a database that already holds a schema, or `None`
+/// when it is fresh or up to date. A database newer than this server is refused.
+pub fn first_pending(
+    conn: &Connection,
+    modules: &Modules,
+) -> Result<Option<Pending>, DatabaseError> {
+    if bookkeeping(conn)? == Bookkeeping::Missing {
+        return Ok(None);
+    }
+    let schemas = schemas(modules);
+    refuse_unknown(conn, &schemas)?;
+    if applied_versions(conn, CORE)?.is_empty() {
+        return Ok(None);
+    }
+    for (module, migrations) in schemas {
+        let applied = applied_versions(conn, module)?;
+        if let Some(pending) = migrations.iter().find(|m| !applied.contains(&m.version)) {
+            return Ok(Some(Pending {
+                module,
+                version: pending.version,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The name of the backup taken before `pending` runs, at the local time `at`. No `:`: Windows
+/// refuses it in a file name.
+fn backup_file_name(pending: Pending, at: NaiveDateTime) -> String {
     format!(
-        "app_data-before-{first_pending:04}-{}.sqlite",
+        "app_data-before-{}-{:04}-{}.sqlite",
+        pending.module,
+        pending.version,
         at.format("%Y%m%d-%H%M%S")
     )
 }
 
-/// Writes a copy of the database into `folder`, made if missing, before `first_pending` runs.
+/// Writes a copy of the database into `folder`, made if missing, before `pending` runs.
 /// `VACUUM INTO` and not a file copy: under WAL the last commits may still sit in the `-wal` file.
 pub fn back_up(
     conn: &Connection,
     folder: &Path,
-    first_pending: i64,
+    pending: Pending,
     now: SystemTime,
 ) -> Result<PathBuf, DatabaseError> {
     fs::create_dir_all(folder).map_err(|cause| {
@@ -350,7 +415,7 @@ pub fn back_up(
         DatabaseError::BackupFailure
     })?;
     let at = DateTime::<Local>::from(now).naive_local();
-    let path = folder.join(backup_file_name(first_pending, at));
+    let path = folder.join(backup_file_name(pending, at));
     let Some(target) = path.to_str() else {
         tracing::error!("the backup path {} isn't UTF-8", path.display());
         return Err(DatabaseError::BackupFailure);
@@ -361,59 +426,89 @@ pub fn back_up(
         DatabaseError::BackupFailure,
     ))?;
     tracing::info!(
-        "Backed up the database to {} before migration {first_pending:04}",
-        path.display()
+        "Backed up the database to {} before {} migration {:04}",
+        path.display(),
+        pending.module,
+        pending.version
     );
     Ok(path)
 }
 
-/// Applies every migration not yet recorded in `schema_migrations`, refusing a database a newer
-/// server migrated.
-pub fn run(conn: &mut Connection) -> Result<(), DatabaseError> {
-    apply(conn, MIGRATIONS)
+/// Applies every migration not yet recorded in `schema_migrations` — the core's first, then each
+/// registered module's — refusing a database a newer server migrated.
+pub fn run(conn: &mut Connection, modules: &Modules) -> Result<(), DatabaseError> {
+    let schemas = schemas(modules);
+    refuse_unknown(conn, &schemas)?;
+    for (module, migrations) in schemas {
+        apply(conn, module, migrations)?;
+    }
+    Ok(())
 }
 
-// Apply every migration of `migrations` that has not yet been recorded in `schema_migrations`.
-// Each migration runs inside its own transaction: if anything inside the SQL
-// or its step fails, SQLite rolls the whole thing back so the DB never ends up
-// in a half-migrated state.
-fn apply(conn: &mut Connection, migrations: &[Migration]) -> Result<(), DatabaseError> {
-    // 1. Bookkeeping table. Created with the same idempotent style as the
-    //    real tables, so this function is safe to call on every startup.
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version    INTEGER PRIMARY KEY,
-            applied_at INTEGER NOT NULL
+/// Makes `schema_migrations` record by module and version: created on a fresh database, and one
+/// that records by version alone rebuilt, its rows the core's. It runs only once a migration is
+/// due, so a database that holds a schema has been backed up first.
+fn keep_by_module(conn: &mut Connection) -> Result<(), DatabaseError> {
+    let rebuild = match bookkeeping(conn)? {
+        Bookkeeping::ByModule => return Ok(()),
+        Bookkeeping::Missing => false,
+        Bookkeeping::ByVersion => true,
+    };
+    let tx = conn.transaction().map_err(logged(
+        "starting a transaction for",
+        "schema_migrations",
+        DatabaseError::TransactionFailure,
+    ))?;
+    tx.execute_batch(
+        "CREATE TABLE schema_migrations_by_module (
+            module     TEXT    NOT NULL,
+            version    INTEGER NOT NULL,
+            applied_at INTEGER NOT NULL,
+            PRIMARY KEY (module, version)
         )",
-        [],
     )
     .map_err(logged(
         "creating",
         "schema_migrations",
         DatabaseError::DatabaseInitializationFailure,
     ))?;
+    if rebuild {
+        tx.execute(
+            "INSERT INTO schema_migrations_by_module (module, version, applied_at) \
+             SELECT ?1, version, applied_at FROM schema_migrations",
+            [CORE],
+        )
+        .and_then(|_| tx.execute_batch("DROP TABLE schema_migrations"))
+        .map_err(logged(
+            "rebuilding",
+            "schema_migrations",
+            DatabaseError::DatabaseInitializationFailure,
+        ))?;
+    }
+    tx.execute_batch("ALTER TABLE schema_migrations_by_module RENAME TO schema_migrations")
+        .map_err(logged(
+            "renaming",
+            "schema_migrations",
+            DatabaseError::DatabaseInitializationFailure,
+        ))?;
+    tx.commit().map_err(logged(
+        "committing",
+        "schema_migrations",
+        DatabaseError::OperationCommitFailure,
+    ))
+}
 
-    refuse_unknown(latest_applied(conn)?)?;
-
-    // 2. Walk the migrations in order and apply any that are missing.
-    for m in migrations {
-        let already_applied = conn
-            .query_row(
-                "SELECT 1 FROM schema_migrations WHERE version = ?1",
-                [m.version],
-                |_| Ok(()),
-            )
-            .optional()
-            .map_err(logged(
-                "reading",
-                "schema_migrations",
-                DatabaseError::OperationFailure,
-            ))?
-            .is_some();
-
-        if already_applied {
-            continue;
-        }
+/// Applies every migration of `module`'s `migrations` that `schema_migrations` doesn't record yet,
+/// each in its own transaction: one whose SQL or step fails is undone whole, so the database never
+/// ends up half migrated.
+fn apply(
+    conn: &mut Connection,
+    module: &'static str,
+    migrations: &[Migration],
+) -> Result<(), DatabaseError> {
+    let applied = applied_versions(conn, module)?;
+    for m in migrations.iter().filter(|m| !applied.contains(&m.version)) {
+        keep_by_module(conn)?;
 
         let tx = conn.transaction().map_err(logged(
             "starting a transaction for migration",
@@ -436,8 +531,8 @@ fn apply(conn: &mut Connection, migrations: &[Migration]) -> Result<(), Database
             .unwrap_or(0);
 
         tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-            rusqlite::params![m.version, now],
+            "INSERT INTO schema_migrations (module, version, applied_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![module, m.version, now],
         )
         .map_err(logged(
             "recording migration",
@@ -451,7 +546,7 @@ fn apply(conn: &mut Connection, migrations: &[Migration]) -> Result<(), Database
             DatabaseError::OperationCommitFailure,
         ))?;
 
-        tracing::info!("Applied migration {:04} {}", m.version, m.name);
+        tracing::info!("Applied {module} migration {:04} {}", m.version, m.name);
     }
 
     Ok(())
@@ -460,13 +555,20 @@ fn apply(conn: &mut Connection, migrations: &[Migration]) -> Result<(), Database
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use crate::database_related_scripts::db::{configure, Database};
+    use crate::models::LibraryType;
+    use crate::modules::{Module, ModuleId};
     use crate::test_support::{
         capture_logs, insert_language, insert_texts, insert_user, memory_connection,
-        migrated_connection, TempDir,
+        migrated_connection, migrated_with, schema_trespasses, TempDir,
     };
     use chrono::NaiveDate;
-    use rusqlite::params;
+    use rusqlite::{params, OptionalExtension};
+
+    /// The newest core schema this server knows.
+    const KNOWN: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
     #[test]
     fn deleting_a_user_deletes_only_their_auth_rows() {
@@ -726,7 +828,7 @@ mod tests {
                 .unwrap()
         };
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let (title, direction): (String, Option<String>) = conn
             .query_row("SELECT title, reading_direction FROM books", [], |row| {
@@ -742,7 +844,7 @@ mod tests {
         let every_version: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
         assert_eq!(versions(&conn), every_version);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
         assert_eq!(
             versions(&conn),
             every_version,
@@ -1402,7 +1504,7 @@ mod tests {
     #[test]
     fn running_the_migrations_again_changes_nothing() {
         let mut conn = memory_connection();
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let applied: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
@@ -1463,7 +1565,7 @@ mod tests {
             .unwrap();
         let before = book_rows(&conn);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let series_column = conn
             .prepare("SELECT * FROM books")
@@ -1558,7 +1660,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let covers = |sql: &str| -> Vec<Option<String>> {
             conn.prepare(sql)
@@ -1625,7 +1727,7 @@ mod tests {
         book("Pluto", pluto);
         insert_series(&conn, "empty");
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let rows: Vec<(String, String)> = conn
             .prepare("SELECT name, match_key FROM series ORDER BY id")
@@ -1705,7 +1807,7 @@ mod tests {
         insert_full_book(&conn, "../Downloads/Loose.cbz", None).unwrap();
         let before = book_rows(&conn);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let after = book_rows(&conn);
         assert_eq!(after.len(), before.len());
@@ -1762,7 +1864,7 @@ mod tests {
         insert_full_book(&conn, "/books/Berserk v01.cbz", Some(berserk)).unwrap();
         let before = book_rows(&conn);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let after = book_rows(&conn);
         assert_eq!(after.len(), 1);
@@ -1791,17 +1893,28 @@ mod tests {
     fn seventh_schema() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         configure(&conn).unwrap();
-        for migration in &MIGRATIONS[..7] {
+        by_version(&conn, 7);
+        conn
+    }
+
+    /// `conn` migrated through the first `count` core migrations as a server before modules had
+    /// their own left it: `schema_migrations` by version alone, each applied at its version × 100.
+    fn by_version(conn: &Connection, count: usize) {
+        for migration in &MIGRATIONS[..count] {
             conn.execute_batch(migration.sql).unwrap();
         }
         conn.execute_batch(
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, \
-             applied_at INTEGER NOT NULL); \
-             INSERT INTO schema_migrations (version, applied_at) \
-             VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0);",
+             applied_at INTEGER NOT NULL)",
         )
         .unwrap();
-        conn
+        for migration in &MIGRATIONS[..count] {
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                [migration.version, migration.version * 100],
+            )
+            .unwrap();
+        }
     }
 
     fn series_names_and_keys(conn: &Connection) -> Vec<(String, String)> {
@@ -1838,7 +1951,7 @@ mod tests {
         series("\u{c4}rger", "\u{e4}rger");
         series("Berserk", "berserk");
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         let expected = [
             ("A\u{308}rger", "\u{e4}rger"),
@@ -1865,7 +1978,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(run(&mut conn).is_err());
+        assert!(run(&mut conn, &Modules::default()).is_err());
 
         let expected = [("A\u{308}rger", "a\u{308}rger"), ("O\u{308}l", "o\u{308}l")]
             .map(|(name, key)| (name.to_string(), key.to_string()));
@@ -2068,7 +2181,7 @@ mod tests {
         .unwrap();
         let berserk = insert_series(&conn, "berserk");
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 11));
         let flags: (String, i64, String, i64) = conn
@@ -2123,7 +2236,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 12));
         let library: (String, String, i64, i64) = conn
@@ -2155,7 +2268,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 15));
         let library: (String, String, i64, Option<String>) = conn
@@ -2193,7 +2306,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 13));
         let source: (String, Option<i64>) = conn
@@ -2240,7 +2353,7 @@ mod tests {
             .unwrap();
         }
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 14));
         let fingerprints: Vec<(String, Option<String>)> = conn
@@ -2394,7 +2507,7 @@ mod tests {
             .unwrap();
         }
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 17));
         let fingerprints: Vec<(String, Option<String>)> = conn
@@ -2461,7 +2574,7 @@ mod tests {
         let before = book_rows(&conn);
         let found = |conn: &Connection, expression: &str| matching(conn, "books_fts", expression);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 21));
         // Later migrations append columns; the ones this schema had come first.
@@ -2515,7 +2628,7 @@ mod tests {
         };
         let series_before = series_columns(&conn).len();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 20));
         let after = book_rows(&conn);
@@ -2560,7 +2673,7 @@ mod tests {
         }
         let before = book_rows(&conn);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 19));
         let after = book_rows(&conn);
@@ -2703,7 +2816,7 @@ mod tests {
         };
         let before = texts(&conn);
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 26));
         assert_eq!(texts(&conn), before);
@@ -2745,7 +2858,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 29));
         let disabled_at: Option<i64> = conn
@@ -2808,7 +2921,7 @@ mod tests {
     fn database_through(path: &Path, count: usize) {
         let mut conn = Connection::open(path).unwrap();
         configure(&conn).unwrap();
-        apply(&mut conn, &MIGRATIONS[..count]).unwrap();
+        apply(&mut conn, CORE, &MIGRATIONS[..count]).unwrap();
         insert_user(&conn, "alice");
     }
 
@@ -2821,7 +2934,10 @@ mod tests {
     }
 
     fn latest_in(path: &Path) -> Option<i64> {
-        latest_applied(&Connection::open(path).unwrap()).unwrap()
+        applied_versions(&Connection::open(path).unwrap(), CORE)
+            .unwrap()
+            .into_iter()
+            .max()
     }
 
     fn backups_in(folder: &Path) -> Vec<PathBuf> {
@@ -2839,12 +2955,12 @@ mod tests {
         database_through(&path, MIGRATIONS.len() - 1);
         let older = MIGRATIONS[MIGRATIONS.len() - 2].version;
 
-        let logs = capture_logs(|| drop(Database::open(&path).unwrap()));
+        let logs = capture_logs(|| drop(Database::open(&path, &Modules::default()).unwrap()));
 
         let backups = backups_in(&folder.path().join("backups"));
         assert_eq!(backups.len(), 1, "{backups:?}");
         let name = backups[0].file_name().unwrap().to_str().unwrap();
-        let prefix = format!("app_data-before-{KNOWN:04}-");
+        let prefix = format!("app_data-before-core-{KNOWN:04}-");
         let stamp = name
             .strip_prefix(&prefix)
             .and_then(|rest| rest.strip_suffix(".sqlite"))
@@ -2861,7 +2977,7 @@ mod tests {
         assert_eq!(users, 1);
         assert_eq!(latest_in(&path), Some(KNOWN));
         assert!(
-            logs.contains(&format!("before migration {KNOWN:04}")),
+            logs.contains(&format!("before core migration {KNOWN:04}")),
             "{logs}"
         );
     }
@@ -2870,8 +2986,8 @@ mod tests {
     fn a_fresh_or_up_to_date_database_takes_no_backup() {
         let (folder, path) = data_folder();
 
-        drop(Database::open(&path).unwrap());
-        drop(Database::open(&path).unwrap());
+        drop(Database::open(&path, &Modules::default()).unwrap());
+        drop(Database::open(&path, &Modules::default()).unwrap());
 
         assert!(!folder.path().join("backups").exists());
         assert_eq!(latest_in(&path), Some(KNOWN));
@@ -2884,17 +3000,17 @@ mod tests {
         Connection::open(&path)
             .unwrap()
             .execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                "INSERT INTO schema_migrations (module, version, applied_at) VALUES ('core', ?1, 0)",
                 [KNOWN + 1],
             )
             .unwrap();
 
-        let opened = Database::open(&path);
+        let opened = Database::open(&path, &Modules::default());
 
         assert!(
             matches!(
                 opened,
-                Err(DatabaseError::SchemaTooNew { found, known })
+                Err(DatabaseError::SchemaTooNew { module: CORE, found, known })
                     if found == KNOWN + 1 && known == KNOWN
             ),
             "the newer schema was opened"
@@ -2915,13 +3031,13 @@ mod tests {
     fn run_refuses_a_schema_newer_than_the_server_too() {
         let mut conn = memory_connection();
         conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+            "INSERT INTO schema_migrations (module, version, applied_at) VALUES ('core', ?1, 0)",
             [KNOWN + 1],
         )
         .unwrap();
 
         assert!(matches!(
-            run(&mut conn),
+            run(&mut conn, &Modules::default()),
             Err(DatabaseError::SchemaTooNew { .. })
         ));
     }
@@ -2936,7 +3052,7 @@ mod tests {
         )
         .unwrap();
 
-        let opened = Database::open(&path);
+        let opened = Database::open(&path, &Modules::default());
 
         assert!(matches!(opened, Err(DatabaseError::BackupFailure)));
         assert_eq!(
@@ -2948,29 +3064,385 @@ mod tests {
     #[test]
     fn the_first_pending_migration_is_the_first_one_not_recorded() {
         let conn = memory_connection();
-        assert_eq!(first_pending(&conn).unwrap(), None);
+        let none = Modules::default();
+        assert_eq!(first_pending(&conn, &none).unwrap(), None);
 
         conn.execute(
             "DELETE FROM schema_migrations WHERE version IN (20, 24)",
             [],
         )
         .unwrap();
-        assert_eq!(first_pending(&conn).unwrap(), Some(20));
+        assert_eq!(
+            first_pending(&conn, &none).unwrap(),
+            Some(Pending {
+                module: CORE,
+                version: 20
+            })
+        );
 
         let fresh = Connection::open_in_memory().unwrap();
-        assert_eq!(first_pending(&fresh).unwrap(), None);
+        assert_eq!(first_pending(&fresh, &none).unwrap(), None);
     }
 
     #[test]
-    fn a_backup_is_named_by_the_migration_it_precedes_and_its_time_without_colons() {
+    fn a_backup_is_named_by_the_schema_and_migration_it_precedes_and_its_time_without_colons() {
         let at = NaiveDate::from_ymd_opt(2026, 12, 9)
             .unwrap()
             .and_hms_opt(14, 30, 5)
             .unwrap();
 
+        let pending = |module, version| Pending { module, version };
         assert_eq!(
-            backup_file_name(28, at),
-            "app_data-before-0028-20261209-143005.sqlite"
+            backup_file_name(pending(CORE, 28), at),
+            "app_data-before-core-0028-20261209-143005.sqlite"
+        );
+        assert_eq!(
+            backup_file_name(pending("music", 1), at),
+            "app_data-before-music-0001-20261209-143005.sqlite"
+        );
+    }
+
+    /// A module with nothing but its migrations.
+    struct Migrating {
+        id: ModuleId,
+        migrations: &'static [Migration],
+    }
+
+    impl Module for Migrating {
+        fn id(&self) -> ModuleId {
+            self.id
+        }
+
+        fn library_types(&self) -> &'static [LibraryType] {
+            &[]
+        }
+
+        fn migrations(&self) -> &'static [Migration] {
+            self.migrations
+        }
+    }
+
+    fn registered(modules: &[(ModuleId, &'static [Migration])]) -> Modules {
+        Modules::new(
+            modules
+                .iter()
+                .map(|&(id, migrations)| Arc::new(Migrating { id, migrations }) as Arc<dyn Module>)
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    const TRACKS: Migration = Migration {
+        version: 1,
+        name: "tracks",
+        sql: "CREATE TABLE music_tracks (id INTEGER PRIMARY KEY, \
+              user_id INTEGER REFERENCES users(id) ON DELETE CASCADE)",
+        step: None,
+    };
+
+    const MUSIC: &[Migration] = &[
+        TRACKS,
+        Migration {
+            version: 2,
+            name: "plays",
+            sql: "CREATE TABLE music_plays (track_id INTEGER NOT NULL REFERENCES music_tracks(id))",
+            step: None,
+        },
+    ];
+
+    const VIDEO: &[Migration] = &[Migration {
+        version: 1,
+        name: "watched",
+        sql: "CREATE TABLE video_watched (id INTEGER PRIMARY KEY)",
+        step: None,
+    }];
+
+    /// Every migration `schema_migrations` records, as `(module, version)`, in the order applied.
+    fn recorded(conn: &Connection) -> Vec<(String, i64)> {
+        conn.prepare("SELECT module, version FROM schema_migrations ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn core_then(rest: &[(&str, i64)]) -> Vec<(String, i64)> {
+        MIGRATIONS
+            .iter()
+            .map(|m| (CORE, m.version))
+            .chain(rest.iter().copied())
+            .map(|(module, version)| (module.to_string(), version))
+            .collect()
+    }
+
+    fn table_exists(conn: &Connection, table: &str) -> bool {
+        conn.query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |_| Ok(()),
+        )
+        .optional()
+        .unwrap()
+        .is_some()
+    }
+
+    #[test]
+    fn the_cores_migrations_run_first_then_each_modules_in_the_registrys_order() {
+        let music_first = migrated_with(&registered(&[
+            (ModuleId::Music, MUSIC),
+            (ModuleId::Video, VIDEO),
+        ]));
+        assert_eq!(
+            recorded(&music_first),
+            core_then(&[("music", 1), ("music", 2), ("video", 1)])
+        );
+
+        let video_first = migrated_with(&registered(&[
+            (ModuleId::Video, VIDEO),
+            (ModuleId::Music, MUSIC),
+        ]));
+        assert_eq!(
+            recorded(&video_first),
+            core_then(&[("video", 1), ("music", 1), ("music", 2)])
+        );
+        assert!(table_exists(&video_first, "music_plays"));
+    }
+
+    #[test]
+    fn a_module_registered_later_gets_its_migrations_and_the_others_stay_as_they_are() {
+        let mut conn = migrated_with(&registered(&[(ModuleId::Video, VIDEO)]));
+
+        run(
+            &mut conn,
+            &registered(&[(ModuleId::Video, VIDEO), (ModuleId::Music, MUSIC)]),
+        )
+        .unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
+
+        assert_eq!(
+            recorded(&conn),
+            core_then(&[("video", 1), ("music", 1), ("music", 2)])
+        );
+    }
+
+    #[test]
+    fn a_database_that_records_by_version_alone_is_rebuilt_by_module_its_rows_the_cores() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        by_version(&conn, MIGRATIONS.len() - 1);
+
+        run(&mut conn, &registered(&[(ModuleId::Music, MUSIC)])).unwrap();
+
+        assert_eq!(bookkeeping(&conn).unwrap(), Bookkeeping::ByModule);
+        assert_eq!(recorded(&conn), core_then(&[("music", 1), ("music", 2)]));
+        let kept: Vec<i64> = conn
+            .prepare("SELECT applied_at FROM schema_migrations WHERE module = 'core' AND version < ?1 ORDER BY version")
+            .unwrap()
+            .query_map([KNOWN], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected: Vec<i64> = MIGRATIONS[..MIGRATIONS.len() - 1]
+            .iter()
+            .map(|m| m.version * 100)
+            .collect();
+        assert_eq!(kept, expected, "each row keeps when it was applied");
+    }
+
+    #[test]
+    fn a_database_with_nothing_due_keeps_its_bookkeeping_by_version() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        by_version(&conn, MIGRATIONS.len());
+
+        run(&mut conn, &Modules::default()).unwrap();
+
+        assert_eq!(bookkeeping(&conn).unwrap(), Bookkeeping::ByVersion);
+        assert_eq!(first_pending(&conn, &Modules::default()).unwrap(), None);
+        assert_eq!(
+            first_pending(&conn, &registered(&[(ModuleId::Video, VIDEO)])).unwrap(),
+            Some(Pending {
+                module: "video",
+                version: 1
+            })
+        );
+    }
+
+    #[test]
+    fn a_database_that_records_by_version_alone_is_backed_up_before_its_bookkeeping_changes() {
+        let (folder, path) = data_folder();
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            by_version(&conn, MIGRATIONS.len() - 1);
+        }
+
+        drop(Database::open(&path, &Modules::default()).unwrap());
+
+        let backups = backups_in(&folder.path().join("backups"));
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let backup = Connection::open(&backups[0]).unwrap();
+        assert_eq!(bookkeeping(&backup).unwrap(), Bookkeeping::ByVersion);
+        let live = Connection::open(&path).unwrap();
+        assert_eq!(bookkeeping(&live).unwrap(), Bookkeeping::ByModule);
+        assert_eq!(recorded(&live), core_then(&[]));
+    }
+
+    #[test]
+    fn a_module_first_registered_on_an_up_to_date_database_is_backed_up_before_it_migrates() {
+        let (folder, path) = data_folder();
+        drop(Database::open(&path, &Modules::default()).unwrap());
+        assert!(!folder.path().join("backups").exists(), "a fresh database");
+
+        let logs = capture_logs(|| {
+            drop(Database::open(&path, &registered(&[(ModuleId::Music, MUSIC)])).unwrap())
+        });
+
+        let backups = backups_in(&folder.path().join("backups"));
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let name = backups[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("app_data-before-music-0001-"), "{name}");
+        assert!(!table_exists(
+            &Connection::open(&backups[0]).unwrap(),
+            "music_tracks"
+        ));
+        assert!(table_exists(
+            &Connection::open(&path).unwrap(),
+            "music_plays"
+        ));
+        assert!(logs.contains("before music migration 0001"), "{logs}");
+        assert!(
+            logs.contains("Applied music migration 0002 plays"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_module_a_newer_server_migrated_stops_the_start_only_while_it_is_registered() {
+        let music = registered(&[(ModuleId::Music, MUSIC)]);
+        let mut conn = migrated_with(&music);
+        conn.execute_batch(
+            "INSERT INTO schema_migrations (module, version, applied_at) \
+             VALUES ('music', 3, 0), ('video', 1, 0)",
+        )
+        .unwrap();
+
+        for refused in [
+            run(&mut conn, &music),
+            first_pending(&conn, &music).map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    Err(DatabaseError::SchemaTooNew {
+                        module: "music",
+                        found: 3,
+                        known: 2
+                    })
+                ),
+                "{refused:?}"
+            );
+        }
+        let video_without_migrations = registered(&[(ModuleId::Video, &[])]);
+        assert!(matches!(
+            run(&mut conn, &video_without_migrations),
+            Err(DatabaseError::SchemaTooNew {
+                module: "video",
+                found: 1,
+                known: 0
+            })
+        ));
+
+        run(&mut conn, &Modules::default()).unwrap();
+        assert_eq!(first_pending(&conn, &Modules::default()).unwrap(), None);
+        assert_eq!(
+            recorded(&conn),
+            core_then(&[("music", 1), ("music", 2), ("music", 3), ("video", 1)]),
+            "the rows of modules not compiled in stay"
+        );
+    }
+
+    #[test]
+    fn a_module_migration_that_fails_is_undone_whole_and_the_ones_before_it_stay() {
+        const FAILING: &[Migration] = &[
+            TRACKS,
+            Migration {
+                version: 2,
+                name: "half",
+                sql: "CREATE TABLE music_half (id INTEGER PRIMARY KEY); \
+                      INSERT INTO no_such_table VALUES (1);",
+                step: None,
+            },
+        ];
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+
+        let failed = run(
+            &mut conn,
+            &registered(&[(ModuleId::Music, FAILING), (ModuleId::Video, VIDEO)]),
+        );
+
+        assert!(failed.is_err());
+        assert_eq!(recorded(&conn), core_then(&[("music", 1)]));
+        assert!(table_exists(&conn, "music_tracks"));
+        assert!(!table_exists(&conn, "music_half"), "its own SQL is undone");
+        assert!(!table_exists(&conn, "video_watched"), "the run stops there");
+    }
+
+    #[test]
+    fn a_module_that_names_all_it_adds_after_itself_trespasses_on_nothing() {
+        const KEEPING: &[Migration] = &[
+            TRACKS,
+            Migration {
+                version: 2,
+                name: "own",
+                sql: "CREATE TABLE music_plays (id INTEGER PRIMARY KEY, \
+                      track_id INTEGER NOT NULL UNIQUE REFERENCES music_tracks(id)); \
+                      CREATE INDEX music_tracks_by_user ON music_tracks(user_id); \
+                      CREATE TRIGGER music_plays_kept AFTER DELETE ON music_plays BEGIN SELECT 1; END; \
+                      CREATE VIEW music_played AS SELECT track_id FROM music_plays;",
+                step: None,
+            },
+        ];
+
+        assert_eq!(
+            schema_trespasses(&registered(&[
+                (ModuleId::Music, KEEPING),
+                (ModuleId::Video, VIDEO)
+            ])),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_module_that_adds_what_is_not_named_after_it_or_touches_the_cores_trespasses() {
+        const TRESPASSING: &[Migration] = &[Migration {
+            version: 1,
+            name: "everywhere",
+            sql: "CREATE TABLE watched (id INTEGER PRIMARY KEY); \
+                  CREATE TABLE video_rooms (id INTEGER PRIMARY KEY); \
+                  CREATE INDEX rooms_by_id ON video_rooms(id); \
+                  CREATE INDEX video_users_by_email ON users(email); \
+                  CREATE TRIGGER video_on_users AFTER DELETE ON users BEGIN SELECT 1; END; \
+                  ALTER TABLE users ADD COLUMN video_seen INTEGER; \
+                  DROP INDEX checkpoints_by_parent;",
+            step: None,
+        }];
+
+        assert_eq!(
+            schema_trespasses(&registered(&[
+                (ModuleId::Music, MUSIC),
+                (ModuleId::Video, TRESPASSING)
+            ])),
+            [
+                "video drops index checkpoints_by_parent",
+                "video changes table users",
+                "video adds index rooms_by_id on video_rooms",
+                "video adds index video_users_by_email on users",
+                "video adds table watched on watched",
+                "video adds trigger video_on_users on users",
+            ]
         );
     }
 
@@ -2997,7 +3469,7 @@ mod tests {
         conn.execute("INSERT INTO directories (path) VALUES ('/books')", [])
             .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 32));
         let scanned: bool = conn
@@ -3029,7 +3501,7 @@ mod tests {
     fn a_book_of_the_thirty_second_schema_has_no_length_or_narrator() {
         let mut conn = Connection::open_in_memory().unwrap();
         configure(&conn).unwrap();
-        apply(&mut conn, &MIGRATIONS[..32]).unwrap();
+        apply(&mut conn, CORE, &MIGRATIONS[..32]).unwrap();
         conn.execute(
             "INSERT INTO books (title, author, format, language, tags, file_path) \
              VALUES ('Dune', 'Frank Herbert', 'epub', 'en', '', '/books/Dune.epub')",
@@ -3037,7 +3509,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run(&mut conn, &Modules::default()).unwrap();
 
         assert!(applied(&conn, 33));
         let (duration_ms, narrator): (Option<i64>, Option<String>) = conn

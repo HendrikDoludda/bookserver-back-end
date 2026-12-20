@@ -12,6 +12,7 @@ pub mod email_settings;
 pub mod invites;
 pub mod libraries;
 pub mod login;
+pub mod module_switches;
 pub mod password_reset;
 pub mod rate_limit;
 pub mod registration;

@@ -61,9 +61,11 @@
   "language_taken": "Eine Sprache mit diesem Code gibt es schon.",
   "last_admin": "Das letzte Admin-Konto muss Admin bleiben.",
   "length_required": "Beim Hochladen fehlte die Größe der Datei. Ein Update der App kann helfen.",
+  "library_has_directories": "Zu dieser Bibliothek gehört noch ein Ordner auf dem Server. Entferne den Ordner zuerst, unter Verwalten → Ordner.",
   "metadata_scan_in_progress": "Metadaten werden schon abgerufen. Versuche es noch einmal, wenn das fertig ist.",
   "method_not_allowed": "Das unterstützt der Server hier nicht.",
   "mixed_series": "Hörbücher und andere Bücher können keine Serie teilen, deshalb lassen sich diese beiden nicht zusammenführen.",
+  "module_off": "Diese Art von Bibliothek unterstützt dieser Server nicht.",
   "no_metadata_provider": "Für diese Art von Bibliothek gibt es noch keine Online-Quelle.",
   "not_a_folder": "Ein Name in diesem Pfad ist eine Datei, kein Ordner.",
   "not_a_media_file": "Dieser Ordner nimmt nur Mediendateien: Videos (MKV, MP4, M4V, AVI, MOV, WebM, TS, M2TS), Untertitel (SRT, ASS, SSA, VTT, SUB, IDX, SUP), Bilder (JPEG, PNG) und NFO-Dateien.",
@@ -102,5 +104,6 @@
   "unauthorized": "Deine Sitzung ist abgelaufen. Melde dich erneut an.",
   "unsupported_file_type": "Diese Art von Datei kann der Server nicht lesen. Er nimmt Bücher als PDF, EPUB, CBZ oder M4B, Seiten als JPEG, PNG oder WebP, ComicInfo.xml und Hörbuch-Tracks als MP3, M4A, AAC, FLAC, Ogg, Opus, WAV oder AIFF.",
   "upload_incomplete": "Das Hochladen ist abgebrochen, bevor die ganze Datei angekommen ist. Versuche es noch einmal.",
+  "uploads_not_supported": "In diesen Ordner kann nichts hochgeladen werden.",
   "username_taken": "Dieser Benutzername ist bereits vergeben."
 }

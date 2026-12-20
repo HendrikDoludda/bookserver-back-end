@@ -2,6 +2,7 @@ pub mod authentication_model;
 pub mod directory_model;
 pub mod library_model;
 pub mod models;
+pub mod module_model;
 pub mod scan_model;
 pub mod server_model;
 pub mod settings_model;

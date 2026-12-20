@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use axum::{extract::State, http::StatusCode, Json};
 
 use crate::{
+    app_state::CoreState,
     data_models::{
         directory_model::{DirectorySummary, NewDirectory},
         scan_model::{ScanScope, ScanTrigger},
@@ -12,7 +13,7 @@ use crate::{
     models::WithId,
     modules::Modules,
     routes::directory_management,
-    scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
+    scanner::folder_watch::FolderWatch,
 };
 
 use super::extractors::{AdminSession, JsonBody, PathParams};
@@ -36,19 +37,24 @@ pub async fn list_directories(
 /// watched from then on and its first scan queued.
 pub async fn add_directory(
     _admin: AdminSession,
-    State(db): State<Arc<Database>>,
-    State(covers): State<Covers>,
-    State(scans): State<ScanJobs>,
-    State(watch): State<FolderWatch>,
+    State(core): State<CoreState>,
     JsonBody(new): JsonBody<NewDirectory>,
 ) -> Result<(StatusCode, Json<WithId<DirectorySummary>>), AppErrors> {
-    let mut directory = directory_management::add_directory(db, covers.folder, new).await?;
+    let mut directory = directory_management::add_directory(
+        core.db,
+        core.modules,
+        core.switches,
+        core.covers.folder,
+        new,
+    )
+    .await?;
     if directory.data.scanned {
         // Watched before its first scan starts, so a file copied in meanwhile is not missed.
-        directory.data.watching = watch
+        directory.data.watching = core
+            .watch
             .watch(directory.id, PathBuf::from(&directory.data.path))
             .await;
-        scans.queue(
+        core.scans.queue(
             ScanScope::folder(&directory.data.path),
             ScanTrigger::DirectoryAdded,
         );

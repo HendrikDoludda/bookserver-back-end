@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use axum::Router;
@@ -15,13 +15,15 @@ use thiserror::Error;
 
 use crate::{
     app_state::CoreState,
+    database_related_scripts::{db_modules, migrations::Migration},
+    db::Database,
     error_types::AppErrors,
     models::{LibraryMetadata, LibraryType, WithId},
-    scanner::scan::Scanner,
+    scanner::{lock, scan::Scanner},
 };
 
 /// Which module a module is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModuleId {
     Books,
     Music,
@@ -93,8 +95,18 @@ pub trait Module: Send + Sync {
         Ok(HashSet::new())
     }
 
+    /// This module's migrations, numbered from 1, run after the core's in the registry's order; a
+    /// table one creates is named `<module id>_…`.
+    fn migrations(&self) -> &'static [Migration] {
+        &[]
+    }
+
     /// Removes this module's rows of the directory `directory_id` as the core removes it: in the
     /// core's transaction, before the directory's row goes, so an error keeps the directory.
+    /// An admin switched this module off, its directories no longer watched: it ends what it holds
+    /// open.
+    fn switched_off(&self) {}
+
     fn removing_directory(&self, _conn: &Connection, _directory_id: i64) -> Result<(), AppErrors> {
         Ok(())
     }
@@ -171,6 +183,17 @@ impl Modules {
             .find(|module| module.library_types().contains(&library_type))
     }
 
+    /// The module whose scanner reads a directory of a library of `library_type`, or of no
+    /// library: `None` while no registered module owns the type.
+    pub fn reader_of(&self, library_type: Option<LibraryType>) -> Option<ModuleId> {
+        match library_type {
+            Some(library_type) => self.owner_of(library_type).map(|module| module.id()),
+            // Every directory was books' before there were modules, and adding one without a
+            // library still makes it books'.
+            None => Some(ModuleId::Books),
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
         self.modules.iter()
     }
@@ -180,6 +203,57 @@ impl Modules {
         for module in self.iter() {
             module.stopping();
         }
+    }
+}
+
+/// The registered modules an admin switched off, as stored; every clone shares them.
+#[derive(Clone, Default)]
+pub struct ModuleSwitches {
+    off: Arc<Mutex<HashSet<ModuleId>>>,
+    /// Held through a change from its write to its last effect, so changes take hold in the order
+    /// they were stored.
+    changing: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ModuleSwitches {
+    /// The switches `db` stores for `modules`; a row of a module not compiled in is kept, unread.
+    pub fn load(db: &Database, modules: &Modules) -> Result<Self, AppErrors> {
+        let names = db.read_now(|conn| Ok(db_modules::switched_off(conn)?))?;
+        let off = modules
+            .iter()
+            .map(|module| module.id())
+            .filter(|id| names.contains(id.as_str()))
+            .collect();
+        Ok(ModuleSwitches {
+            off: Arc::new(Mutex::new(off)),
+            changing: Arc::default(),
+        })
+    }
+
+    pub fn is_on(&self, id: ModuleId) -> bool {
+        !lock(&self.off).contains(&id)
+    }
+
+    /// Whether the module that reads a directory of a library of `library_type`, or of none
+    /// (`Modules::reader_of`), is switched off.
+    pub fn reader_is_off(&self, modules: &Modules, library_type: Option<LibraryType>) -> bool {
+        modules
+            .reader_of(library_type)
+            .is_some_and(|id| !self.is_on(id))
+    }
+
+    pub(crate) fn set(&self, id: ModuleId, on: bool) {
+        let mut off = lock(&self.off);
+        if on {
+            off.remove(&id);
+        } else {
+            off.insert(id);
+        }
+    }
+
+    /// Waits for the change under way to take hold, and holds off the next until the guard drops.
+    pub(crate) async fn changing(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.changing.lock().await
     }
 }
 
@@ -238,6 +312,54 @@ mod tests {
             None,
             "no module owns it"
         );
+    }
+
+    #[test]
+    fn a_directory_is_read_by_its_librarys_owner_and_one_without_a_library_by_books() {
+        let modules = Modules::new(vec![
+            stub(ModuleId::Music, &[LibraryType::Music]),
+            stub(ModuleId::Books, &[LibraryType::Books]),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            modules.reader_of(Some(LibraryType::Music)),
+            Some(ModuleId::Music)
+        );
+        assert_eq!(
+            modules.reader_of(Some(LibraryType::Books)),
+            Some(ModuleId::Books)
+        );
+        assert_eq!(modules.reader_of(Some(LibraryType::Comics)), None);
+        assert_eq!(modules.reader_of(None), Some(ModuleId::Books));
+        assert_eq!(
+            Modules::default().reader_of(None),
+            Some(ModuleId::Books),
+            "books' whether or not it is registered"
+        );
+    }
+
+    #[test]
+    fn a_directory_is_off_while_the_module_that_reads_it_is_switched_off() {
+        let modules = Modules::new(vec![
+            stub(ModuleId::Music, &[LibraryType::Music]),
+            stub(ModuleId::Books, &[LibraryType::Books]),
+        ])
+        .unwrap();
+        let switches = ModuleSwitches::default();
+        let off = |library_type| switches.reader_is_off(&modules, library_type);
+
+        switches.set(ModuleId::Music, false);
+        assert!(off(Some(LibraryType::Music)));
+        assert!(!off(Some(LibraryType::Books)));
+        assert!(!off(None));
+        assert!(!off(Some(LibraryType::Comics)), "no module reads it");
+
+        switches.set(ModuleId::Books, false);
+        switches.set(ModuleId::Music, true);
+        assert!(off(None), "books reads a directory without a library");
+        assert!(off(Some(LibraryType::Books)));
+        assert!(!off(Some(LibraryType::Music)), "switched on again");
     }
 
     #[test]

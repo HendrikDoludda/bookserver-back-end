@@ -9,6 +9,7 @@ pub mod helpers;
 pub mod invites;
 pub mod libraries;
 pub mod locales;
+pub mod modules;
 pub mod scans;
 pub mod settings;
 pub mod totp;

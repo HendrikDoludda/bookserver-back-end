@@ -1,6 +1,9 @@
 use std::{net::SocketAddr, path::Path};
 
 use axum::{
+    extract::{Request, State},
+    middleware::{self, Next},
+    response::Response,
     routing::{delete, get, patch, post, put},
     Router,
 };
@@ -14,7 +17,7 @@ use crate::{
     listener::{
         serve, stop_on_signal, Certificate, CERTIFICATE_CHECK_INTERVAL, CONNECTION_TIME_LIMIT,
     },
-    modules::ModuleId,
+    modules::{ModuleId, ModuleSwitches},
     routes::admin_web::with_admin_page,
     routes::api_caller::{
         account::{
@@ -36,6 +39,7 @@ use crate::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
             list_managed_locales, save_locale_text, update_locale,
         },
+        modules::{list_modules, switch_module},
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
         totp::{
@@ -89,13 +93,21 @@ pub async fn start_server(
 }
 
 /// Everything the server answers: `/health`, and under `/api/v1` the core's routes with each
-/// module's in `core.modules`.
+/// module's in `core.modules`, which answer 404 while it is switched off.
 pub fn app(core: CoreState) -> Router {
     let api = core
         .modules
         .iter()
         .fold(core_routes().with_state(core.clone()), |api, module| {
-            let routes = module.router(&core);
+            // `layer` rather than `route_layer`, so a wrong method answers 404 too while the module
+            // is off; that covers the 405 only once the module's routes carry their own.
+            let routes = module
+                .router(&core)
+                .method_not_allowed_fallback(method_not_allowed)
+                .layer(middleware::from_fn_with_state(
+                    (core.switches.clone(), module.id()),
+                    while_on,
+                ));
             match module.id() {
                 // The apps already released call books' and video's paths without a module's name.
                 ModuleId::Books | ModuleId::Video => api.merge(routes),
@@ -108,6 +120,20 @@ pub fn app(core: CoreState) -> Router {
         .nest("/api/v1", api)
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// Lets a request through to module `id`'s route while the module is on; switched off, the route
+/// answers as one no module serves.
+async fn while_on(
+    State((switches, id)): State<(ModuleSwitches, ModuleId)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if switches.is_on(id) {
+        next.run(request).await
+    } else {
+        not_found().await
+    }
 }
 
 /// The core alone, with no module, for the core's route tests.
@@ -133,6 +159,8 @@ fn core_routes() -> Router<CoreState> {
         .route("/directories", get(list_directories).post(add_directory))
         .route("/directories/{id}", delete(remove_directory))
         .route("/directories/{id}/scan", post(scan_directory))
+        .route("/modules", get(list_modules))
+        .route("/modules/{name}", patch(switch_module))
         .route(
             "/email/settings",
             get(get_email_settings)

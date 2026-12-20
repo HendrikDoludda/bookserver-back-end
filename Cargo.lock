@@ -348,6 +348,7 @@ dependencies = [
  "axum",
  "bookserver_books",
  "bookserver_core",
+ "bookserver_music",
  "bookserver_video",
  "serde_json",
  "tokio",
@@ -427,6 +428,13 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "walkdir",
+]
+
+[[package]]
+name = "bookserver_music"
+version = "0.1.15"
+dependencies = [
+ "bookserver_core",
 ]
 
 [[package]]

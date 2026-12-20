@@ -21,7 +21,7 @@ use crate::{
     },
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, ScanError},
-    modules::Modules,
+    modules::{ModuleSwitches, Modules},
     scanner::{
         cover_image_retriever::Covers,
         heartbeat::{Heartbeat, Spot},
@@ -47,8 +47,13 @@ pub struct ScanJobs {
 
 impl ScanJobs {
     /// Starts the worker that runs every scan of `db`'s directories, one at a time, through the
-    /// scanners of `modules`.
-    pub fn start(db: Arc<Database>, covers: Covers, modules: Modules) -> ScanJobs {
+    /// scanners of `modules` that `switches` has on.
+    pub fn start(
+        db: Arc<Database>,
+        covers: Covers,
+        modules: Modules,
+        switches: ModuleSwitches,
+    ) -> ScanJobs {
         let jobs = ScanJobs::without_worker();
         let worker = jobs.clone();
         tokio::spawn(async move {
@@ -62,10 +67,13 @@ impl ScanJobs {
                 if !asked {
                     return;
                 }
-                let (db, covers, modules) = (Arc::clone(&db), covers.clone(), modules.clone());
+                let (db, covers) = (Arc::clone(&db), covers.clone());
+                let (modules, switches) = (modules.clone(), switches.clone());
                 worker
                     .run_next(STALL_LIMIT, move |scope, heartbeat, progress| {
-                        scan::scan(&db, &covers, &modules, scope, heartbeat, progress)
+                        scan::scan(
+                            &db, &covers, &modules, &switches, scope, heartbeat, progress,
+                        )
                     })
                     .await;
             }
@@ -622,7 +630,12 @@ mod tests {
             .unwrap();
         let covers = Covers::in_folder(temp.covers.path()).unwrap();
         let modules = Modules::new(vec![Arc::new(AddsOneEach)]).unwrap();
-        let jobs = ScanJobs::start(Arc::clone(&temp.db), covers, modules);
+        let jobs = ScanJobs::start(
+            Arc::clone(&temp.db),
+            covers,
+            modules,
+            ModuleSwitches::default(),
+        );
 
         jobs.queue(ScanScope::folder(books.path()), ScanTrigger::DirectoryAdded);
         jobs.idle().await;

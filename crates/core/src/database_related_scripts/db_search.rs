@@ -1,7 +1,7 @@
 use crate::data_models::models::{
-    LibraryDatabaseColumns, LibraryMetadata, QuerySeparator, RecoveryCodes, RecoveryCodesColumns,
-    Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata,
-    WithId, TOTP,
+    Directory, DirectoryDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata, QuerySeparator,
+    RecoveryCodes, RecoveryCodesColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
+    UserDatabaseColumns, UserMetadata, WithId, TOTP,
 };
 use crate::database_related_scripts::{
     db::{each_equal, logged, where_conditions},
@@ -112,6 +112,10 @@ pub trait Search: Table + FromRow {
             .map_err(logged("reading", table, DatabaseError::OperationFailure))?;
         Ok(result)
     }
+}
+
+impl Search for Directory {
+    type Column = DirectoryDatabaseColumns;
 }
 
 impl Search for LibraryMetadata {

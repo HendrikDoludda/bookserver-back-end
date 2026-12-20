@@ -13,6 +13,7 @@ publish = false
 bookserver_core = { path = "crates/core" }
 bookserver_audio = { path = "crates/audio" }
 bookserver_books = { path = "crates/books" }
+bookserver_music = { path = "crates/music" }
 bookserver_video = { path = "crates/video" }
 
 axum = "0.8.9"
@@ -83,6 +84,7 @@ publish.workspace = true
 [dependencies]
 bookserver_core.workspace = true
 bookserver_books.workspace = true
+bookserver_music.workspace = true
 bookserver_video.workspace = true
 axum.workspace = true
 tokio.workspace = true

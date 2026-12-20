@@ -14,6 +14,7 @@ use crate::database_related_scripts::{
     migrations, table::Keyed, translation_seed,
 };
 use crate::error_types::{AppErrors, DatabaseError};
+use crate::modules::Modules;
 
 /// Handle to the SQLite database: an r2d2 connection pool plus every query the
 /// app runs. Most operations come in two flavours: a plain method that takes a
@@ -81,14 +82,14 @@ pub(crate) fn each_equal<C>(columns: &[C]) -> Vec<(&C, Comparison)> {
 
 impl Database {
     /// Opens (or creates) `app_data.sqlite` in `folder`, which must exist.
-    pub fn in_folder(folder: &Path) -> Result<Self, DatabaseError> {
-        Self::open(&folder.join("app_data.sqlite"))
+    pub fn in_folder(folder: &Path, modules: &Modules) -> Result<Self, DatabaseError> {
+        Self::open(&folder.join("app_data.sqlite"), modules)
     }
 
-    /// Opens (or creates) the database at `path`, applies any pending migrations — after backing
-    /// the database up into `backups/` beside it, unless it is fresh — and syncs the shipped
-    /// translations.
-    pub fn open(path: &Path) -> Result<Self, DatabaseError> {
+    /// Opens (or creates) the database at `path`, applies any pending migrations of the core and
+    /// of `modules` — after backing the database up into `backups/` beside it, unless it is
+    /// fresh — and syncs the shipped translations.
+    pub fn open(path: &Path, modules: &Modules) -> Result<Self, DatabaseError> {
         let manager = SqliteConnectionManager::file(path).with_init(|conn| configure(conn));
 
         {
@@ -98,7 +99,7 @@ impl Database {
                 DatabaseError::FailedToConnectToDatabase,
             ))?;
 
-            if let Some(first) = migrations::first_pending(&conn)? {
+            if let Some(first) = migrations::first_pending(&conn, modules)? {
                 migrations::back_up(
                     &conn,
                     &path.with_file_name("backups"),
@@ -106,7 +107,7 @@ impl Database {
                     SystemTime::now(),
                 )?;
             }
-            migrations::run(&mut conn)?;
+            migrations::run(&mut conn, modules)?;
             translation_seed::run(&mut conn)?;
         }
 
@@ -747,7 +748,7 @@ mod tests {
         let folder = TempDir::new();
         std::fs::create_dir_all(folder.path()).unwrap();
 
-        let db = Database::in_folder(folder.path()).unwrap();
+        let db = Database::in_folder(folder.path(), &Modules::default()).unwrap();
 
         assert!(folder.path().join("app_data.sqlite").is_file());
         assert_eq!(db.folder(), std::fs::canonicalize(folder.path()).unwrap());

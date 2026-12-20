@@ -31,6 +31,7 @@ use crate::{
     audio_tracks,
     book_errors::UploadError,
     book_models::{BookDatabaseColumns, BookFormat, BookMetadata, BookSeriesMetadata, ParsedName},
+    book_module::LIBRARY_TYPES,
     book_pages::{self, natural_order},
     data_models::upload_model::{
         FileKind, FilePreview, PreviewSeries, UploadPreview, UploadPreviewRequest,
@@ -46,7 +47,7 @@ use bookserver_core::{
     database_related_scripts::db::checked_unix_time,
     db::Database,
     error_types::AppErrors,
-    models::{Directory, QuerySeparator},
+    models::{Directory, LibraryMetadata, QuerySeparator},
     scanner::{
         folder_watch::{within, Call, FolderWatch, CALL_LIMIT},
         lock, scan,
@@ -694,10 +695,17 @@ struct Destination {
     guarded: bool,
 }
 
-/// The directory `directory_id` as an upload reads it: 404 `not_found` for no such directory.
+/// The directory `directory_id` as an upload reads it: 404 `not_found` for no such directory, and
+/// 409 `uploads_not_supported` for one whose library is of a type books doesn't read.
 async fn directory(db: Arc<Database>, directory_id: i64) -> Result<Destination, AppErrors> {
     db.read(move |conn| {
         let directory = Database::get_entry_with_connection::<Directory>(conn, directory_id)?;
+        if let Some(library_id) = directory.library_id {
+            let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+            if !LIBRARY_TYPES.contains(&library.library_type) {
+                return Err(UploadError::NotSupported.into());
+            }
+        }
         let guarded = !directory.scanned
             || Database::search_for_single_row_with_connection::<BookMetadata>(
                 conn,

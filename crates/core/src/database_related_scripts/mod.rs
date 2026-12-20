@@ -6,6 +6,7 @@ pub mod db_from_row;
 pub mod db_invites;
 pub mod db_login_challenges;
 pub mod db_login_throttle;
+pub mod db_modules;
 pub mod db_search;
 pub mod db_sign_up_settings;
 pub mod db_translations;

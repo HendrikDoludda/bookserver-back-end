@@ -13,7 +13,7 @@ use crate::{
     metadata::{
         bulk_pass, metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders,
     },
-    routes::{metadata_lookup, metadata_providers},
+    routes::{library_management, metadata_lookup, metadata_providers},
 };
 use bookserver_core::{
     db::Database, error_types::AppErrors, scanner::cover_image_retriever::Covers,
@@ -180,6 +180,7 @@ pub async fn scan_library_metadata(
     State(jobs): State<MetadataJobs>,
     PathParams(library_id): PathParams<i64>,
 ) -> Result<(StatusCode, Json<BulkPassStatus>), AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     let scope = Arc::clone(&db)
         .read(move |conn| bulk_pass::library_scope(conn, library_id))
         .await?;
@@ -199,6 +200,7 @@ pub async fn rematch_library_metadata(
     State(jobs): State<MetadataJobs>,
     PathParams(library_id): PathParams<i64>,
 ) -> Result<(StatusCode, Json<BulkPassStatus>), AppErrors> {
+    library_management::books_library(Arc::clone(&db), library_id).await?;
     let scope = Arc::clone(&db)
         .read(move |conn| bulk_pass::library_scope(conn, library_id))
         .await?;

@@ -237,6 +237,8 @@ pub enum UploadError {
     InsufficientStorage,
     #[error("The work on the directory's folders didn't finish")]
     TaskFailed,
+    #[error("The directory's library is of a type another module reads, which takes no uploads")]
+    NotSupported,
 }
 
 impl UploadError {
@@ -276,6 +278,7 @@ impl ModuleError for UploadError {
                 (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
             }
             UploadError::TaskFailed => INTERNAL,
+            UploadError::NotSupported => (StatusCode::CONFLICT, "uploads_not_supported"),
         }
     }
 }
@@ -532,6 +535,11 @@ pub fn client_error_cases() -> Vec<(
             UploadError::DirectoryUnavailable.into(),
             StatusCode::SERVICE_UNAVAILABLE,
             "directory_unavailable",
+        ),
+        (
+            UploadError::NotSupported.into(),
+            StatusCode::CONFLICT,
+            "uploads_not_supported",
         ),
         (
             UploadError::InsufficientStorage.into(),

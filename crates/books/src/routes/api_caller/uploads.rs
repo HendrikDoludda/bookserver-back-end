@@ -948,4 +948,71 @@ mod tests {
         assert!(upload_notes(&temp).is_empty());
         std::fs::set_permissions(&berserk, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+
+    #[tokio::test]
+    async fn a_directory_whose_library_another_module_reads_takes_no_upload() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write("Albums/cover.jpg", b"image");
+        let directory = added_directory(&temp, files.path());
+        let set_type = |library_type: &str| {
+            temp.db
+                .setup_new_transaction(|conn| {
+                    conn.execute(
+                        "INSERT INTO library (library_name, library_type) VALUES ('Shelf', ?1)",
+                        [library_type],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "UPDATE directories SET library_id = ?1 WHERE id = ?2",
+                        [conn.last_insert_rowid(), directory],
+                    )
+                    .unwrap();
+                    Ok(())
+                })
+                .unwrap()
+        };
+        set_type("music");
+        let root = std::fs::canonicalize(files.path()).unwrap();
+        let before = everything_under(&root);
+        let app = books_app(temp.state(Mailer::Disabled));
+        let previews = format!("/api/v1/directories/{directory}/upload_previews");
+        let preview = || serde_json::json!({ "folder": "", "names": ["Saga v01.cbz"] });
+
+        for request in [
+            authorized(
+                "GET",
+                &format!("/api/v1/directories/{directory}/folders"),
+                &admin,
+                None,
+            ),
+            authorized("POST", &previews, &admin, Some(preview())),
+            upload_request(
+                &format!("/api/v1/directories/{directory}/files/Saga%20v01.cbz"),
+                &admin,
+                Some("3"),
+                Body::from("cbz"),
+            ),
+        ] {
+            let label = format!("{} {}", request.method(), request.uri());
+            let (status, _, answer) = call(&app, request).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{label}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "uploads_not_supported" }),
+                "{label}"
+            );
+        }
+        assert_eq!(everything_under(&root), before, "nothing is written");
+
+        set_type("manga");
+        let (status, _, _) =
+            call(&app, authorized("POST", &previews, &admin, Some(preview()))).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a library books reads takes uploads"
+        );
+    }
 }

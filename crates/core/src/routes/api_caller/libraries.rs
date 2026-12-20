@@ -7,7 +7,7 @@ use crate::{
     data_models::library_model::{LibraryAnswer, NewLibrary},
     db::Database,
     error_types::AppErrors,
-    modules::Modules,
+    modules::{ModuleSwitches, Modules},
     routes::libraries,
 };
 
@@ -18,9 +18,10 @@ pub async fn get_libraries(
     session: AuthSession,
     State(db): State<Arc<Database>>,
     State(modules): State<Modules>,
+    State(switches): State<ModuleSwitches>,
 ) -> Result<Json<Vec<LibraryAnswer>>, AppErrors> {
     Ok(Json(
-        libraries::list_libraries(db, modules, session.0.user_id).await?,
+        libraries::list_libraries(db, modules, switches, session.0.user_id).await?,
     ))
 }
 
@@ -30,9 +31,10 @@ pub async fn add_library(
     admin: AdminSession,
     State(db): State<Arc<Database>>,
     State(modules): State<Modules>,
+    State(switches): State<ModuleSwitches>,
     JsonBody(new): JsonBody<NewLibrary>,
 ) -> Result<(StatusCode, Json<LibraryAnswer>), AppErrors> {
-    let library = libraries::create_library(db, modules, admin.0.user_id, new).await?;
+    let library = libraries::create_library(db, modules, switches, admin.0.user_id, new).await?;
     Ok((StatusCode::CREATED, Json(library)))
 }
 
@@ -43,36 +45,58 @@ pub async fn update_library(
     admin: AdminSession,
     State(db): State<Arc<Database>>,
     State(modules): State<Modules>,
+    State(switches): State<ModuleSwitches>,
     PathParams(id): PathParams<i64>,
     JsonBody(body): JsonBody<Map<String, Value>>,
 ) -> Result<Json<LibraryAnswer>, AppErrors> {
     Ok(Json(
-        libraries::change_library(db, modules, admin.0.user_id, id, body).await?,
+        libraries::change_library(db, modules, switches, admin.0.user_id, id, body).await?,
     ))
 }
 
-/// `DELETE /api/v1/libraries/{id}`: 404 when no library has it.
+/// `DELETE /api/v1/libraries/{id}`: 404 when no library has it; 409 `library_has_directories`
+/// while a directory names it and its folders would go to another module.
 pub async fn delete_library(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
+    State(modules): State<Modules>,
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
-    libraries::delete_library(db, id).await?;
+    libraries::delete_library(db, modules, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
+    use axum::{http::StatusCode, Router};
 
     use crate::{
+        app_state::CoreState,
         db::Database,
-        models::LibraryMetadata,
-        routes::{api_routes::core_app, email_helper::Mailer},
-        test_support::{authorized, call, json, logged_in, TempDatabase},
+        models::{LibraryMetadata, LibraryType},
+        modules::{ModuleId, Modules},
+        routes::{
+            api_routes::{app, core_app},
+            email_helper::Mailer,
+        },
+        test_support::{authorized, call, json, logged_in, reader, TempDatabase},
     };
 
     const LIBRARIES: &str = "/api/v1/libraries";
+
+    /// The core's routes, books, comics and manga read by a module that adds nothing and serves no
+    /// routes.
+    fn app_reading(temp: &TempDatabase) -> Router {
+        let modules = Modules::new(vec![reader(
+            ModuleId::Books,
+            &[LibraryType::Books, LibraryType::Comics, LibraryType::Manga],
+        )])
+        .unwrap();
+        app(CoreState {
+            modules,
+            ..temp.core_state(Mailer::Disabled)
+        })
+    }
 
     fn stored(db: &Database) -> Vec<LibraryMetadata> {
         db.get_all_entries::<LibraryMetadata>()
@@ -83,10 +107,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_modules_a_library_is_answered_with_the_cores_fields_only() {
+    async fn a_library_of_a_module_that_adds_nothing_is_answered_with_the_cores_fields_only() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = core_app(temp.core_state(Mailer::Disabled));
+        let app = app_reading(&temp);
 
         let body = serde_json::json!({
             "name": " Manga ",
@@ -143,7 +167,7 @@ mod tests {
     async fn a_library_with_an_unknown_type_a_blank_name_or_no_change_is_refused() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = core_app(temp.core_state(Mailer::Disabled));
+        let app = app_reading(&temp);
         let create = |body: serde_json::Value| authorized("POST", LIBRARIES, &admin, Some(body));
 
         let (status, _, body) = call(
@@ -248,7 +272,7 @@ mod tests {
     async fn a_library_description_past_10_000_characters_answers_400() {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
-        let app = core_app(temp.core_state(Mailer::Disabled));
+        let app = app_reading(&temp);
         let body = serde_json::json!({ "name": "Manga", "library_type": "manga" });
         let (status, _, created) =
             call(&app, authorized("POST", LIBRARIES, &admin, Some(body))).await;
@@ -295,5 +319,57 @@ mod tests {
 
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
+    }
+
+    #[tokio::test]
+    async fn a_type_no_module_reads_and_a_library_whose_folders_would_change_hands_answer_409() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = app_reading(&temp);
+        let music = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Albums', 'music')",
+                    [],
+                )
+                .unwrap();
+                let library = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO directories (path, library_id) VALUES ('/media/music', ?1)",
+                    [library],
+                )
+                .unwrap();
+                Ok(library)
+            })
+            .unwrap();
+        let uri = format!("{LIBRARIES}/{music}");
+
+        for (method, uri, body, key) in [
+            (
+                "POST",
+                LIBRARIES,
+                Some(serde_json::json!({ "name": "Albums", "library_type": "music" })),
+                "module_off",
+            ),
+            (
+                "PATCH",
+                uri.as_str(),
+                Some(serde_json::json!({ "library_type": "books" })),
+                "library_has_directories",
+            ),
+            ("DELETE", uri.as_str(), None, "library_has_directories"),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, uri, &admin, body)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": key }),
+                "{method} {uri}"
+            );
+        }
+        let stored = stored(&temp.db);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].library_type, LibraryType::Music);
     }
 }

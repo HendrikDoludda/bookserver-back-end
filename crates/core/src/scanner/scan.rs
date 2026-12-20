@@ -20,7 +20,7 @@ use crate::{
     },
     db::Database,
     error_types::AppErrors,
-    modules::{ModuleId, Modules},
+    modules::{ModuleId, ModuleSwitches, Modules},
     scanner::{
         cover_image_retriever::{Covers, DEFAULT_IMAGE},
         heartbeat::Heartbeat,
@@ -61,8 +61,9 @@ impl ScanTarget {
     }
 }
 
-/// Scans the directories `scope` reads — never one added unscanned — through each module's
-/// scanner, one module after another in the registry's order, and answers their reports joined.
+/// Scans the directories `scope` reads — never one added unscanned — through the scanner of each
+/// module `switches` has on, one module after another in the registry's order, and answers their
+/// reports joined; a module switched off is handed nothing, and its rows still name their covers.
 /// Every scanner runs on every scan, also with no folder to read; a full scan then deletes the
 /// cover files no module names. `progress` hears each module's progress counted on from the
 /// modules' before it; a module's error ends the scan.
@@ -70,6 +71,7 @@ pub fn scan(
     db: &Database,
     covers: &Covers,
     modules: &Modules,
+    switches: &ModuleSwitches,
     scope: &ScanScope,
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
@@ -92,7 +94,7 @@ pub fn scan(
     let full = *scope == ScanScope::All;
     let mut report = ScanReport::default();
     let mut done = ScanProgress::default();
-    for module in modules.iter() {
+    for module in modules.iter().filter(|module| switches.is_on(module.id())) {
         let Some(scanner) = module.scanner() else {
             continue;
         };
@@ -159,12 +161,8 @@ fn module_of(
     library_types: &HashMap<i64, LibraryType>,
     modules: &Modules,
 ) -> Option<ModuleId> {
-    match directory.library_id.and_then(|id| library_types.get(&id)) {
-        Some(library_type) => modules.owner_of(*library_type).map(|module| module.id()),
-        // Every directory was books' before there were modules, and adding one without a library
-        // still makes it books'.
-        None => Some(ModuleId::Books),
-    }
+    let library_type = directory.library_id.and_then(|id| library_types.get(&id));
+    modules.reader_of(library_type.copied())
 }
 
 /// The folders `scope` reads, each with its directory. A folder in no directory is left out, and
@@ -414,6 +412,7 @@ mod tests {
             &temp.db,
             &covers,
             modules,
+            &ModuleSwitches::default(),
             scope,
             &Heartbeat::default(),
             &mut |_| {},
@@ -581,6 +580,7 @@ mod tests {
             &temp.db,
             &covers,
             &modules,
+            &ModuleSwitches::default(),
             &ScanScope::All,
             &Heartbeat::default(),
             &mut |step| heard.push(step),
@@ -738,6 +738,7 @@ mod tests {
                 &temp.db,
                 &covers,
                 &modules,
+                &ModuleSwitches::default(),
                 &scope,
                 &Heartbeat::default(),
                 &mut |_| {},
@@ -762,6 +763,54 @@ mod tests {
     }
 
     #[test]
+    fn a_module_switched_off_is_handed_nothing_and_its_rows_still_name_their_covers() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let modules = registered(
+            stub(ModuleId::Books, &[LibraryType::Books], &calls),
+            naming(
+                stub(ModuleId::Music, &[LibraryType::Comics], &calls),
+                &["album.png"],
+            ),
+            &calls,
+        );
+        let comics = add_library(&temp.db, LibraryType::Comics);
+        let books = add_library(&temp.db, LibraryType::Books);
+        add_directory(&temp.db, Path::new("/media/comics"), Some(comics), true);
+        let of_books = add_directory(&temp.db, Path::new("/media/books"), Some(books), true);
+        let covers = cover_folder(&temp, &["album.png", "orphan.png"]);
+        let switches = ModuleSwitches::default();
+        switches.set(ModuleId::Music, false);
+
+        scan(
+            &temp.db,
+            &covers,
+            &modules,
+            &switches,
+            &ScanScope::All,
+            &Heartbeat::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        let books_root = Path::new("/media/books");
+        assert_eq!(
+            *lock(&calls),
+            [(
+                ModuleId::Books,
+                vec![target(of_books, books_root, books_root)],
+                true
+            )],
+            "music's scanner isn't run"
+        );
+        assert_eq!(
+            files_in(&covers),
+            BTreeSet::from(["album.png", DEFAULT_IMAGE, "folder"].map(String::from)),
+            "music's cover stays, the one no module names goes"
+        );
+    }
+
+    #[test]
     fn a_module_failing_to_name_its_covers_leaves_every_cover_and_the_scan_answers() {
         let temp = TempDatabase::open();
         let calls = Calls::default();
@@ -779,6 +828,7 @@ mod tests {
             &temp.db,
             &covers,
             &registered(books, music, &calls),
+            &ModuleSwitches::default(),
             &ScanScope::All,
             &Heartbeat::default(),
             &mut |_| {},

@@ -6,11 +6,16 @@ use std::sync::Arc;
 use axum::Router;
 use bookserver_books::book_module::BooksModule;
 use bookserver_core::modules::{ModuleConflict, Modules};
+use bookserver_music::music_module::MusicModule;
 use bookserver_video::video_module::VideoModule;
 
-/// The modules compiled into the server.
+/// The modules compiled into the server, in the order their migrations and scanners run.
 pub fn server_modules(books: BooksModule, video: VideoModule) -> Result<Modules, ModuleConflict> {
-    Modules::new(vec![Arc::new(books), Arc::new(video)])
+    Modules::new(vec![
+        Arc::new(books),
+        Arc::new(MusicModule),
+        Arc::new(video),
+    ])
 }
 
 /// The whole app as the server builds it, for route tests: books' parts from `state`, and video
@@ -48,8 +53,8 @@ mod tests {
         app_state::CoreState,
         routes::{api_routes::app, email_helper::Mailer},
         test_support::{
-            add_session, authorized, bare, call, insert_user, json, logged_in, unix_now,
-            unused_port, TempDatabase,
+            add_session, authorized, bare, call, insert_user, json, logged_in, schema_trespasses,
+            unix_now, unused_port, TempDatabase,
         },
     };
 
@@ -170,6 +175,8 @@ mod tests {
         ("POST", "/api/v1/directories"),
         ("DELETE", "/api/v1/directories/1"),
         ("POST", "/api/v1/directories/1/scan"),
+        ("GET", "/api/v1/modules"),
+        ("PATCH", "/api/v1/modules/books"),
         ("GET", "/api/v1/email/settings"),
         ("PUT", "/api/v1/email/settings"),
         ("DELETE", "/api/v1/email/settings"),
@@ -374,23 +381,165 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_servers_modules_are_books_and_video_and_books_reads_every_library_type() {
-        use bookserver_books::{book_module::BooksModule, metadata::metadata_jobs::MetadataJobs};
-        use bookserver_core::{models::LibraryType, modules::ModuleId};
-        use bookserver_video::{routes::watch_rooms::WatchRooms, video_module::VideoModule};
+    /// The modules as `main` builds them, the metadata providers pointed at a closed port.
+    fn the_servers_modules() -> Modules {
+        use bookserver_books::metadata::metadata_jobs::MetadataJobs;
+        use bookserver_video::routes::watch_rooms::WatchRooms;
         let metadata = MetadataProviders::at(
             &format!("http://127.0.0.1:{}", unused_port()),
             Duration::from_secs(5),
         );
         let books = BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new());
-        let modules = super::server_modules(books, VideoModule::new(WatchRooms::new())).unwrap();
+        server_modules(books, VideoModule::new(WatchRooms::new())).unwrap()
+    }
+
+    #[test]
+    fn the_servers_modules_are_books_music_and_video_and_music_alone_reads_music_libraries() {
+        use bookserver_core::{models::LibraryType, modules::ModuleId};
+        let modules = the_servers_modules();
         let ids: Vec<ModuleId> = modules.iter().map(|module| module.id()).collect();
-        assert_eq!(ids, [ModuleId::Books, ModuleId::Video]);
+        assert_eq!(ids, [ModuleId::Books, ModuleId::Music, ModuleId::Video]);
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());
-            assert_eq!(owner, Some(ModuleId::Books), "{library_type:?}");
+            let expected = match library_type {
+                LibraryType::Music => ModuleId::Music,
+                _ => ModuleId::Books,
+            };
+            assert_eq!(owner, Some(expected), "{library_type:?}");
         }
+    }
+
+    #[test]
+    fn a_music_librarys_folder_is_never_read_by_books_scanner() {
+        use bookserver_books::test_support::BookFiles;
+        use bookserver_core::{
+            data_models::scan_model::ScanScope,
+            modules::ModuleSwitches,
+            scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan::scan},
+            test_support::{canonical, TempDir},
+        };
+        let temp = TempDatabase::open();
+        let files = TempDir::new();
+        let cbz: &[(&str, &[u8])] = &[("001.jpg", b"not a picture")];
+        files.write_cbz("Albums/Saga v01.cbz", cbz);
+        files.write_cbz("Comics/Saga v01.cbz", cbz);
+        let comics = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let directory_of = |library_type: &str, folder: &str| {
+                    conn.execute(
+                        "INSERT INTO library (library_name, library_type) VALUES (?1, ?1)",
+                        [library_type],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "INSERT INTO directories (path, library_id) \
+                         VALUES (?1, last_insert_rowid())",
+                        [canonical(&files.path().join(folder))],
+                    )
+                    .unwrap();
+                    conn.last_insert_rowid()
+                };
+                directory_of("music", "Albums");
+                Ok(directory_of("comics", "Comics"))
+            })
+            .unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
+
+        let report = scan(
+            &temp.db,
+            &covers,
+            &the_servers_modules(),
+            &ModuleSwitches::default(),
+            &ScanScope::All,
+            &Heartbeat::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(report.added, 1, "{report:?}");
+        let directories: Vec<i64> = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .prepare("SELECT directory_id FROM books")
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(directories, [comics], "the comics library's book alone");
+    }
+
+    #[test]
+    fn the_servers_modules_migrate_only_what_is_named_after_them() {
+        assert_eq!(
+            schema_trespasses(&the_servers_modules()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_module_switched_off_answers_as_one_not_compiled_in_and_on_again_as_before() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let library = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Manga', 'manga')",
+                    [],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let app = test_app(temp.state(Mailer::Disabled));
+        let switch = |name: &str, enabled: bool| {
+            authorized(
+                "PATCH",
+                &format!("/api/v1/modules/{name}"),
+                &admin,
+                Some(serde_json::json!({ "enabled": enabled })),
+            )
+        };
+        let books_and_video = [
+            ("GET", "/api/v1/series".to_string()),
+            ("GET", format!("/api/v1/libraries/{library}/series")),
+            ("GET", "/api/v1/watch_rooms/1".to_string()),
+            ("PUT", "/api/v1/watch_rooms".to_string()),
+        ];
+
+        for name in ["books", "video"] {
+            let (status, _, _) = call(&app, switch(name, false)).await;
+            assert_eq!(status, StatusCode::OK, "{name}");
+        }
+        for (method, uri) in &books_and_video {
+            let (status, _, body) = call(&app, authorized(method, uri, &admin, None)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
+        }
+        let (status, _, listed) =
+            call(&app, authorized("GET", "/api/v1/libraries", &admin, None)).await;
+        assert_eq!(status, StatusCode::OK, "the core's routes still answer");
+        assert_eq!(
+            json(&listed),
+            serde_json::json!([]),
+            "books' library is left out"
+        );
+
+        for name in ["books", "video"] {
+            call(&app, switch(name, true)).await;
+        }
+        let (status, _, _) = call(&app, authorized("GET", "/api/v1/series", &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, listed) = call(&app, authorized("GET", "/api/v1/libraries", &admin, None)).await;
+        assert_eq!(json(&listed)[0]["id"], library, "its rows stayed");
+        let (status, _, _) =
+            call(&app, authorized("PUT", "/api/v1/watch_rooms", &admin, None)).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
 
     #[tokio::test]

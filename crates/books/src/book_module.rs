@@ -111,6 +111,18 @@ impl FromRef<BooksState> for MetadataJobs {
     }
 }
 
+/// The types of library books reads.
+// Listed rather than `LibraryType::ALL`, which also holds the types other modules own.
+pub const LIBRARY_TYPES: &[LibraryType] = &[
+    LibraryType::Books,
+    LibraryType::Audiobooks,
+    LibraryType::Comics,
+    LibraryType::Manga,
+    LibraryType::Magazines,
+    LibraryType::Documents,
+    LibraryType::Others,
+];
+
 /// Books' routes, relative to `/api/v1`.
 fn books_routes() -> Router<BooksState> {
     Router::new()
@@ -238,17 +250,8 @@ impl Module for BooksModule {
         ModuleId::Books
     }
 
-    // Listed rather than `LibraryType::ALL`, which also holds the types other modules own.
     fn library_types(&self) -> &'static [LibraryType] {
-        &[
-            LibraryType::Books,
-            LibraryType::Audiobooks,
-            LibraryType::Comics,
-            LibraryType::Manga,
-            LibraryType::Magazines,
-            LibraryType::Documents,
-            LibraryType::Others,
-        ]
+        LIBRARY_TYPES
     }
 
     fn router(&self, core: &CoreState) -> Router {
@@ -338,7 +341,7 @@ mod tests {
     use bookserver_core::modules::Modules;
 
     #[test]
-    fn books_owns_every_library_type() {
+    fn books_owns_every_library_type_but_music() {
         let metadata = MetadataProviders::at(
             &format!("http://127.0.0.1:{}", unused_port()),
             Duration::from_secs(5),
@@ -347,8 +350,72 @@ mod tests {
         let modules = Modules::new(vec![Arc::new(books)]).unwrap();
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());
-            assert_eq!(owner, Some(ModuleId::Books), "{library_type:?}");
+            let expected = (library_type != LibraryType::Music).then_some(ModuleId::Books);
+            assert_eq!(owner, expected, "{library_type:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn books_routes_under_a_library_another_module_reads_answer_404() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let (music, series) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Albums', 'music')",
+                    [],
+                )
+                .unwrap();
+                let music = conn.last_insert_rowid();
+                conn.execute("INSERT INTO series (name) VALUES ('Saga')", [])
+                    .unwrap();
+                Ok((music, conn.last_insert_rowid()))
+            })
+            .unwrap();
+        let app = books_app(temp.state(Mailer::Disabled));
+        let under = |rest: &str| format!("/api/v1/libraries/{music}{rest}");
+
+        for (method, uri, body) in [
+            ("GET", under("/series"), None),
+            ("GET", under("/tags"), None),
+            ("GET", under("/authors"), None),
+            ("PUT", under(&format!("/series/{series}")), None),
+            ("DELETE", under(&format!("/series/{series}")), None),
+            (
+                "PUT",
+                under("/cover"),
+                Some(serde_json::json!({ "series_id": series })),
+            ),
+            ("DELETE", under("/cover"), None),
+            (
+                "PUT",
+                under("/reading_mode"),
+                Some(serde_json::json!({ "mode": "paged" })),
+            ),
+            ("DELETE", under("/reading_mode"), None),
+            ("POST", under("/metadata/scan"), None),
+            ("POST", under("/metadata/rematch"), None),
+        ] {
+            let (status, _, answer) = call(&app, authorized(method, &uri, &admin, body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(
+                json(&answer),
+                serde_json::json!({ "error": "not_found" }),
+                "{method} {uri}"
+            );
+        }
+        let linked: i64 = temp
+            .db
+            .setup_new_transaction(|conn| {
+                Ok(conn
+                    .query_row("SELECT COUNT(*) FROM library_elements", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(linked, 0, "the series is not put into the library");
     }
 
     #[tokio::test]
