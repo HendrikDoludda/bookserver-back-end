@@ -26,7 +26,7 @@ use bookserver_core::{
     data_models::scan_model::{ScanProgress, ScanReport, ScanScope},
     db::Database,
     error_types::AppErrors,
-    modules::{ModuleSwitches, Modules},
+    modules::{Module, ModuleSwitches, Modules},
     routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
     test_support::{unused_port, TempDatabase, TempDir},
@@ -58,15 +58,22 @@ impl BooksDatabase for TempDatabase {
     }
 }
 
-/// Books alone, its providers at a port nothing listens on, for tests that call the core's
-/// library code with books' part.
-pub fn books_modules() -> Modules {
+/// Books, its providers at a port nothing listens on.
+pub fn books_module() -> Arc<dyn Module> {
     let metadata = MetadataProviders::at(
         &format!("http://127.0.0.1:{}", unused_port()),
         Duration::from_secs(5),
     );
-    let books = BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new());
-    Modules::new(vec![Arc::new(books)]).expect("books registers")
+    Arc::new(BooksModule::new(
+        test_provider_keys(),
+        metadata,
+        MetadataJobs::new(),
+    ))
+}
+
+/// Books alone ([`books_module`]), for tests that call the core's library code with books' part.
+pub fn books_modules() -> Modules {
+    Modules::new(vec![books_module()]).expect("books registers")
 }
 
 /// The core's scan of `scope`, books registered: how books' scanner tests run a scan.

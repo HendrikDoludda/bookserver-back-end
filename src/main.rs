@@ -1,15 +1,19 @@
 use anyhow::Context;
-use bookserver_backend::server::server_modules;
-use bookserver_books::book_module::BooksModule;
-use bookserver_books::database_related_scripts::db_metadata;
-use bookserver_books::metadata::contact::Contact;
-use bookserver_books::metadata::metadata_jobs::MetadataJobs;
-use bookserver_books::metadata::provider_keys::ProviderKeyCipher;
-use bookserver_books::metadata::MetadataProviders;
-use bookserver_books::routes::uploads;
-use bookserver_books::scanner::pdfium::bind_pdfium;
+use bookserver_backend::server::{server_modules, BuiltModules};
+#[cfg(feature = "books")]
+use bookserver_books::{
+    book_module::BooksModule,
+    database_related_scripts::db_metadata,
+    metadata::{
+        contact::Contact, metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher,
+        MetadataProviders,
+    },
+    routes::uploads,
+    scanner::pdfium::bind_pdfium,
+};
 use bookserver_core::app_state::CoreState;
 use bookserver_core::config;
+#[cfg(feature = "books")]
 use bookserver_core::database_related_scripts::db::checked_unix_time;
 use bookserver_core::database_related_scripts::db_email_settings;
 use bookserver_core::database_related_scripts::db_users;
@@ -28,10 +32,12 @@ use bookserver_core::routes::totp_cipher::TotpCipher;
 use bookserver_core::scanner::cover_image_retriever::Covers;
 use bookserver_core::scanner::folder_watch::FolderWatch;
 use bookserver_core::scanner::scan_jobs::ScanJobs;
-use bookserver_video::routes::watch_rooms::{self, WatchRooms};
-use bookserver_video::video_module::VideoModule;
+#[cfg(feature = "video")]
+use bookserver_video::{
+    routes::watch_rooms::{self, WatchRooms},
+    video_module::VideoModule,
+};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -69,31 +75,53 @@ async fn main() -> anyhow::Result<()> {
     let secrets = config::load_or_create_secrets(&data).context("Failed to load secrets.toml")?;
     let signing_key = secrets.signing_key()?;
     let totp_cipher = TotpCipher::from_signing_key(&signing_key);
-    let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
 
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
-    let metadata_contact = bookserver_books::metadata::contact::get_metadata_contact()
-        .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
 
     // The modules are built before the database opens, which runs their migrations too; the
     // contact set in the app is read into the providers' contact once it is open.
-    let contact = Contact::new(metadata_contact, None);
-    let metadata = MetadataProviders::new(contact.clone(), provider_keys.clone())
-        .context("Failed to set up the HTTP client for the metadata providers")?;
-    let watch_rooms = WatchRooms::new();
-    tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
-    let modules = server_modules(
-        BooksModule::new(provider_keys, metadata, MetadataJobs::new())
-            .with_pdfium(bind_pdfium().map(Arc::new)),
-        VideoModule::new(watch_rooms),
-    )
+    #[cfg(feature = "books")]
+    let (books, contact) = {
+        let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
+        let metadata_contact = bookserver_books::metadata::contact::get_metadata_contact()
+            .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
+        let contact = Contact::new(metadata_contact, None);
+        let metadata = MetadataProviders::new(contact.clone(), provider_keys.clone())
+            .context("Failed to set up the HTTP client for the metadata providers")?;
+        let books = BooksModule::new(provider_keys, metadata, MetadataJobs::new())
+            .with_pdfium(bind_pdfium().map(Arc::new));
+        (books, contact)
+    };
+    #[cfg(feature = "video")]
+    let video = {
+        let watch_rooms = WatchRooms::new();
+        tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
+        VideoModule::new(watch_rooms)
+    };
+    let modules = server_modules(BuiltModules {
+        #[cfg(feature = "books")]
+        books,
+        #[cfg(feature = "video")]
+        video,
+    })
     .context("The compiled-in modules conflict")?;
+    tracing::info!(
+        "Modules compiled in: {}",
+        modules
+            .iter()
+            .map(|module| module.id().as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     let db = Arc::new(
         Database::in_folder(&data, &modules).context("Failed to initialize the database")?,
     );
-    let started = checked_unix_time(SystemTime::now()).unwrap_or_default();
-    tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
+    #[cfg(feature = "books")]
+    {
+        let started = checked_unix_time(std::time::SystemTime::now()).unwrap_or_default();
+        tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
+    }
     if email
         .as_ref()
         .is_some_and(|email| email.tls == SmtpTls::Off)
@@ -133,11 +161,14 @@ async fn main() -> anyhow::Result<()> {
     let covers = Covers::in_folder(&data.join("covers"))
         .context("Failed to create the cover folder in the data folder")?;
 
-    let contact_in_app = Arc::clone(&db)
-        .read(|conn| Ok(db_metadata::stored_contact(conn)?))
-        .await
-        .context("Failed to read the metadata contact set in the app")?;
-    contact.set_in_app(contact_in_app);
+    #[cfg(feature = "books")]
+    {
+        let contact_in_app = Arc::clone(&db)
+            .read(|conn| Ok(db_metadata::stored_contact(conn)?))
+            .await
+            .context("Failed to read the metadata contact set in the app")?;
+        contact.set_in_app(contact_in_app);
+    }
 
     let auth_limits = AuthLimits::new(AUTH_PACE);
     tokio::spawn(auth_limits.clone().sweep_every(SWEEP_INTERVAL));

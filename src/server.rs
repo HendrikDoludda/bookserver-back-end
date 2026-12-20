@@ -2,25 +2,47 @@
 
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "books", feature = "music", feature = "video"))]
 use axum::Router;
+#[cfg(feature = "books")]
 use bookserver_books::book_module::BooksModule;
-use bookserver_core::modules::{ModuleConflict, Modules};
+use bookserver_core::modules::{Module, ModuleConflict, Modules};
+#[cfg(feature = "music")]
 use bookserver_music::music_module::MusicModule;
+#[cfg(feature = "video")]
 use bookserver_video::video_module::VideoModule;
 
-/// The modules compiled into the server, in the order their migrations and scanners run.
-pub fn server_modules(books: BooksModule, video: VideoModule) -> Result<Modules, ModuleConflict> {
-    Modules::new(vec![
+/// The modules compiled into the server that are built with parts of their own.
+pub struct BuiltModules {
+    #[cfg(feature = "books")]
+    pub books: BooksModule,
+    #[cfg(feature = "video")]
+    pub video: VideoModule,
+}
+
+/// The modules compiled into the server, each behind its Cargo feature, in the order their
+/// migrations and scanners run.
+pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
+    let BuiltModules {
+        #[cfg(feature = "books")]
+        books,
+        #[cfg(feature = "video")]
+        video,
+    } = built;
+    let modules: Vec<Arc<dyn Module>> = vec![
+        #[cfg(feature = "books")]
         Arc::new(books),
+        #[cfg(feature = "music")]
         Arc::new(MusicModule),
+        #[cfg(feature = "video")]
         Arc::new(video),
-    ])
+    ];
+    Modules::new(modules)
 }
 
 /// The whole app as the server builds it, for route tests: books' parts from `state`, and video
 /// with rooms of its own.
-#[cfg(test)]
+#[cfg(all(test, feature = "books", feature = "music", feature = "video"))]
 pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Router {
     use bookserver_books::book_module::BooksState;
     use bookserver_core::{app_state::CoreState, routes::api_routes::app};
@@ -31,30 +53,72 @@ pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Rout
         metadata,
         metadata_jobs,
     } = state;
-    let books = BooksModule::new(provider_keys, metadata, metadata_jobs);
-    let modules = server_modules(books, VideoModule::new(WatchRooms::new()))
-        .expect("the server's modules register");
+    let built = BuiltModules {
+        books: BooksModule::new(provider_keys, metadata, metadata_jobs),
+        video: VideoModule::new(WatchRooms::new()),
+    };
+    let modules = server_modules(built).expect("the server's modules register");
     app(CoreState { modules, ..core })
 }
 
+/// The modules compiled in as `main` builds them, the metadata providers pointed at a closed port.
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
+fn built_for_tests() -> BuiltModules {
+    BuiltModules {
+        #[cfg(feature = "books")]
+        books: {
+            use bookserver_books::{
+                metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
+                test_support::test_provider_keys,
+            };
+            use bookserver_core::test_support::unused_port;
+            let metadata = MetadataProviders::at(
+                &format!("http://127.0.0.1:{}", unused_port()),
+                std::time::Duration::from_secs(5),
+            );
+            BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new())
+        },
+        #[cfg(feature = "video")]
+        video: VideoModule::new(bookserver_video::routes::watch_rooms::WatchRooms::new()),
+    }
+}
 
+#[cfg(test)]
+mod registered {
+    use bookserver_core::modules::ModuleId;
+
+    use super::*;
+
+    #[test]
+    fn the_server_registers_exactly_the_modules_compiled_in() {
+        let modules = server_modules(built_for_tests()).expect("the server's modules register");
+
+        let compiled_in = [
+            (cfg!(feature = "books"), ModuleId::Books),
+            (cfg!(feature = "music"), ModuleId::Music),
+            (cfg!(feature = "video"), ModuleId::Video),
+        ];
+        let expected: Vec<ModuleId> = compiled_in
+            .into_iter()
+            .filter_map(|(on, id)| on.then_some(id))
+            .collect();
+        let ids: Vec<ModuleId> = modules.iter().map(|module| module.id()).collect();
+        assert_eq!(ids, expected);
+    }
+}
+
+#[cfg(all(test, feature = "books", feature = "music", feature = "video"))]
+mod tests {
     use axum::http::StatusCode;
 
     use super::*;
-    use bookserver_books::{
-        book_module::BooksState,
-        metadata::MetadataProviders,
-        test_support::{test_provider_keys, BooksDatabase},
-    };
+    use bookserver_books::{book_module::BooksState, test_support::BooksDatabase};
     use bookserver_core::{
         app_state::CoreState,
         routes::{api_routes::app, email_helper::Mailer},
         test_support::{
             add_session, authorized, bare, call, insert_user, json, logged_in, schema_trespasses,
-            unix_now, unused_port, TempDatabase,
+            unix_now, TempDatabase,
         },
     };
 
@@ -381,16 +445,8 @@ mod tests {
         }
     }
 
-    /// The modules as `main` builds them, the metadata providers pointed at a closed port.
     fn the_servers_modules() -> Modules {
-        use bookserver_books::metadata::metadata_jobs::MetadataJobs;
-        use bookserver_video::routes::watch_rooms::WatchRooms;
-        let metadata = MetadataProviders::at(
-            &format!("http://127.0.0.1:{}", unused_port()),
-            Duration::from_secs(5),
-        );
-        let books = BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new());
-        server_modules(books, VideoModule::new(WatchRooms::new())).unwrap()
+        server_modules(built_for_tests()).unwrap()
     }
 
     #[test]

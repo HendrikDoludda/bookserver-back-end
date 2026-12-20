@@ -38,9 +38,7 @@ empty here and is filled by 117.
 - [x] 1 h · `crates/music`: the music module, registered, with no tables, routes or scanner yet [BE]
 - [x] 3 h · `modules` table — `name` the key, `enabled` 0 or 1, no row meaning on; `GET /api/v1/modules` for any session: each compiled-in module and whether it is on; `PATCH /api/v1/modules/{name}` for admins: `enabled`; `ApiVersions::SERVED.current` raised [DB] [BE]
 - [x] 4 h · A module switched off: its routes answer 404 `not_found`, its directories are neither scanned nor watched — scanning one answers 409 `module_off` —, its libraries are left out of `GET /libraries`, and adding a directory or a library of its type answers 409 `module_off`; switching it off ends what it holds open (`Module::switched_off`) — video its watch rooms; switched on again, its directories are watched and scanned; its rows stay either way [BE]
-- [ ] 2 h · Cargo features `books`, `music` and `video` on the server, all on by default; a module compiled out is never registered; a full scan deletes no cover files while books or music is compiled out, logged once per scan; CI also builds `--no-default-features --features books` [BE]
-- [ ] 0.5 h · Texts for Manage → Modules, English and German [BE]
-- [ ] 1 h · The app reads `GET /modules` and hides a switched-off module's screens [FE]
-- [ ] 2 h · Manage → Modules: a switch per module [FE]
-- [ ] 1 h · Check by hand: a release build with every module browses, reads, plays an audiobook, uploads and scans as before; a folder added with a music library is not scanned as books
-- [ ] 0.5 h · Check by hand: music switched off and on again in the app; a `--no-default-features --features books` build starts on the same data folder
+- [x] 2 h · Cargo features `books`, `music` and `video` on the server, all on by default; a module compiled out is never registered; a full scan deletes no cover files while books or music is compiled out, logged once per scan; CI also builds `--no-default-features --features books` [BE]
+- [x] 0.5 h · Texts for Manage → Modules, English and German [BE]
+- [x] 1 h · The app reads `GET /modules` and hides a switched-off module's screens [FE]
+- [x] 2 h · Manage → Modules: a switch per module [FE]

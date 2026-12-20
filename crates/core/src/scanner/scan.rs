@@ -65,7 +65,8 @@ impl ScanTarget {
 /// module `switches` has on, one module after another in the registry's order, and answers their
 /// reports joined; a module switched off is handed nothing, and its rows still name their covers.
 /// Every scanner runs on every scan, also with no folder to read; a full scan then deletes the
-/// cover files no module names. `progress` hears each module's progress counted on from the
+/// cover files no module names — unless a module whose rows name covers isn't compiled in
+/// (`ModuleId::names_covers`). `progress` hears each module's progress counted on from the
 /// modules' before it; a module's error ends the scan.
 pub fn scan(
     db: &Database,
@@ -112,10 +113,18 @@ pub fn scan(
         report.join(part);
     }
     if full {
-        match remove_unnamed_covers(db, covers, modules, heartbeat) {
-            Ok(0) => {}
-            Ok(removed) => info!("{removed} cover files no module's rows named were deleted"),
-            Err(error) => warn!("the cover folder couldn't be tidied: {error}"),
+        let unknown = ModuleId::ALL
+            .into_iter()
+            .find(|id| id.names_covers() && modules.get(*id).is_none());
+        match unknown {
+            Some(id) => info!(
+                "The cover folder isn't tidied: {id} isn't compiled in, so the covers its rows name are unknown"
+            ),
+            None => match remove_unnamed_covers(db, covers, modules, heartbeat) {
+                Ok(0) => {}
+                Ok(removed) => info!("{removed} cover files no module's rows named were deleted"),
+                Err(error) => warn!("the cover folder couldn't be tidied: {error}"),
+            },
         }
     }
     Ok(report)
@@ -807,6 +816,50 @@ mod tests {
             files_in(&covers),
             BTreeSet::from(["album.png", DEFAULT_IMAGE, "folder"].map(String::from)),
             "music's cover stays, the one no module names goes"
+        );
+    }
+
+    #[test]
+    fn a_full_scan_tidies_no_cover_while_a_module_that_names_covers_is_compiled_out() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let covers = cover_folder(&temp, &["book.png", "orphan.png"]);
+        let books = || {
+            naming(
+                stub(ModuleId::Books, &[LibraryType::Books], &calls),
+                &["book.png"],
+            )
+        };
+        let video = || Stub {
+            scans: false,
+            ..stub(ModuleId::Video, &[LibraryType::Magazines], &calls)
+        };
+        let music = || stub(ModuleId::Music, &[LibraryType::Comics], &calls);
+        let full_scan = |modules: Vec<Arc<dyn Module>>| {
+            let modules = Modules::new(modules).expect("the stubs register");
+            scan(
+                &temp.db,
+                &covers,
+                &modules,
+                &ModuleSwitches::default(),
+                &ScanScope::All,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap()
+        };
+        let every_file = files_in(&covers);
+
+        full_scan(vec![Arc::new(books()), Arc::new(video())]);
+        assert_eq!(files_in(&covers), every_file, "without music");
+        full_scan(vec![Arc::new(music()), Arc::new(video())]);
+        assert_eq!(files_in(&covers), every_file, "without books");
+
+        full_scan(vec![Arc::new(books()), Arc::new(music())]);
+        assert_eq!(
+            files_in(&covers),
+            BTreeSet::from(["book.png", DEFAULT_IMAGE, "folder"].map(String::from)),
+            "video names no cover"
         );
     }
 

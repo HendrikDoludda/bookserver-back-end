@@ -1378,13 +1378,15 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
-    use crate::test_support::scan_with_books;
+    use crate::test_support::{books_module, scan_with_books};
     use crate::test_support::{package_document, BookFiles};
     use bookserver_audio::test_support::{Silence, Tagging};
     use bookserver_core::data_models::models::{LibraryMetadata, LibraryType};
     use bookserver_core::data_models::scan_model::{ScanMeasures, ScanScope};
     use bookserver_core::error_types::ScanError;
+    use bookserver_core::modules::{ModuleId, ModuleSwitches, Modules};
     use bookserver_core::scanner::cover_image_retriever::DEFAULT_IMAGE;
+    use bookserver_core::test_support::reader;
     use bookserver_core::test_support::{TempDatabase, TempDir};
     use lofty::{picture::PictureType, tag::ItemKey};
 
@@ -3925,7 +3927,18 @@ mod tests {
             "a directory scan tidies nothing"
         );
 
-        scan_all(&temp.db, &covers);
+        // Music as well: a full scan deletes no cover while a module that names covers is missing.
+        let modules = Modules::new(vec![books_module(), reader(ModuleId::Music, &[])]).unwrap();
+        bookserver_core::scanner::scan::scan(
+            &temp.db,
+            &covers,
+            &modules,
+            &ModuleSwitches::default(),
+            &ScanScope::All,
+            &Heartbeat::default(),
+            &mut |_| {},
+        )
+        .unwrap();
 
         let book_cover = stored_cover(&temp.db, &book).expect("a cover");
         for kept in [

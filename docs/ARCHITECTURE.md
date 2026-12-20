@@ -54,9 +54,9 @@
 - `crates/video/src/data_models/` — video's bodies (`watch_room_model.rs`).
 
 ### The server: the root package (`bookserver_backend`)
-- `src/main.rs` — entry point: tracing, database, the modules' switches, scan jobs, the watch of the directories of the modules switched on, `start_server`.
+- `src/main.rs` — entry point: tracing, the parts of each module compiled in, database, the modules' switches, scan jobs, the watch of the directories of the modules switched on, `start_server`.
 - `src/lib.rs` — module declarations.
-- `src/server.rs` — the server as it is built: `server_modules`, the modules compiled into it, and the tests of the whole of it (`test_app`).
+- `src/server.rs` — the server as it is built: `server_modules`, the modules compiled into it, each behind its Cargo feature, and the tests of the whole of it (`test_app`).
 - `src/error_keys.rs` — tests only: the English error texts are exactly the keys every module's errors answer.
 
 ## API
@@ -250,13 +250,14 @@
 - A module's fields on a core table are a model of its own on that table (`BookLibraryMetadata` on `library`): the core's model inserts and deletes the row, the module's only reads and updates its own columns — it has no `Delete`, which removing a row by id (`Database::remove_entry`) requires.
 - A module adds its part to every answer about a library through `Module::library_fields`, and checks and stores its part of a change through `Module::change_library`, in the core's transaction; the core's fields win a name both send.
 - A scan hands each module with a scanner (`Module::scanner`) the folders of its directories — a directory's module is its library type's, books' when it has no library (`Modules::reader_of`) —, one module after another and every scanner on every scan; their reports and progress add up.
-- A module names the cover files its rows hold through `Module::cover_names`; a full scan deletes every other file in the cover folder but the fallback cover.
+- A module names the cover files its rows hold through `Module::cover_names`; a full scan deletes every other file in the cover folder but the fallback cover — none while a module whose rows name covers (`ModuleId::names_covers`) isn't compiled in.
 - Removing a directory asks every module to remove its rows of it (`Module::removing_directory`), in the core's transaction before the directory's row goes.
 - An admin switches a compiled-in module off and on (`PATCH /modules/{name}`): stored in `modules` — no row is on — and held in `ModuleSwitches`, changed after the commit, one change at a time; a row of a module not compiled in stays, unread.
 - A module switched off answers as one not compiled in: its routes 404 `not_found` whatever the method (`while_on`), its libraries are left out of `GET /libraries`, and a directory books reads without a library is not added while books is off — 409 `module_off`.
 - A module switched off is handed no folder by a scan, and its directories are not watched (`watched_directories`); scanning one alone answers 409 `module_off`; its rows stay, and still name their covers.
 - Switching a module off tells it (`Module::switched_off`) — video ends its watch rooms; switched on again, its directories are watched and a scan of them queued.
 - A module's own schema changes are its `Module::migrations`, numbered from 1 and run after the core's, module by module in the registry's order, each in its own transaction; what they add is named `<module>_…`, and they change nothing of the core's (`schema_trespasses`, run on the server's modules in `server.rs`).
+- A module is compiled into the server through the server's Cargo feature of its name — `books`, `music`, `video`, all on by default — and `server_modules` registers only those; the server's whole-app tests need all three.
 - Audio code a module shares with another lives in the audio crate, `bookserver_audio` (`crates/audio`), which depends on nothing of the server's.
 - Per-user data references `users.id` through a declared foreign key, in the one SQLite database.
 - Format-specific behaviour — filename parsing, cover extraction, reading positions — is chosen by `LibraryType` / `BookFormat` in one place, never spread through core.

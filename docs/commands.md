@@ -6,6 +6,7 @@ The database paths are the macOS default data folder; with `DATA_DIR` set, use t
 |---|---|---|
 | `cargo check` | Type-check without building | no |
 | `cargo build` | Build the server | no |
+| `cargo build --no-default-features --features books` | Build the server with only the modules named — any of `books`, `music` and `video`, comma-separated; a plain `cargo build` has all three | no |
 | `cargo test --workspace` | Run the automated tests of every crate | no |
 | `cargo clippy --workspace --all-targets` | Lint every crate, its tests included | no |
 | `cargo fmt` | Format the code | no |
