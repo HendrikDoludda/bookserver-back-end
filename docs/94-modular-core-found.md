@@ -1,1 +1,0 @@
-- `src/routes/api_routes.rs` `BOOKS_GUARDED_ROUTES` · leaves out `GET /libraries/{id}/tags`, `GET /libraries/{id}/authors` and `GET /series/{id}` · the session and ownership tests never check them; all three take `AuthSession` today, so it is a test gap, not an open route

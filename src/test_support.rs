@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::{
-    body::Body,
+    body::{to_bytes, Body},
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
     Router,
@@ -42,7 +42,8 @@ use crate::{
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     models::{EmailConfig, SmtpTls},
     routes::{
-        auth::hash_token,
+        api_routes::core_app,
+        auth::{hash_secret, hash_token},
         email_helper::{EmailInformation, Mailer},
         email_settings::MailSettings,
         rate_limit::AuthLimits,
@@ -934,4 +935,254 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// The core alone's answer to `request`, on a database of its own.
+pub async fn core_answer(request: Request<Body>) -> (StatusCode, serde_json::Value) {
+    let temp = TempDatabase::open();
+    let app = core_app(temp.core_state(Mailer::Disabled));
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+pub fn bare(method: &str, uri: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// A new user with this role (`"admin"` or `"member"`) and a live session; answers the
+/// session token.
+pub fn logged_in(temp: &TempDatabase, username: &str, role: &str) -> String {
+    let user = temp
+        .db
+        .setup_new_transaction(|conn| {
+            let user = insert_user(conn, username);
+            conn.execute(
+                "UPDATE users SET role = ?1 WHERE id = ?2",
+                rusqlite::params![role, user],
+            )
+            .unwrap();
+            Ok(user)
+        })
+        .unwrap();
+    let token = format!("{username}-session");
+    add_session(
+        temp,
+        user,
+        "device",
+        &token,
+        &format!("{username}-refresh"),
+        unix_now() + 600,
+    );
+    token
+}
+
+/// A series with plain SQL, as the scanner leaves one; answers its id.
+pub fn scanned_series(temp: &TempDatabase, name: &str) -> i64 {
+    temp.db
+        .setup_new_transaction(|conn| {
+            conn.execute("INSERT INTO series (name) VALUES (?1)", [name])
+                .unwrap();
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
+}
+
+/// A book of `series` with plain SQL, as the scanner writes one.
+pub fn scanned_book(temp: &TempDatabase, series: i64, file_path: &str) {
+    temp.db
+        .setup_new_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO books (title, author, format, language, tags, file_path, series) \
+                 VALUES ('Berserk', 'Unknown Author', 'cbz', 'Unknown', '', ?1, ?2)",
+                rusqlite::params![file_path, series],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// `path` canonical, as a directory stores it.
+pub fn canonical(path: &std::path::Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn post_json(uri: &str, body: serde_json::Value) -> Request<Body> {
+    Request::post(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// A request to a route behind `AuthSession` that answers 200 for any live session.
+pub fn guarded(authorization: Option<&str>) -> Request<Body> {
+    let mut request = Request::get("/api/v1/account/totp");
+    if let Some(value) = authorization {
+        request = request.header("authorization", value);
+    }
+    request.body(Body::empty()).unwrap()
+}
+
+pub fn post_with_bearer(uri: &str, token: &str) -> Request<Body> {
+    Request::post(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// A sign-up body that carries the setup code; only the first account needs it.
+pub fn sign_up_body(username: &str, email: &str) -> serde_json::Value {
+    serde_json::json!({
+        "email": email,
+        "username": username,
+        "password": "correct horse battery",
+        "password_repeat": "correct horse battery",
+        "device_name": "phone",
+        "platform": "ios",
+        "setup_code": TEST_SETUP_CODE,
+    })
+}
+
+/// The id of the account `username`.
+pub fn id_of(temp: &TempDatabase, username: &str) -> i64 {
+    let username = username.to_string();
+    temp.db
+        .read_now(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT id FROM users WHERE username = ?1",
+                    [username],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap()
+}
+
+/// Gives `username` the password `password` and a verified email, so they can log in.
+pub async fn with_password(temp: &TempDatabase, username: &str, password: &str) {
+    let hash = crate::routes::auth::hash_secret(password.to_string())
+        .await
+        .unwrap();
+    let username = username.to_string();
+    temp.db
+        .setup_new_transaction(move |conn| {
+            conn.execute(
+                "UPDATE users SET password_hash = ?1, email_verified = 1 WHERE username = ?2",
+                rusqlite::params![hash, username],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+
+pub async fn sign_in_with(
+    app: &Router,
+    username: &str,
+    password: &str,
+) -> (StatusCode, serde_json::Value) {
+    let (status, _, body) = call(
+        app,
+        post_json(
+            "/api/v1/auth/login",
+            serde_json::json!({
+                "username_or_email": username,
+                "password": password,
+                "device_name": "phone",
+                "platform": "ios",
+            }),
+        ),
+    )
+    .await;
+    (status, json(&body))
+}
+
+pub async fn add_alice_with_password(temp: &TempDatabase) {
+    let hash = hash_secret("correct horse battery".to_string())
+        .await
+        .unwrap();
+    temp.db
+        .setup_new_transaction(move |conn| {
+            conn.execute(
+                "INSERT INTO users (username, password_hash, email, email_verified) \
+                 VALUES ('alice', ?1, 'alice@example.com', 1)",
+                [hash],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+
+pub fn log_in_as_alice() -> Request<Body> {
+    post_json(
+        "/api/v1/auth/login",
+        serde_json::json!({
+            "username_or_email": "alice",
+            "password": "correct horse battery",
+            "device_name": "phone",
+            "platform": "ios",
+        }),
+    )
+}
+
+/// Switches 2FA on over HTTP; answers the authenticator app and the recovery codes.
+pub async fn enroll_over_http(app: &Router, session: &str) -> (totp_rs::Totp, Vec<String>) {
+    let (_, _, body) = call(
+        app,
+        authorized("POST", "/api/v1/account/totp", session, None),
+    )
+    .await;
+    let authenticator = totp_rs::Builder::new()
+        .with_secret(
+            totp_rs::Secret::try_from_base32(json(&body)["secret_base32"].as_str().unwrap())
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let confirmation = serde_json::json!({
+        "code": authenticator.generate_current().to_string(),
+        "password": "correct horse battery",
+    });
+    let (status, _, body) = call(
+        app,
+        authorized(
+            "POST",
+            "/api/v1/account/totp/confirm",
+            session,
+            Some(confirmation),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let codes = serde_json::from_value(json(&body)["recovery_codes"].clone()).unwrap();
+    (authenticator, codes)
+}
+
+/// Logs Alice in with her password; answers the challenge token of the code step.
+pub async fn challenge_token(app: &Router) -> String {
+    let (status, _, body) = call(app, log_in_as_alice()).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json(&body);
+    assert_eq!(body["status"], "totp_required");
+    body["challenge_token"].as_str().unwrap().to_string()
+}
+
+/// `request` as it reaches the router from the client at `address`, as `serve` tells it.
+pub fn from_client(mut request: Request<Body>, address: &str) -> Request<Body> {
+    let address: std::net::SocketAddr = address.parse().unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(address));
+    request
 }

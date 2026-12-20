@@ -295,3 +295,164 @@ where
         Ok(AuthTOTPLoginSession(challenge))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+
+    use crate::{
+        routes::email_helper::Mailer,
+        test_support::{add_session, call, insert_user, json, unix_now, TempDatabase},
+    };
+
+    use crate::routes::api_routes::core_app;
+    use crate::test_support::{core_answer, guarded};
+
+    #[tokio::test]
+    async fn a_guarded_route_without_a_session_answers_401_json() {
+        let (status, body) = core_answer(guarded(None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, serde_json::json!({ "error": "unauthorized" }));
+    }
+
+    #[tokio::test]
+    async fn a_body_that_cannot_be_read_answers_400_json() {
+        let temp = TempDatabase::open();
+        let app = core_app(temp.core_state(Mailer::Disabled));
+        let login = |content_type: Option<&str>, body: &str| {
+            let mut request = Request::post("/api/v1/auth/login");
+            if let Some(content_type) = content_type {
+                request = request.header("content-type", content_type);
+            }
+            request.body(Body::from(body.to_string())).unwrap()
+        };
+        let json_type = Some("application/json");
+
+        for (label, request) in [
+            (
+                "malformed JSON",
+                login(json_type, r#"{"username_or_email":"#),
+            ),
+            ("an empty body", login(json_type, "")),
+            (
+                "a missing field",
+                login(json_type, r#"{"username_or_email":"alice"}"#),
+            ),
+            (
+                "a wrong field type",
+                login(
+                    json_type,
+                    r#"{"username_or_email":"alice","password":123456,"device_name":"phone","platform":"ios"}"#,
+                ),
+            ),
+            (
+                "no content type",
+                login(
+                    None,
+                    r#"{"username_or_email":"alice","password":"correct horse battery","device_name":"phone","platform":"ios"}"#,
+                ),
+            ),
+        ] {
+            let (status, _, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{label}");
+            // Exactly the key: the parse error, which can quote the sent value, stays out.
+            assert_eq!(
+                json(&body),
+                serde_json::json!({ "error": "invalid_request" }),
+                "{label}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guarded_route_reads_its_body_only_after_the_session() {
+        let temp = TempDatabase::open();
+        let user = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
+            .unwrap();
+        add_session(
+            &temp,
+            user,
+            "d1",
+            "session-1",
+            "refresh-1",
+            unix_now() + 600,
+        );
+        let app = core_app(temp.core_state(Mailer::Disabled));
+        let broken_body = |token: Option<&str>| {
+            let mut request = Request::post("/api/v1/account/totp/confirm")
+                .header("content-type", "application/json");
+            if let Some(token) = token {
+                request = request.header("authorization", format!("Bearer {token}"));
+            }
+            request.body(Body::from(r#"{"code":"#)).unwrap()
+        };
+
+        let (status, _, _) = call(&app, broken_body(None)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "no session, no body reading"
+        );
+
+        let (status, _, body) = call(&app, broken_body(Some("session-1"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "error": "invalid_request" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guarded_route_accepts_only_a_live_bearer_session_token() {
+        let temp = TempDatabase::open();
+        let user = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
+            .unwrap();
+        add_session(
+            &temp,
+            user,
+            "d1",
+            "live-token",
+            "live-refresh",
+            unix_now() + 600,
+        );
+        add_session(
+            &temp,
+            user,
+            "d2",
+            "old-token",
+            "old-refresh",
+            unix_now() - 1,
+        );
+        let app = core_app(temp.core_state(Mailer::Disabled));
+
+        for accepted in ["Bearer live-token", "bearer live-token"] {
+            let (status, _, _) = call(&app, guarded(Some(accepted))).await;
+            assert_eq!(status, StatusCode::OK, "{accepted}");
+        }
+
+        let mut refusals = Vec::new();
+        for refused in [
+            None,
+            Some("Basic live-token"),
+            Some("Bearer "),
+            Some("Bearer unknown"),
+            Some("Bearer old-token"),
+            Some("Bearer live-refresh"),
+        ] {
+            let (status, _, body) = call(&app, guarded(refused)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused:?}");
+            refusals.push(body);
+        }
+        assert!(
+            refusals.windows(2).all(|pair| pair[0] == pair[1]),
+            "every refusal must look the same"
+        );
+    }
+}

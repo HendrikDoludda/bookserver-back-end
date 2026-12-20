@@ -237,15 +237,40 @@ impl Module for BooksModule {
     }
 }
 
+/// The core with books alone, as books' route tests call it.
+#[cfg(test)]
+pub(crate) fn books_app(state: BooksState) -> Router {
+    let BooksState {
+        core,
+        provider_keys,
+        metadata,
+        metadata_jobs,
+    } = state;
+    let books = BooksModule::new(provider_keys, metadata, metadata_jobs);
+    let modules = crate::modules::Modules::new(vec![Arc::new(books)]).expect("books registers");
+    crate::routes::api_routes::app(core, &modules)
+}
+
 #[cfg(test)]
 mod tests {
+    use axum::http::StatusCode;
+
     use std::time::Duration;
 
-    use super::*;
     use crate::{
-        modules::Modules,
-        test_support::{test_provider_keys, unused_port},
+        metadata::MetadataProviders,
+        routes::email_helper::Mailer,
+        scanner::folder_watch::FolderWatch,
+        test_support::{
+            authorized, call, json, test_provider_keys, unused_port, TempDatabase, TempDir,
+        },
     };
+
+    use crate::book_module::books_app;
+    use crate::test_support::{canonical, logged_in, scanned_book, scanned_series};
+
+    use super::*;
+    use crate::modules::Modules;
 
     #[test]
     fn books_owns_every_library_type() {
@@ -259,5 +284,264 @@ mod tests {
             let owner = modules.owner_of(library_type).map(|module| module.id());
             assert_eq!(owner, Some(ModuleId::Books), "{library_type:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_admin_adds_a_folder_lists_it_and_removes_it_over_http() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        let file = files.write("Manga/Berserk v01.cbz", b"cbz");
+        let berserk = scanned_series(&temp, "Berserk");
+        scanned_book(&temp, berserk, &file.to_string_lossy());
+        let mut state = temp.state(Mailer::Disabled);
+        // No worker: the scan adding the folder asks for would otherwise move the fixture's book
+        // into a series of its own while the test reads the library.
+        state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
+        state.core.watch = FolderWatch::start(state.core.scans.clone(), []);
+        let watch = state.core.watch.clone();
+        let app = books_app(state);
+        let folder = files.path().join("Manga");
+
+        let body = serde_json::json!({
+            "path": folder.to_string_lossy(),
+            "create_library": true,
+            "library_type": "comics",
+        });
+        let (status, _, added) = call(
+            &app,
+            authorized("POST", "/api/v1/directories", &admin, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let directory = json(&added)["id"].as_i64().unwrap();
+        let library = json(&added)["library_id"].as_i64().unwrap();
+        let expected = serde_json::json!([{
+            "id": directory,
+            "path": canonical(&folder),
+            "library_id": library,
+            "scanned": true,
+            "watching": true,
+        }]);
+        assert_eq!(json(&added), expected[0]);
+
+        let (status, _, listed) =
+            call(&app, authorized("GET", "/api/v1/directories", &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json(&listed), expected);
+        let (_, _, libraries) =
+            call(&app, authorized("GET", "/api/v1/libraries", &admin, None)).await;
+        assert_eq!(
+            json(&libraries),
+            serde_json::json!([{
+                "id": library,
+                "name": "Manga",
+                "library_type": "comics",
+                "description": null,
+                "is_sensitive": false,
+                "adult_metadata": false,
+                "metadata_provider": "wikidata",
+                "series_count": 1,
+                "book_count": 1,
+                "finished_count": 0,
+                "reading_mode": null,
+            }]),
+            "the stored book's series joined the folder's library"
+        );
+
+        let uri = format!("/api/v1/directories/{directory}");
+        let (status, _, body) = call(&app, authorized("DELETE", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+        assert!(!watch.watching(directory));
+        let (_, _, listed) =
+            call(&app, authorized("GET", "/api/v1/directories", &admin, None)).await;
+        assert_eq!(json(&listed), serde_json::json!([]));
+        let (_, _, series) = call(&app, authorized("GET", "/api/v1/series", &admin, None)).await;
+        assert_eq!(
+            json(&series),
+            serde_json::json!([]),
+            "its book left, and its emptied series with it"
+        );
+        assert!(file.exists(), "the file stays");
+
+        let (status, _, body) = call(&app, authorized("DELETE", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
+    }
+
+    #[tokio::test]
+    async fn only_an_admin_scans_or_deletes_a_library() {
+        let temp = TempDatabase::open();
+        let member = logged_in(&temp, "bob", "member");
+        let admin = logged_in(&temp, "alice", "admin");
+        let library = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('books', 'books')",
+                    [],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let state = temp.state(Mailer::Disabled);
+        let scans = state.core.scans.clone();
+        let app = books_app(state);
+        let delete = format!("/api/v1/libraries/{library}");
+        let libraries = |temp: &TempDatabase| -> i64 {
+            temp.db
+                .setup_new_transaction(|conn| {
+                    Ok(conn
+                        .query_row("SELECT COUNT(*) FROM library", [], |row| row.get(0))
+                        .unwrap())
+                })
+                .unwrap()
+        };
+
+        for (method, uri) in [
+            ("POST", "/api/v1/scan"),
+            ("GET", "/api/v1/scan/status"),
+            ("POST", "/api/v1/directories/1/scan"),
+            ("DELETE", delete.as_str()),
+        ] {
+            let (status, _, body) = call(&app, authorized(method, uri, &member, None)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(json(&body), serde_json::json!({ "error": "forbidden" }));
+        }
+        assert_eq!(libraries(&temp), 1, "a member deletes nothing");
+
+        let folder = TempDir::new();
+        folder.write("Berserk v01.cbz", b"not an archive");
+        let gone = TempDir::new();
+        let gone_directory = temp
+            .db
+            .setup_new_transaction(|conn| {
+                for path in [folder.path(), gone.path()] {
+                    conn.execute(
+                        "INSERT INTO directories (path) VALUES (?1)",
+                        [path.to_string_lossy()],
+                    )
+                    .unwrap();
+                }
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let (status, _, body) = call(&app, authorized("POST", "/api/v1/scan", &admin, None)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({
+                "state": "idle",
+                "current": null,
+                "pending": { "scope": "all", "triggers": ["request"] },
+                "last": null,
+            }),
+            "answered while the scan still waits"
+        );
+
+        scans.idle().await;
+        let (status, _, body) =
+            call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let status = json(&body);
+        assert_eq!(
+            (&status["state"], &status["current"], &status["pending"]),
+            (
+                &serde_json::json!("idle"),
+                &serde_json::Value::Null,
+                &serde_json::Value::Null
+            )
+        );
+        let last = &status["last"];
+        for (field, expected) in [
+            ("scope", serde_json::json!("all")),
+            ("triggers", serde_json::json!(["request"])),
+            ("outcome", serde_json::json!("completed")),
+            ("added", serde_json::json!(1)),
+            ("unchanged", serde_json::json!(0)),
+            ("failure_count", serde_json::json!(1)),
+            (
+                "failures",
+                serde_json::json!([{
+                    "directory_id": gone_directory,
+                    "relative_path": "",
+                    "error_key": "directory_missing"
+                }]),
+            ),
+        ] {
+            assert_eq!(last[field], expected, "{field}");
+        }
+        assert!(last["finished_at"].as_i64() >= last["started_at"].as_i64());
+        let measures = &last["measures"];
+        for step in ["walk_ms", "hash_ms", "details_ms", "store_ms"] {
+            assert!(measures[step].is_u64(), "{step}: {measures}");
+        }
+        assert_eq!(measures["bytes_hashed"], 14, "the whole file, once");
+        let slowest = &measures["slowest"];
+        assert_eq!(slowest.as_array().map(Vec::len), Some(1), "{slowest}");
+        assert_eq!(
+            (
+                &slowest[0]["relative_path"],
+                &slowest[0]["format"],
+                &slowest[0]["size"]
+            ),
+            (
+                &serde_json::json!("Berserk v01.cbz"),
+                &serde_json::json!("cbz"),
+                &serde_json::json!(14)
+            )
+        );
+        assert!(slowest[0]["directory_id"].is_i64() && slowest[0]["ms"].is_u64());
+        assert_eq!(libraries(&temp), 1, "a scan makes no library");
+
+        let (status, _, _) = call(&app, authorized("DELETE", &delete, &admin, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(libraries(&temp), 0);
+    }
+
+    #[tokio::test]
+    async fn an_added_folder_is_scanned_by_itself() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let files = TempDir::new();
+        files.write_cbz("Manga/Berserk v01.cbz", &[("001.jpg", b"not a picture")]);
+        let state = temp.state(Mailer::Disabled);
+        let scans = state.core.scans.clone();
+        let app = books_app(state);
+        let body = serde_json::json!({
+            "path": files.path().join("Manga").to_string_lossy(),
+            "create_library": true,
+            "library_type": "comics",
+        });
+
+        let (status, _, added) = call(
+            &app,
+            authorized("POST", "/api/v1/directories", &admin, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            json(&added)["watching"],
+            false,
+            "nothing watches in this state"
+        );
+        scans.idle().await;
+
+        let (_, _, libraries) =
+            call(&app, authorized("GET", "/api/v1/libraries", &admin, None)).await;
+        assert_eq!(json(&libraries)[0]["series_count"], 1, "its book's series");
+        let (_, _, status) =
+            call(&app, authorized("GET", "/api/v1/scan/status", &admin, None)).await;
+        let last = &json(&status)["last"];
+        assert_eq!(
+            (&last["scope"], &last["triggers"], &last["added"]),
+            (
+                &serde_json::json!({ "folders": [json(&added)["path"]] }),
+                &serde_json::json!(["directory_added"]),
+                &serde_json::json!(1)
+            )
+        );
     }
 }

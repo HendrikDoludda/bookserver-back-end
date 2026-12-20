@@ -201,8 +201,8 @@
 - A test that needs the pool or the router uses `TempDatabase` — never a plain `:memory:` path, which gives every pooled connection its own empty database.
 - A test that needs files on disk writes them into a `TempDir`, which deletes its folder when dropped.
 - An audio test tags a copy of a silent fixture in `tests/fixtures/audio` through `TempDir::write_audio`; the fixtures themselves stay untagged.
-- Router tests send requests with `tower::ServiceExt::oneshot` and read bodies with `axum::body::to_bytes`, and an event stream's frames one by one with `into_data_stream`; `call`, `authorized`, `json` and `add_session` (`test_support.rs`) do it for most.
-- A route test of the core's or books' routes builds the whole app with `test_app` (`api_routes.rs`); a module's own route tests mount its router alone under `/api/v1`.
+- Router tests send requests with `tower::ServiceExt::oneshot` and read bodies with `axum::body::to_bytes`, and an event stream's frames one by one with `into_data_stream`; `call`, `authorized`, `json`, `add_session` and `logged_in` (`test_support.rs`) do it for most.
+- A route test lives beside its handler and builds the smallest app that serves the routes it calls: `core_app` (`api_routes.rs`) for the core's, `books_app` (`book_module.rs`) for books' with the core's, a module's own router alone under `/api/v1` for video's; only the router's own tests and the server's build the whole app with `test_app`.
 - Fixtures insert rows with plain SQL, so they don't depend on the model code under test.
 - Logic that depends on the time takes `now` as a parameter, so tests never sleep; a task that waits on tokio's clock is tested under `#[tokio::test(start_paused = true)]`, and a system event is awaited with a timeout. The scan watchdog is the exception: its scan runs on a thread of its own, which the paused clock would run ahead of, so it is tested in real time with a limit of milliseconds.
 - A test waits for a scan with `ScanJobs::idle`, and for a bulk pass with `MetadataJobs::idle`, never by sleeping; one that must hold a scan back uses `ScanJobs::without_worker`.
