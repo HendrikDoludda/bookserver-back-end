@@ -1,10 +1,6 @@
 use rusqlite::{params_from_iter, Connection, ToSql};
 
 use crate::{
-    book_models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, CachedAnswer, CachedAnswerColumns,
-        Checkpoint, CheckpointDatabaseColumns, SeriesDatabaseColumns,
-    },
     database_related_scripts::{
         db::{each_equal, logged, where_conditions},
         db_from_row::FromRow,
@@ -12,9 +8,10 @@ use crate::{
     },
     error_types::DatabaseError,
     models::{
-        Comparison, LibraryDatabaseColumns, LibraryMetadata, QuerySeparator, RecoveryCodes,
-        RecoveryCodesColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
-        UserDatabaseColumns, UserMetadata, TOTP,
+        Comparison, Directory, DirectoryDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata,
+        QuerySeparator, RecoveryCodes, RecoveryCodesColumns, Sessions, SessionsDatabaseColumns,
+        TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
+        UserSettingsDatabaseColumns, TOTP,
     },
 };
 
@@ -58,18 +55,6 @@ fn delete_rows(
         .map_err(logged("deleting from", table, DatabaseError::QueryFailure))
 }
 
-impl Delete for BookMetadata {
-    type Column = BookDatabaseColumns;
-}
-
-impl Delete for Checkpoint {
-    type Column = CheckpointDatabaseColumns;
-}
-
-impl Delete for BookSeriesMetadata {
-    type Column = SeriesDatabaseColumns;
-}
-
 impl Delete for LibraryMetadata {
     type Column = LibraryDatabaseColumns;
 }
@@ -86,12 +71,16 @@ impl Delete for RecoveryCodes {
     type Column = RecoveryCodesColumns;
 }
 
-impl Delete for CachedAnswer {
-    type Column = CachedAnswerColumns;
-}
-
 impl Delete for TOTP {
     type Column = TOTPDatabaseColumns;
+}
+
+impl Delete for Directory {
+    type Column = DirectoryDatabaseColumns;
+}
+
+impl Delete for UserSettings {
+    type Column = UserSettingsDatabaseColumns;
 }
 
 #[cfg(test)]

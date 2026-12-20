@@ -1,4 +1,6 @@
+pub mod book_rows;
 pub mod db;
+pub mod db_books;
 pub mod db_checkpoints;
 pub mod db_delete;
 pub mod db_email_codes;

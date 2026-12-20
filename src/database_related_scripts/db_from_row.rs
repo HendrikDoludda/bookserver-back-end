@@ -6,98 +6,14 @@ use rusqlite::{
     Row,
 };
 
-use crate::{
-    book_models::{
-        BookChapter, BookFormat, BookLanguage, BookLibraryMetadata, BookMetadata,
-        BookSeriesMetadata, CachedAnswer, Checkpoint, HandEdited,
-    },
-    metadata::MetadataProvider,
-    models::{
-        Directory, EmailCode, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes,
-        Sessions, UserMetadata, UserSettings, TOTP,
-    },
+use crate::models::{
+    Directory, EmailCode, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes, Sessions,
+    UserMetadata, UserSettings, TOTP,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub trait FromRow: Sized {
     fn from_row(row: &Row) -> rusqlite::Result<Self>;
-}
-
-impl FromRow for BookMetadata {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        let format: String = row.get("format")?;
-        let language: String = row.get("language")?;
-
-        let file_size: Option<u64> = row
-            .get::<_, Option<i64>>("file_size")?
-            .map(|size| size as u64);
-
-        let time = read_optional_time(row, "last_modified")?;
-        let tags = read_tags(&row.get::<_, String>("tags")?);
-
-        Ok(Self {
-            title: row.get("title")?,
-            display_title: row.get("display_title")?,
-            author: row.get("author")?,
-            format: BookFormat::from_str(&format),
-            language: BookLanguage::from_code(&language),
-            cover_image: row.get("cover_image")?,
-            description: row.get("description")?,
-            tags,
-            file_path: row.get("file_path")?,
-            page_count: row.get("page_count")?,
-            word_count: row.get("word_count")?,
-            duration_ms: row.get("duration_ms")?,
-            narrator: row.get("narrator")?,
-            volume_number: row.get("volume_number")?,
-            chapter_number: row.get("chapter_number")?,
-            page_number: row.get("page_number")?,
-            file_hash: row.get("file_hash")?,
-            last_modified: time,
-            file_size,
-            series: row.get("series")?,
-            reading_direction: row.get("reading_direction")?,
-            directory_id: row.get("directory_id")?,
-            fingerprint: row.get("fingerprint")?,
-            details_version: row.get("details_version")?,
-            hand_edited: HandEdited::read(&row.get::<_, String>("hand_edited")?),
-        })
-    }
-}
-
-/// The tags `books.tags` stores, joined by commas: each trimmed.
-pub(crate) fn read_tags(stored: &str) -> Vec<String> {
-    // `"".split(',')` yields one empty piece, so empty pieces are dropped: no tags reads back as
-    // none.
-    stored
-        .split(',')
-        .map(str::trim)
-        .filter(|tag| !tag.is_empty())
-        .map(String::from)
-        .collect()
-}
-
-impl FromRow for BookChapter {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            book_id: row.get("book_id")?,
-            name: row.get("name")?,
-            page: row.get("page")?,
-        })
-    }
-}
-
-impl FromRow for Checkpoint {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            book_id: row.get("book_id")?,
-            position: row.get("position")?,
-            total: row.get("total")?,
-            name: row.get("name")?,
-            description: row.get("description")?,
-            parent_id: row.get("parent_id")?,
-        })
-    }
 }
 
 impl FromRow for Directory {
@@ -111,32 +27,6 @@ impl FromRow for Directory {
     }
 }
 
-impl FromRow for BookSeriesMetadata {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            name: row.get("name")?,
-            match_key: row.get("match_key")?,
-            description: row.get("description")?,
-            cover_image: row.get("cover_image")?,
-            start_release_year: row.get("start_release_year")?,
-            end_release_year: row.get("end_release_year")?,
-            is_sensitive: row.get("is_sensitive")?,
-            hand_edited: HandEdited::read(&row.get::<_, String>("hand_edited")?),
-        })
-    }
-}
-
-impl FromRow for CachedAnswer {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            provider: row.get("provider")?,
-            request_key: row.get("request_key")?,
-            response: row.get("response")?,
-            fetched_at: read_time(row, "fetched_at")?,
-        })
-    }
-}
-
 impl FromRow for LibraryMetadata {
     fn from_row(row: &Row) -> rusqlite::Result<Self> {
         let library_type: String = row.get("library_type")?;
@@ -145,18 +35,6 @@ impl FromRow for LibraryMetadata {
             library_type: LibraryType::from_str(&library_type),
             description: row.get("description")?,
             is_sensitive: row.get("is_sensitive")?,
-        })
-    }
-}
-
-impl FromRow for BookLibraryMetadata {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            cover_image: row.get("cover_image")?,
-            adult_metadata: row.get("adult_metadata")?,
-            metadata_provider: row
-                .get::<_, Option<String>>("metadata_provider")?
-                .and_then(|name| MetadataProvider::from_name(&name)),
         })
     }
 }
@@ -275,7 +153,7 @@ pub(crate) fn read_time(row: &Row, column: &str) -> rusqlite::Result<SystemTime>
 }
 
 /// Reads a unix-seconds column that may be NULL.
-fn read_optional_time(row: &Row, column: &str) -> rusqlite::Result<Option<SystemTime>> {
+pub(crate) fn read_optional_time(row: &Row, column: &str) -> rusqlite::Result<Option<SystemTime>> {
     Ok(row
         .get::<_, Option<UnixSeconds>>(column)?
         .map(|time| time.0))

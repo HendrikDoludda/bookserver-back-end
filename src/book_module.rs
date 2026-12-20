@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use crate::{
     app_state::CoreState,
     data_models::scan_model::{ScanProgress, ScanReport},
+    database_related_scripts::db_books,
     db::Database,
     error_types::AppErrors,
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
@@ -279,7 +280,11 @@ impl Module for BooksModule {
     }
 
     fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
-        Ok(Database::cover_names_with_connection(conn)?)
+        Ok(db_books::cover_names(conn)?)
+    }
+
+    fn removing_directory(&self, conn: &Connection, directory_id: i64) -> Result<(), AppErrors> {
+        library_management::remove_directory_books(conn, directory_id)
     }
 }
 
@@ -388,11 +393,9 @@ mod tests {
         let admin = logged_in(&temp, "alice", "admin");
         let files = TempDir::new();
         let file = files.write("Manga/Berserk v01.cbz", b"cbz");
-        let berserk = scanned_series(&temp, "Berserk");
-        scanned_book(&temp, berserk, &file.to_string_lossy());
         let mut state = temp.state(Mailer::Disabled);
-        // No worker: the scan adding the folder asks for would otherwise move the fixture's book
-        // into a series of its own while the test reads the library.
+        // No worker: the scan adding the folder asks for would otherwise store the file's book
+        // while the test reads the library.
         state.core.scans = crate::scanner::scan_jobs::ScanJobs::without_worker();
         state.core.watch = FolderWatch::start(state.core.scans.clone(), []);
         let watch = state.core.watch.clone();
@@ -437,13 +440,22 @@ mod tests {
                 "is_sensitive": false,
                 "adult_metadata": false,
                 "metadata_provider": "wikidata",
-                "series_count": 1,
-                "book_count": 1,
+                "series_count": 0,
+                "book_count": 0,
                 "finished_count": 0,
                 "reading_mode": null,
             }]),
-            "the stored book's series joined the folder's library"
+            "adding the folder stores no books: its scan does"
         );
+        let berserk = scanned_series(&temp, "Berserk");
+        scanned_book(&temp, berserk, &canonical(&file));
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute("UPDATE books SET directory_id = ?1", [directory])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
 
         let uri = format!("/api/v1/directories/{directory}");
         let (status, _, body) = call(&app, authorized("DELETE", &uri, &admin, None)).await;

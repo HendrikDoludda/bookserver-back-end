@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::{
     book_models::{BookLibraryMetadata, BookMetadata, BookSeriesMetadata},
+    database_related_scripts::db_books,
     db::Database,
     error_types::{AppErrors, DatabaseError},
 };
@@ -48,7 +49,7 @@ pub(crate) fn series_cover(
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
     match series.cover_image {
         Some(own) => Ok(Some(own)),
-        None => Database::first_book_cover_with_connection(conn, series_id),
+        None => db_books::first_book_cover(conn, series_id),
     }
 }
 
@@ -57,7 +58,7 @@ fn library_cover(conn: &Connection, library_id: i64) -> Result<Option<String>, D
     if library.cover_image.is_some() {
         return Ok(library.cover_image);
     }
-    for series_id in Database::get_series_entries_in_library_with_connection(conn, library_id)? {
+    for series_id in db_books::series_in_library(conn, library_id)? {
         if let Some(cover) = series_cover(conn, series_id)? {
             return Ok(Some(cover));
         }

@@ -15,6 +15,7 @@ pub mod modules;
 pub mod routes;
 pub mod scanner;
 pub mod sealed;
+pub mod server;
 pub mod stream_reader;
 pub mod video_errors;
 pub mod video_module;

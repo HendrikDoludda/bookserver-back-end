@@ -8,7 +8,7 @@ use crate::{
         BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, SeriesDatabaseColumns,
         UNKNOWN_AUTHOR,
     },
-    database_related_scripts::db_metadata,
+    database_related_scripts::{db_books, db_metadata},
     db::Database,
     error_types::AppErrors,
     routes::{covers::series_cover, library_management::RELEASE_YEARS},
@@ -108,7 +108,7 @@ pub fn merge(
 
     let author = (!candidate.authors.is_empty()).then(|| candidate.authors.join(", "));
     let tags = stored_tags(&candidate.tags);
-    let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+    let book_ids = db_books::books_in_series(conn, series_id)?;
     for book in Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)? {
         let mut columns = Vec::new();
         let mut values: Vec<&dyn ToSql> = Vec::new();

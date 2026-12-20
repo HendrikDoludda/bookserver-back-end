@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 use crate::{
     book_models::{BookMetadata, UNKNOWN_AUTHOR},
+    database_related_scripts::db_books,
     db::Database,
     error_types::AppErrors,
     scanner::folder_scanner::match_key,
@@ -18,7 +19,7 @@ pub(super) fn written_by(
     conn: &Connection,
     series_id: i64,
 ) -> Result<Vec<BTreeSet<String>>, AppErrors> {
-    let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+    let book_ids = db_books::books_in_series(conn, series_id)?;
     let mut names = Vec::new();
     for book in Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)? {
         let author = book.data.author;

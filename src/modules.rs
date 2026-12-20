@@ -92,6 +92,12 @@ pub trait Module: Send + Sync {
     fn cover_names(&self, _conn: &Connection) -> Result<HashSet<String>, AppErrors> {
         Ok(HashSet::new())
     }
+
+    /// Removes this module's rows of the directory `directory_id` as the core removes it: in the
+    /// core's transaction, before the directory's row goes, so an error keeps the directory.
+    fn removing_directory(&self, _conn: &Connection, _directory_id: i64) -> Result<(), AppErrors> {
+        Ok(())
+    }
 }
 
 /// `fields`, a struct, as the JSON object a part of an answer is.

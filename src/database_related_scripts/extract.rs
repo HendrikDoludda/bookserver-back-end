@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
 use crate::{
-    data_models::book_models::{
-        BookChapter, BookLibraryMetadata, BookMetadata, BookSeriesMetadata, Checkpoint,
-    },
     data_models::models::{
         Directory, LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId,
         TOTP,
@@ -122,37 +119,12 @@ pub trait Extract: Keyed + FromRow {
     }
 }
 
-impl Extract for BookMetadata {
-    const COLUMNS: &'static str = "id, title, author, format, language, cover_image, \
-        description, tags, file_path, page_count, volume_number, chapter_number, \
-        page_number, file_hash, last_modified, file_size, series, reading_direction, \
-        directory_id, fingerprint, display_title, word_count, details_version, hand_edited, \
-        duration_ms, narrator";
-}
-
-impl Extract for BookChapter {
-    const COLUMNS: &'static str = "id, book_id, name, page";
-}
-
-impl Extract for Checkpoint {
-    const COLUMNS: &'static str = "id, book_id, position, total, name, description, parent_id";
-}
-
 impl Extract for Directory {
     const COLUMNS: &'static str = "id, path, library_id, scanned, created_at";
 }
 
-impl Extract for BookSeriesMetadata {
-    const COLUMNS: &'static str = "id, name, match_key, description, cover_image, \
-        start_release_year, end_release_year, is_sensitive, hand_edited";
-}
-
 impl Extract for LibraryMetadata {
     const COLUMNS: &'static str = "id, library_name, library_type, description, is_sensitive";
-}
-
-impl Extract for BookLibraryMetadata {
-    const COLUMNS: &'static str = "id, cover_image, adult_metadata, metadata_provider";
 }
 
 impl Extract for UserMetadata {

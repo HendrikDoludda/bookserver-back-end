@@ -1,7 +1,3 @@
-use crate::data_models::book_models::{
-    BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
-    Checkpoint, CheckpointDatabaseColumns, SeriesDatabaseColumns,
-};
 use crate::data_models::models::{
     LibraryDatabaseColumns, LibraryMetadata, QuerySeparator, RecoveryCodes, RecoveryCodesColumns,
     Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata,
@@ -116,22 +112,6 @@ pub trait Search: Table + FromRow {
             .map_err(logged("reading", table, DatabaseError::OperationFailure))?;
         Ok(result)
     }
-}
-
-impl Search for BookChapter {
-    type Column = BookChapterDatabaseColumns;
-}
-
-impl Search for Checkpoint {
-    type Column = CheckpointDatabaseColumns;
-}
-
-impl Search for BookMetadata {
-    type Column = BookDatabaseColumns;
-}
-
-impl Search for BookSeriesMetadata {
-    type Column = SeriesDatabaseColumns;
 }
 
 impl Search for LibraryMetadata {
@@ -270,33 +250,22 @@ mod tests {
     #[test]
     fn every_matching_row_comes_with_its_id_and_no_other() {
         let conn = memory_connection();
-        let book = |path: &str| -> i64 {
+        let library = |name: &str, library_type: &str| -> i64 {
             conn.execute(
-                "INSERT INTO books (title, author, format, language, tags, file_path) \
-                 VALUES ('Scan', 'Unknown Author', 'pdf', 'Unknown', '', ?1)",
-                [path],
+                "INSERT INTO library (library_name, library_type) VALUES (?1, ?2)",
+                [name, library_type],
             )
             .unwrap();
             conn.last_insert_rowid()
         };
-        let chapter = |book_id: i64, name: &str| -> i64 {
-            conn.execute(
-                "INSERT INTO book_chapters (book_id, name, page) VALUES (?1, ?2, 4)",
-                rusqlite::params![book_id, name],
-            )
-            .unwrap();
-            conn.last_insert_rowid()
-        };
-        let first = book("/books/first.pdf");
-        let second = book("/books/second.pdf");
-        let prologue = chapter(first, "Prologue");
-        chapter(second, "Elsewhere");
-        let epilogue = chapter(first, "Epilogue");
+        let shonen = library("Shonen", "manga");
+        library("Saga", "comics");
+        let seinen = library("Seinen", "manga");
 
-        let mut found = BookChapter::search_for_multiple_rows_with_id(
+        let mut found = LibraryMetadata::search_for_multiple_rows_with_id(
             &conn,
-            &[BookChapterDatabaseColumns::BookId],
-            &[&first],
+            &[LibraryDatabaseColumns::LibraryType],
+            &[&"manga"],
             QuerySeparator::And,
         )
         .unwrap();
@@ -307,11 +276,10 @@ mod tests {
                 .iter()
                 .map(|row| (row.id, row.data.name.as_str()))
                 .collect::<Vec<_>>(),
-            [(prologue, "Prologue"), (epilogue, "Epilogue")]
+            [(shonen, "Shonen"), (seinen, "Seinen")]
         );
-        assert!(found.iter().all(|row| row.data.book_id == first));
         assert!(matches!(
-            BookChapter::search_for_multiple_rows_with_id(&conn, &[], &[], QuerySeparator::And),
+            LibraryMetadata::search_for_multiple_rows_with_id(&conn, &[], &[], QuerySeparator::And),
             Err(DatabaseError::InvalidParameters)
         ));
     }

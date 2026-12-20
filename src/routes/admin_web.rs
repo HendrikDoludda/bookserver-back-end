@@ -99,7 +99,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        routes::{api_routes::test_app, email_helper::Mailer},
+        routes::{api_routes::core_app, email_helper::Mailer},
         test_support::{TempDatabase, TempDir},
     };
 
@@ -130,7 +130,7 @@ mod tests {
 
         let database = TempDatabase::open();
         let app = with_admin_page(
-            test_app(database.state(Mailer::Disabled)),
+            core_app(database.core_state(Mailer::Disabled)),
             mounted.then_some(page.as_path()),
         );
         Served {

@@ -34,7 +34,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     book_errors::MetadataError,
     book_models::BookSeriesMetadata,
-    database_related_scripts::db_metadata,
+    database_related_scripts::{db_books, db_metadata},
     db::{convert_system_time_to_unix_time, Database},
     error_types::AppErrors,
     models::LibraryType,
@@ -348,10 +348,10 @@ fn clear_through(
     offered: fn(LibraryType) -> &'static [MetadataProvider],
 ) -> Result<ClearedSeries, AppErrors> {
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
-    if Database::series_is_sensitive_with_connection(conn, series_id)? {
+    if db_books::series_is_sensitive(conn, series_id)? {
         return Err(MetadataError::SensitiveItem.into());
     }
-    let libraries = Database::libraries_of_series_with_connection(conn, series_id)?;
+    let libraries = db_books::libraries_of_series(conn, series_id)?;
     let own = preferred(libraries.iter().filter_map(|(library, books)| {
         provider_of_library(library.library_type, books.metadata_provider)
     }));
@@ -397,7 +397,7 @@ fn clear_through(
         provider,
         providers,
         library_types,
-        includes_adult: Database::series_adult_metadata_with_connection(conn, series_id)?,
+        includes_adult: db_books::series_adult_metadata(conn, series_id)?,
         sealed_key,
     })
 }

@@ -10,6 +10,7 @@ use crate::{
     db::Database,
     error_types::AppErrors,
     models::WithId,
+    modules::Modules,
     routes::directory_management,
     scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
@@ -55,15 +56,16 @@ pub async fn add_directory(
     Ok((StatusCode::CREATED, Json(directory)))
 }
 
-/// `DELETE /api/v1/directories/{id}`: its books leave the catalog, and the series left without
-/// books with them; the files stay, and are no longer watched.
+/// `DELETE /api/v1/directories/{id}`: what each module holds of it goes with it — books' its books
+/// and the series they leave without books; the files stay, and are no longer watched.
 pub async fn remove_directory(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
+    State(modules): State<Modules>,
     State(watch): State<FolderWatch>,
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
-    directory_management::remove_directory(db, id).await?;
+    directory_management::remove_directory(db, modules, id).await?;
     watch.unwatch(id).await;
     Ok(StatusCode::NO_CONTENT)
 }

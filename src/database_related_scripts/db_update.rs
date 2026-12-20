@@ -1,8 +1,3 @@
-use crate::data_models::book_models::{
-    BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookLibraryDatabaseColumns,
-    BookLibraryMetadata, BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns,
-    SeriesDatabaseColumns,
-};
 use crate::data_models::models::{
     LibraryDatabaseColumns, LibraryMetadata, RecoveryCodes, RecoveryCodesColumns, Sessions,
     SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
@@ -72,28 +67,8 @@ pub trait Update: Keyed {
     }
 }
 
-impl Update for BookMetadata {
-    type Column = BookDatabaseColumns;
-}
-
-impl Update for BookChapter {
-    type Column = BookChapterDatabaseColumns;
-}
-
-impl Update for Checkpoint {
-    type Column = CheckpointDatabaseColumns;
-}
-
-impl Update for BookSeriesMetadata {
-    type Column = SeriesDatabaseColumns;
-}
-
 impl Update for LibraryMetadata {
     type Column = LibraryDatabaseColumns;
-}
-
-impl Update for BookLibraryMetadata {
-    type Column = BookLibraryDatabaseColumns;
 }
 
 impl Update for UserMetadata {

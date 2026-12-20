@@ -30,6 +30,7 @@ use crate::data_models::book_models::{
 };
 use crate::data_models::models::{Directory, QuerySeparator, WithId};
 use crate::data_models::scan_model::{ScanFailure, ScanProblem, ScanProgress, ScanReport};
+use crate::database_related_scripts::db_books;
 use crate::database_related_scripts::db_checkpoints;
 use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
@@ -318,9 +319,7 @@ fn remove_lost(
         .collect();
     let mut removed = 0;
     for directory_id in available {
-        for (id, path, series) in
-            Database::books_placed_in_with_connection(conn, Some(directory_id))?
-        {
+        for (id, path, series) in db_books::books_placed_in(conn, Some(directory_id))? {
             if context.lost(Some(directory_id), &path) {
                 Database::remove_entry_with_connection::<BookMetadata>(conn, id)?;
                 removed += 1;
@@ -334,7 +333,7 @@ fn remove_lost(
 /// Deletes every book in no directory: its file is never served, and a full scan reached every
 /// directory. Answers how many, and adds their series to `left`.
 fn remove_unplaced(conn: &Connection, left: &mut BTreeSet<i64>) -> Result<usize, DatabaseError> {
-    let unplaced = Database::books_placed_in_with_connection(conn, None)?;
+    let unplaced = db_books::books_placed_in(conn, None)?;
     for (id, _, series) in &unplaced {
         Database::remove_entry_with_connection::<BookMetadata>(conn, *id)?;
         left.extend(*series);
@@ -345,7 +344,7 @@ fn remove_unplaced(conn: &Connection, left: &mut BTreeSet<i64>) -> Result<usize,
 /// Deletes the series of `left` that hold no book any more.
 fn remove_emptied(conn: &Connection, left: &BTreeSet<i64>) -> Result<(), DatabaseError> {
     for &series_id in left {
-        if Database::get_books_in_series_with_connection(conn, series_id)?.is_empty() {
+        if db_books::books_in_series(conn, series_id)?.is_empty() {
             Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         }
     }
@@ -690,7 +689,7 @@ fn moved_from(
     hash: &str,
     context: &ScanContext,
 ) -> Result<Option<(i64, String)>, AppErrors> {
-    let rows = db.read_now(|conn| Ok(Database::books_with_hash_with_connection(conn, hash)?))?;
+    let rows = db.read_now(|conn| Ok(db_books::books_with_hash(conn, hash)?))?;
     for (id, path, directory_id) in rows {
         let moved = if context.covers(directory_id, &path) {
             context.lost(directory_id, &path)
@@ -1221,12 +1220,7 @@ pub(crate) fn series_by_title(
     audio: bool,
     directory_id: i64,
 ) -> Result<Option<i64>, DatabaseError> {
-    Database::series_of_directory_by_match_key_with_connection(
-        conn,
-        directory_id,
-        &match_key(title),
-        audio,
-    )
+    db_books::series_of_directory_by_match_key(conn, directory_id, &match_key(title), audio)
 }
 
 /// The series a book titled `title` of `format` joins: [`series_by_title`]'s, else a new one named

@@ -301,7 +301,7 @@ pub struct BookMetadata {
     /// The direction the file states; `None` when it states none.
     pub reading_direction: Option<ReadingDirection>,
     /// The scanned folder the file lies in; `None` for a book scanned before folders were stored,
-    /// until adding its folder adopts it.
+    /// which the next full scan deletes.
     pub directory_id: Option<i64>,
     /// What the file looked like when it was last read, to tell a changed one apart without
     /// reading it; never sent to clients.
@@ -426,6 +426,15 @@ impl AsRef<str> for SeriesDatabaseColumns {
 // === Books' library model ===================================================
 /// Books' fields of a library row, whose core fields are `LibraryMetadata`'s. The default is a
 /// new library's: its columns' defaults.
+///
+/// It has no `Delete`, so it can't remove the core's row by id:
+///
+/// ```compile_fail
+/// # use bookserver_backend::{book_models::BookLibraryMetadata, db::Database};
+/// # fn remove(conn: &rusqlite::Connection) {
+/// Database::remove_entry_with_connection::<BookLibraryMetadata>(conn, 1);
+/// # }
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BookLibraryMetadata {
     /// The cover an admin chose for it; `None` shows its first series' cover.

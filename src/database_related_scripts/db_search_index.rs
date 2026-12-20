@@ -162,6 +162,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        book_module::books_modules,
         data_models::{
             books_model::{BookChanges, SeriesChanges},
             scan_model::ScanScope,
@@ -601,7 +602,7 @@ mod tests {
                     .unwrap())
             })
             .unwrap();
-        remove_directory(Arc::clone(&temp.db), folder)
+        remove_directory(Arc::clone(&temp.db), books_modules(), folder)
             .await
             .unwrap();
         assert!(found("\"berserk\"").is_empty(), "its books went with it");

@@ -170,6 +170,24 @@ pub struct Directory {
     pub created_at: SystemTime,
 }
 
+pub enum DirectoryDatabaseColumns {
+    Path,
+    LibraryId,
+    Scanned,
+    CreatedAt,
+}
+
+impl AsRef<str> for DirectoryDatabaseColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            DirectoryDatabaseColumns::Path => "path",
+            DirectoryDatabaseColumns::LibraryId => "library_id",
+            DirectoryDatabaseColumns::Scanned => "scanned",
+            DirectoryDatabaseColumns::CreatedAt => "created_at",
+        }
+    }
+}
+
 // === Invite model ============================================================
 /// An admin's invite: one sign-up within its seven days. Only the code's hash is kept, so the
 /// answer that shows the code is the only place it ever appears.

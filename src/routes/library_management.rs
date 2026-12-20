@@ -1,6 +1,6 @@
-//! Books' part of libraries, and what an admin changes about series: a library's fields in its
-//! answers and a change to them, which series a library holds, editing and deleting series, and the
-//! covers both show.
+//! Books' part of libraries and directories, and what an admin changes about series: a library's
+//! fields in its answers and a change to them, the books a removed directory takes along, which
+//! series a library holds, editing and deleting series, and the covers both show.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -22,12 +22,12 @@ use crate::{
         BookLibraryChanges, BookLibraryFields, SeriesChanges, SeriesListing, SeriesSummary,
     },
     database_related_scripts::{
-        db_plan_to_read, db_reading_modes, db_reading_progress, db_series_scores,
+        db_books, db_plan_to_read, db_reading_modes, db_reading_progress, db_series_scores,
     },
     db::Database,
     error_types::{AppErrors, DatabaseError},
     metadata::{provider_of_library, providers_for},
-    models::{LibraryMetadata, LibraryType, WithId},
+    models::{LibraryMetadata, LibraryType, QuerySeparator, WithId},
     modules::{fields_of, read_fields},
     routes::{
         browse, covers,
@@ -51,8 +51,8 @@ pub fn library_fields(
             .into_iter()
             .map(|row| (row.id, row.data))
             .collect();
-    let series_counts = Database::count_series_per_library_with_connection(conn)?;
-    let book_counts = Database::count_books_per_library_with_connection(conn)?;
+    let series_counts = db_books::count_series_per_library(conn)?;
+    let book_counts = db_books::count_books_per_library(conn)?;
     let finished_counts = db_reading_progress::finished_per_library(conn, user_id)?;
     let modes = db_reading_modes::library_modes(conn, user_id)?;
     let count = |counts: &HashMap<i64, i64>, id| counts.get(&id).copied().unwrap_or(0);
@@ -132,8 +132,8 @@ pub async fn all_series(db: Arc<Database>) -> Result<Vec<WithId<SeriesListing>>,
     db.read(|conn| {
         let mut series = Database::get_all_entries_with_connection::<BookSeriesMetadata>(conn)?;
         series.sort_by_cached_key(|one| browse::name_order(&one.data.name, one.id));
-        let book_counts = Database::count_books_per_series_with_connection(conn)?;
-        let mut libraries = Database::libraries_per_series_with_connection(conn)?;
+        let book_counts = db_books::count_books_per_series(conn)?;
+        let mut libraries = db_books::libraries_per_series(conn)?;
         Ok(series
             .into_iter()
             .map(|one| WithId {
@@ -162,7 +162,7 @@ pub async fn add_series(
         existing(conn, library_id, series_id)?;
         // Inside the IMMEDIATE transaction no other writer can add the same pair between the
         // read and the insert.
-        if !Database::library_holds_series_with_connection(conn, library_id, series_id)? {
+        if !db_books::library_holds_series(conn, library_id, series_id)? {
             Database::insert_with_connection(
                 conn,
                 &SeriesLibraryConnection {
@@ -184,7 +184,7 @@ pub async fn remove_series(
 ) -> Result<(), AppErrors> {
     db.transact(move |conn| {
         existing(conn, library_id, series_id)?;
-        Database::remove_entry_from_library_elements_with_connection(conn, series_id, library_id)?;
+        db_books::remove_entry_from_library_elements(conn, series_id, library_id)?;
         Ok(())
     })
     .await
@@ -275,13 +275,31 @@ pub async fn change_series(
 pub async fn delete_series(db: Arc<Database>, series_id: i64) -> Result<(), AppErrors> {
     db.transact(move |conn| {
         Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
-        if !Database::get_books_in_series_with_connection(conn, series_id)?.is_empty() {
+        if !db_books::books_in_series(conn, series_id)?.is_empty() {
             return Err(CatalogError::SeriesNotEmpty.into());
         }
         Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         Ok(())
     })
     .await
+}
+
+/// Books' part of removing the directory `directory_id` (`Module::removing_directory`): its books,
+/// and the series they leave without books.
+pub fn remove_directory_books(conn: &Connection, directory_id: i64) -> Result<(), AppErrors> {
+    let series = db_books::series_of_directory(conn, directory_id)?;
+    Database::remove_entry_with_connection_based_on_columns::<BookMetadata>(
+        conn,
+        &[BookDatabaseColumns::DirectoryId],
+        &[&directory_id],
+        QuerySeparator::And,
+    )?;
+    for series_id in series {
+        if db_books::books_in_series(conn, series_id)?.is_empty() {
+            Database::remove_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Merges series `series_id` into series `into_id` and answers the kept series as a library's
@@ -301,12 +319,12 @@ pub async fn merge_series(
         let merged = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
         let kept = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, into_id)?;
         // The scan keeps each series to one kind, and finds an audio book's series among those.
-        if Database::book_kinds_in_series_with_connection(conn, series_id, into_id)? > 1 {
+        if db_books::book_kinds_in_series(conn, series_id, into_id)? > 1 {
             return Err(CatalogError::MixedSeries.into());
         }
 
         // Before the delete below, which `books.series` (`ON DELETE RESTRICT`) would refuse.
-        for book_id in Database::get_books_in_series_with_connection(conn, series_id)? {
+        for book_id in db_books::books_in_series(conn, series_id)? {
             Database::update_value_with_connection::<BookMetadata>(
                 conn,
                 BookDatabaseColumns::Series,
@@ -314,11 +332,11 @@ pub async fn merge_series(
                 book_id,
             )?;
         }
-        let libraries = Database::libraries_per_series_with_connection(conn)?
+        let libraries = db_books::libraries_per_series(conn)?
             .remove(&series_id)
             .unwrap_or_default();
         for library_id in libraries {
-            if !Database::library_holds_series_with_connection(conn, library_id, into_id)? {
+            if !db_books::library_holds_series(conn, library_id, into_id)? {
                 Database::insert_with_connection(
                     conn,
                     &SeriesLibraryConnection {
@@ -394,11 +412,11 @@ fn take_over_keys(
     kept: &BookSeriesMetadata,
     merged: &BookSeriesMetadata,
 ) -> Result<(), AppErrors> {
-    let mut known: BTreeSet<String> = Database::extra_match_keys_with_connection(conn, into_id)?
+    let mut known: BTreeSet<String> = db_books::extra_match_keys(conn, into_id)?
         .into_iter()
         .collect();
     known.insert(kept.match_key.clone());
-    let mut keys = Database::extra_match_keys_with_connection(conn, series_id)?;
+    let mut keys = db_books::extra_match_keys(conn, series_id)?;
     keys.push(merged.match_key.clone());
     for match_key in keys {
         if known.insert(match_key.clone()) {
@@ -453,7 +471,7 @@ pub async fn choose_library_cover(
 ) -> Result<(), AppErrors> {
     db.transact(move |conn| {
         Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
-        if !Database::library_holds_series_with_connection(conn, library_id, series_id)? {
+        if !db_books::library_holds_series(conn, library_id, series_id)? {
             return Err(AppErrors::InvalidRequest);
         }
         let cover = covers::series_cover(conn, series_id)?.ok_or(AppErrors::InvalidRequest)?;
@@ -518,7 +536,7 @@ fn existing(conn: &Connection, library_id: i64, series_id: i64) -> Result<(), Da
 /// The series and its number of books, as an admin's change to it answers.
 fn series_summary(conn: &Connection, series_id: i64) -> Result<WithId<SeriesSummary>, AppErrors> {
     let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
-    let book_count = Database::get_books_in_series_with_connection(conn, series_id)?.len() as i64;
+    let book_count = db_books::books_in_series(conn, series_id)?.len() as i64;
     Ok(WithId {
         id: series_id,
         data: SeriesSummary::new(series, book_count),
@@ -534,6 +552,7 @@ mod tests {
         error_types::LibraryError,
         metadata::MetadataProvider,
         modules::Modules,
+        routes::directory_management,
         routes::libraries::{self, MAX_DESCRIPTION_CHARS},
         test_support::{json_object, module_error, TempDatabase},
     };
@@ -590,10 +609,17 @@ mod tests {
             .unwrap()
     }
 
+    /// The ids of a series' books, in reading order.
+    fn books_in(temp: &TempDatabase, series_id: i64) -> Vec<i64> {
+        temp.db
+            .read_now(|conn| Ok(db_books::books_in_series(conn, series_id)?))
+            .unwrap()
+    }
+
     fn linked_libraries(temp: &TempDatabase, series_id: i64) -> Vec<i64> {
         temp.db
             .setup_new_transaction(|conn| {
-                Ok(Database::libraries_per_series_with_connection(conn)?
+                Ok(db_books::libraries_per_series(conn)?
                     .remove(&series_id)
                     .unwrap_or_default())
             })
@@ -1133,6 +1159,79 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn removing_a_directory_removes_its_books_and_the_series_they_leave_empty() {
+        let temp = TempDatabase::open();
+        let only_here = add_series_row(&temp, "Berserk");
+        let shared = add_series_row(&temp, "Saga");
+        let elsewhere = add_series_row(&temp, "Monster");
+        let empty = add_series_row(&temp, "Empty");
+        let (manga, comics) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let directory = |path: &str| {
+                    conn.execute("INSERT INTO directories (path) VALUES (?1)", [path])
+                        .unwrap();
+                    conn.last_insert_rowid()
+                };
+                let (manga, comics) = (directory("/manga"), directory("/comics"));
+                for (path, series, directory) in [
+                    ("/manga/Berserk v01.cbz", only_here, manga),
+                    ("/manga/Saga v01.cbz", shared, manga),
+                    ("/comics/Saga v02.cbz", shared, comics),
+                    ("/comics/Monster v01.cbz", elsewhere, comics),
+                ] {
+                    conn.execute(
+                        "INSERT INTO books (title, author, format, language, tags, file_path, \
+                         series, directory_id) \
+                         VALUES ('Book', 'Unknown Author', 'cbz', 'ja', '', ?1, ?2, ?3)",
+                        rusqlite::params![path, series, directory],
+                    )
+                    .unwrap();
+                }
+                let alice = crate::test_support::insert_user(conn, "alice");
+                conn.execute(
+                    "INSERT INTO reading_modes (user_id, series_id, mode) VALUES (?1, ?2, 'rtl')",
+                    [alice, only_here],
+                )
+                .unwrap();
+                Ok((manga, comics))
+            })
+            .unwrap();
+
+        directory_management::remove_directory(temp.db.clone(), books_modules(), manga)
+            .await
+            .unwrap();
+
+        fn column<T: rusqlite::types::FromSql>(temp: &TempDatabase, sql: &str) -> Vec<T> {
+            temp.db
+                .read_now(|conn| {
+                    Ok(conn
+                        .prepare(sql)
+                        .unwrap()
+                        .query_map([], |row| row.get(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap())
+                })
+                .unwrap()
+        }
+        assert_eq!(
+            column::<String>(&temp, "SELECT file_path FROM books ORDER BY file_path"),
+            ["/comics/Monster v01.cbz", "/comics/Saga v02.cbz"]
+        );
+        assert_eq!(
+            column::<i64>(&temp, "SELECT id FROM series ORDER BY id"),
+            [shared, elsewhere, empty],
+            "only the series it emptied go"
+        );
+        assert!(
+            column::<i64>(&temp, "SELECT series_id FROM reading_modes").is_empty(),
+            "with their reading modes"
+        );
+        assert_eq!(column::<i64>(&temp, "SELECT id FROM directories"), [comics]);
+    }
+
     /// A series row with these fields; answers its id.
     fn add_full_series(
         temp: &TempDatabase,
@@ -1215,7 +1314,7 @@ mod tests {
         assert_eq!(answer.id, kept);
         assert_eq!(answer.data.name, "Hellboy BPRD");
         assert_eq!(answer.data.book_count, 3);
-        assert_eq!(temp.db.get_books_in_series(kept).unwrap().len(), 3);
+        assert_eq!(books_in(&temp, kept).len(), 3);
         assert!(matches!(
             temp.db.get_entry::<BookSeriesMetadata>(merged),
             Err(DatabaseError::EntryNotFound)
@@ -1550,9 +1649,7 @@ mod tests {
 
         let keys = |series_id| {
             temp.db
-                .setup_new_transaction(|conn| {
-                    Ok(Database::extra_match_keys_with_connection(conn, series_id)?)
-                })
+                .setup_new_transaction(|conn| Ok(db_books::extra_match_keys(conn, series_id)?))
                 .unwrap()
         };
         assert_eq!(
@@ -1602,7 +1699,7 @@ mod tests {
         }
         for (series_id, count) in [(ebooks, 2), (audio, 1), (folders, 1)] {
             assert_eq!(
-                temp.db.get_books_in_series(series_id).unwrap().len(),
+                books_in(&temp, series_id).len(),
                 count,
                 "a refused merge changes nothing"
             );
@@ -1638,7 +1735,7 @@ mod tests {
             merge_series(temp.db.clone(), empty_kept, moved)
                 .await
                 .unwrap();
-            assert_eq!(temp.db.get_books_in_series(empty_kept).unwrap().len(), 1);
+            assert_eq!(books_in(&temp, empty_kept).len(), 1);
         }
         let pair = (add_series_row(&temp, "A"), add_series_row(&temp, "B"));
         merge_series(temp.db.clone(), pair.0, pair.1).await.unwrap();
@@ -1665,7 +1762,7 @@ mod tests {
         }
 
         assert_eq!(
-            temp.db.get_books_in_series(merged).unwrap().len(),
+            books_in(&temp, merged).len(),
             1,
             "a refused merge changes nothing"
         );

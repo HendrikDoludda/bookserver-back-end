@@ -996,6 +996,38 @@ pub fn logged_in(temp: &TempDatabase, username: &str, role: &str) -> String {
     token
 }
 
+/// `T`'s table and its key column, for `assert_tables_and_keys`.
+pub fn keyed<T: crate::database_related_scripts::table::Keyed>(
+) -> (&'static str, Option<&'static str>) {
+    (T::TABLE, Some(T::KEY))
+}
+
+/// Asserts that each table exists in a migrated schema and, where a key is given, that the key is
+/// its whole primary key.
+pub fn assert_tables_and_keys(tables: &[(&'static str, Option<&'static str>)]) {
+    let conn = migrated_connection();
+    for (table, key) in tables {
+        let columns: Vec<(String, bool)> = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get("name")?, row.get::<_, i64>("pk")? > 0))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!columns.is_empty(), "the schema has no table {table}");
+        if let Some(key) = key {
+            let primary: Vec<&str> = columns
+                .iter()
+                .filter(|(_, primary)| *primary)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            assert_eq!(primary, [*key], "{table}'s primary key");
+        }
+    }
+}
+
 /// A series with plain SQL, as the scanner leaves one; answers its id.
 pub fn scanned_series(temp: &TempDatabase, name: &str) -> i64 {
     temp.db

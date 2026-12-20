@@ -19,7 +19,7 @@ use crate::{
         SeriesBook, SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary, SortDirection,
     },
     database_related_scripts::{
-        db_metadata, db_plan_to_read, db_reading_progress, db_series_scores,
+        db_books, db_metadata, db_plan_to_read, db_reading_progress, db_series_scores,
     },
     db::Database,
     error_types::{AppErrors, DatabaseError},
@@ -76,23 +76,19 @@ pub async fn series_of_library(
     let by_books = tag.is_some() || author.is_some();
     let (series, sort_values, books) = db
         .read(move |conn| {
-            let series_ids =
-                Database::get_series_entries_in_library_with_connection(conn, library_id)?;
+            let series_ids = db_books::series_in_library(conn, library_id)?;
             let series = Database::get_entries_batch_with_connection::<BookSeriesMetadata>(
                 conn,
                 &series_ids,
             )?;
-            let book_counts =
-                Database::count_books_per_series_in_library_with_connection(conn, library_id)?;
+            let book_counts = db_books::count_books_per_series_in_library(conn, library_id)?;
             let finished_counts =
                 db_reading_progress::finished_per_series_in_library(conn, user_id, library_id)?;
             let scores = db_metadata::scores_in_library(conn, library_id)?;
             let planned = db_plan_to_read::planned(conn, user_id)?;
             let sort_values = match sort {
                 SeriesOrder::Added => SortValues {
-                    newest_books: Database::newest_book_per_series_in_library_with_connection(
-                        conn, library_id,
-                    )?,
+                    newest_books: db_books::newest_book_per_series_in_library(conn, library_id)?,
                     ..SortValues::default()
                 },
                 SeriesOrder::MyScore => SortValues {
@@ -100,10 +96,9 @@ pub async fn series_of_library(
                     ..SortValues::default()
                 },
                 SeriesOrder::Modified => SortValues {
-                    newest_modified:
-                        Database::newest_modified_per_series_in_library_with_connection(
-                            conn, library_id,
-                        )?,
+                    newest_modified: db_books::newest_modified_per_series_in_library(
+                        conn, library_id,
+                    )?,
                     ..SortValues::default()
                 },
                 SeriesOrder::Name | SeriesOrder::Year | SeriesOrder::Books | SeriesOrder::Score => {
@@ -111,7 +106,7 @@ pub async fn series_of_library(
                 }
             };
             let books = if by_books {
-                Database::authors_and_tags_in_library_with_connection(conn, library_id)?
+                db_books::authors_and_tags_in_library(conn, library_id)?
             } else {
                 Vec::new()
             };
@@ -186,11 +181,11 @@ pub(crate) fn found_series(
     user_id: i64,
     series: Vec<WithId<BookSeriesMetadata>>,
 ) -> Result<Vec<WithId<FoundSeries>>, DatabaseError> {
-    let book_counts = Database::count_books_per_series_with_connection(conn)?;
+    let book_counts = db_books::count_books_per_series(conn)?;
     let finished_counts = db_reading_progress::finished_per_series(conn, user_id)?;
     let scores = db_metadata::scores(conn)?;
     let planned = db_plan_to_read::planned(conn, user_id)?;
-    let mut libraries = Database::libraries_per_series_with_connection(conn)?;
+    let mut libraries = db_books::libraries_per_series(conn)?;
     Ok(series
         .into_iter()
         .map(|one| WithId {
@@ -229,7 +224,7 @@ pub async fn books_of_series(
     let page = Page::new(limit, offset)?;
     let (books, progress) = db
         .read(move |conn| {
-            let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+            let book_ids = db_books::books_in_series(conn, series_id)?;
             let books =
                 Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
             let progress = db_reading_progress::of_series(conn, user_id, series_id)?;
@@ -331,7 +326,7 @@ pub async fn series_details(
 ) -> Result<SeriesDetails, AppErrors> {
     db.read(move |conn| {
         let series = Database::get_entry_with_connection::<BookSeriesMetadata>(conn, series_id)?;
-        let book_ids = Database::get_books_in_series_with_connection(conn, series_id)?;
+        let book_ids = db_books::books_in_series(conn, series_id)?;
         let books = Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
         let progress = db_reading_progress::of_series(conn, user_id, series_id)?;
         let (metadata_provider, score) = db_metadata::match_of(conn, series_id)?;
@@ -351,9 +346,7 @@ pub async fn series_details(
             tags: first_of_each(books.iter().flat_map(|book| book.data.tags.iter().cloned())),
             hand_edited: series.hand_edited.clone(),
             is_sensitive: series.is_sensitive,
-            library_sensitive: Database::series_in_sensitive_library_with_connection(
-                conn, series_id,
-            )?,
+            library_sensitive: db_books::series_in_sensitive_library(conn, series_id)?,
             planned: db_plan_to_read::is_planned(conn, user_id, series_id)?,
             scores: series_scores::scores_of(conn, user_id, series_id)?,
             series: SeriesSummary::new(series, books.len() as i64),
@@ -387,12 +380,8 @@ async fn authors_and_tags(
     db: Arc<Database>,
     library_id: i64,
 ) -> Result<Vec<AuthorAndTags>, AppErrors> {
-    db.read(move |conn| {
-        Ok(Database::authors_and_tags_in_library_with_connection(
-            conn, library_id,
-        )?)
-    })
-    .await
+    db.read(move |conn| Ok(db_books::authors_and_tags_in_library(conn, library_id)?))
+        .await
 }
 
 /// The part of a list a request asks for: from `offset` on, at most `limit` entries — every one
