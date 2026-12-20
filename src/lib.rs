@@ -1,6 +1,7 @@
 pub mod app_state;
 pub mod audio_tracks;
 pub mod book_errors;
+pub mod book_module;
 pub mod book_pages;
 pub mod book_tracks;
 pub mod config;
@@ -9,11 +10,13 @@ pub mod database_related_scripts;
 pub mod error_types;
 pub mod listener;
 pub mod metadata;
+pub mod modules;
 pub mod routes;
 pub mod scanner;
 pub mod sealed;
 pub mod stream_reader;
 pub mod video_errors;
+pub mod video_module;
 
 #[cfg(test)]
 mod error_keys;
