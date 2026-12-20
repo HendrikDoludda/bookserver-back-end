@@ -1,5 +1,6 @@
 use anyhow::Context;
-use bookserver_backend::app_state::{AppState, CoreState};
+use bookserver_backend::app_state::CoreState;
+use bookserver_backend::book_module::BooksModule;
 use bookserver_backend::config;
 use bookserver_backend::database_related_scripts::db::checked_unix_time;
 use bookserver_backend::database_related_scripts::db_email_settings;
@@ -25,6 +26,7 @@ use bookserver_backend::routes::watch_rooms::{self, WatchRooms};
 use bookserver_backend::scanner::cover_image_retriever::{bind_pdfium, Covers};
 use bookserver_backend::scanner::folder_watch::FolderWatch;
 use bookserver_backend::scanner::scan_jobs::ScanJobs;
+use bookserver_backend::video_module::VideoModule;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -153,16 +155,14 @@ async fn main() -> anyhow::Result<()> {
         watch,
         auth_limits,
     };
-    let state = AppState {
-        core,
-        provider_keys,
-        metadata,
-        metadata_jobs: MetadataJobs::new(),
-    };
-    let modules = server_modules(watch_rooms).context("The compiled-in modules conflict")?;
+    let modules = server_modules(
+        BooksModule::new(provider_keys, metadata, MetadataJobs::new()),
+        VideoModule::new(watch_rooms),
+    )
+    .context("The compiled-in modules conflict")?;
 
     let stopped = start_server(
-        state,
+        core,
         modules,
         listen_address,
         admin_page.as_deref(),

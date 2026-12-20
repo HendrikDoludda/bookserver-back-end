@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use tracing::info;
 
 use crate::{
-    app_state::AppState,
+    app_state::CoreState,
     book_module::BooksModule,
     error_types::RoutingErrors,
     listener::{
@@ -32,28 +32,9 @@ use crate::{
         invites::{
             add_invite, get_sign_up_settings, list_invites, remove_invite, replace_sign_up_settings,
         },
-        library::{
-            add_chapter, add_checkpoint, add_library, add_series_to_library, choose_library_cover,
-            choose_series_cover, clear_library_reading_mode, delete_chapter, delete_checkpoint,
-            delete_library, delete_series, get_cover, get_current_book, get_libraries,
-            get_library_authors, get_library_tags, get_next_book, get_page, get_pages,
-            get_progress, get_series, get_series_children, get_series_in_library, get_track,
-            get_tracks, list_chapters, list_checkpoints, list_series, merge_series, plan_series,
-            planned_series, remove_series_from_library, remove_series_score, request_file,
-            reset_library_cover, reset_series_cover, retrieve_metadata, save_progress,
-            search_catalog, set_library_reading_mode, set_reading_mode, set_series_score,
-            started_books, unplan_series, update_book, update_chapter, update_checkpoint,
-            update_library, update_series,
-        },
         locales::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
             list_managed_locales, save_locale_text, update_locale,
-        },
-        metadata::{
-            choose_metadata_source, get_metadata_candidates, get_metadata_contact,
-            list_metadata_providers, metadata_scan_status, rematch_library_metadata,
-            remove_metadata_contact, remove_provider_key, scan_all_metadata, scan_library_metadata,
-            set_metadata_contact, set_provider_key,
         },
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -61,13 +42,11 @@ use crate::{
             disable_totp, finalize_totp_set_up, renew_totp_recovery_codes, sign_in_totp,
             sign_in_totp_with_recovery_code, totp_start_set_up, totp_status,
         },
-        uploads::{list_folders, preview_uploads, upload_file},
         users::{
             create_reset_code, disable_user, enable_user, list_users, remove_user,
             turn_off_two_factor, update_user,
         },
     },
-    routes::watch_rooms::WatchRooms,
     video_module::VideoModule,
 };
 
@@ -75,13 +54,13 @@ use crate::{
 /// over HTTPS only when there is a `certificate`, which is read again once a day — until Ctrl-C
 /// or SIGTERM stops it.
 pub async fn start_server(
-    state: AppState,
+    core: CoreState,
     modules: Modules,
     address: SocketAddr,
     admin_page: Option<&Path>,
     certificate: Option<Certificate>,
 ) -> Result<(), RoutingErrors> {
-    let router = with_admin_page(app(state, &modules), admin_page);
+    let router = with_admin_page(app(core, &modules), admin_page);
 
     let listener = TcpListener::bind(address)
         .await
@@ -110,21 +89,17 @@ pub async fn start_server(
     Ok(())
 }
 
-/// The modules compiled into the server, each with what it needs of its own.
-pub fn server_modules(rooms: WatchRooms) -> Result<Modules, ModuleConflict> {
-    Modules::new(vec![
-        Arc::new(BooksModule),
-        Arc::new(VideoModule::new(rooms)),
-    ])
+/// The modules compiled into the server.
+pub fn server_modules(books: BooksModule, video: VideoModule) -> Result<Modules, ModuleConflict> {
+    Modules::new(vec![Arc::new(books), Arc::new(video)])
 }
 
-/// Everything the server answers: `/health`, and under `/api/v1` the core's and books' routes with
-/// each module's.
-pub fn app(state: AppState, modules: &Modules) -> Router {
-    let core = state.core.clone();
+/// Everything the server answers: `/health`, and under `/api/v1` the core's routes with each
+/// module's.
+pub fn app(core: CoreState, modules: &Modules) -> Router {
     let api = modules
         .iter()
-        .fold(api_routes().with_state(state), |api, module| {
+        .fold(core_routes().with_state(core.clone()), |api, module| {
             let routes = module.router(&core);
             match module.id() {
                 // The apps already released call books' and video's paths without a module's name.
@@ -140,114 +115,32 @@ pub fn app(state: AppState, modules: &Modules) -> Router {
         .method_not_allowed_fallback(method_not_allowed)
 }
 
-/// The whole app as the server builds it, for route tests.
+/// The whole app as the server builds it, for route tests: books' parts from `state`, and video
+/// with rooms of its own.
 #[cfg(test)]
-pub(crate) fn test_app(state: AppState) -> Router {
-    let modules = server_modules(WatchRooms::new()).expect("the server's modules register");
-    app(state, &modules)
+pub(crate) fn test_app(state: crate::book_module::BooksState) -> Router {
+    use crate::{book_module::BooksState, routes::watch_rooms::WatchRooms};
+    let BooksState {
+        core,
+        provider_keys,
+        metadata,
+        metadata_jobs,
+    } = state;
+    let books = BooksModule::new(provider_keys, metadata, metadata_jobs);
+    let modules = server_modules(books, VideoModule::new(WatchRooms::new()))
+        .expect("the server's modules register");
+    app(core, &modules)
 }
 
-/// The core's and books' routes, relative to `/api/v1`, until books has a router of its own.
-/// Routes mapped to `not_implemented` are placeholders whose handlers don't exist yet.
-fn api_routes() -> Router<AppState> {
+/// The core's routes, relative to `/api/v1`. Routes mapped to `not_implemented` are placeholders
+/// whose handlers don't exist yet.
+fn core_routes() -> Router<CoreState> {
     Router::new()
-        .route("/libraries", get(get_libraries).post(add_library))
-        .route(
-            "/libraries/{id}",
-            delete(delete_library).patch(update_library),
-        )
-        .route("/libraries/{id}/series", get(get_series_in_library))
-        .route("/libraries/{id}/tags", get(get_library_tags))
-        .route("/libraries/{id}/authors", get(get_library_authors))
-        .route(
-            "/libraries/{id}/series/{series_id}",
-            put(add_series_to_library).delete(remove_series_from_library),
-        )
-        .route(
-            "/libraries/{id}/cover",
-            put(choose_library_cover).delete(reset_library_cover),
-        )
-        .route(
-            "/libraries/{id}/reading_mode",
-            put(set_library_reading_mode).delete(clear_library_reading_mode),
-        )
-        .route("/libraries/{id}/metadata/scan", post(scan_library_metadata))
-        .route(
-            "/libraries/{id}/metadata/rematch",
-            post(rematch_library_metadata),
-        )
-        .route("/series", get(list_series))
-        .route("/series/planned", get(planned_series))
-        .route(
-            "/series/{id}",
-            get(get_series).patch(update_series).delete(delete_series),
-        )
-        .route("/series/{id}/books", get(get_series_children))
-        .route("/series/{id}/current_book", get(get_current_book))
-        .route("/series/{id}/checkpoints", get(list_checkpoints))
-        .route("/series/{id}/merges", post(merge_series))
-        .route(
-            "/series/{id}/cover",
-            put(choose_series_cover).delete(reset_series_cover),
-        )
-        .route("/series/{id}/reading_mode", put(set_reading_mode))
-        .route(
-            "/series/{id}/planned",
-            put(plan_series).delete(unplan_series),
-        )
-        .route(
-            "/series/{id}/my_score",
-            put(set_series_score).delete(remove_series_score),
-        )
-        .route(
-            "/series/{id}/metadata/candidates",
-            get(get_metadata_candidates),
-        )
-        .route("/series/{id}/metadata_source", put(choose_metadata_source))
-        .route("/books/started", get(started_books))
-        .route("/books/{id}", get(retrieve_metadata).patch(update_book))
-        .route("/books/{id}/next", get(get_next_book))
-        .route("/books/{id}/file", get(request_file))
-        .route("/books/{id}/pages", get(get_pages))
-        .route("/books/{id}/pages/{number}", get(get_page))
-        .route("/books/{id}/tracks", get(get_tracks))
-        .route("/books/{id}/tracks/{number}", get(get_track))
-        .route(
-            "/books/{id}/progress",
-            get(get_progress).patch(save_progress),
-        )
-        .route("/books/{id}/chapters", get(list_chapters).post(add_chapter))
-        .route(
-            "/chapters/{id}",
-            patch(update_chapter).delete(delete_chapter),
-        )
-        .route("/books/{id}/checkpoints", post(add_checkpoint))
-        .route(
-            "/checkpoints/{id}",
-            patch(update_checkpoint).delete(delete_checkpoint),
-        )
-        .route("/covers/{kind}/{id}", get(get_cover))
         .route("/scan", post(scan_all_directories))
         .route("/scan/status", get(scan_status))
         .route("/directories", get(list_directories).post(add_directory))
         .route("/directories/{id}", delete(remove_directory))
         .route("/directories/{id}/scan", post(scan_directory))
-        .route("/directories/{id}/folders", get(list_folders))
-        .route("/directories/{id}/upload_previews", post(preview_uploads))
-        .route("/directories/{id}/files/{*path}", put(upload_file))
-        .route("/metadata/scan", post(scan_all_metadata))
-        .route("/metadata/scan/status", get(metadata_scan_status))
-        .route("/metadata/providers", get(list_metadata_providers))
-        .route(
-            "/metadata/contact",
-            get(get_metadata_contact)
-                .put(set_metadata_contact)
-                .delete(remove_metadata_contact),
-        )
-        .route(
-            "/metadata/providers/{name}/key",
-            put(set_provider_key).delete(remove_provider_key),
-        )
         .route(
             "/email/settings",
             get(get_email_settings)
@@ -255,7 +148,6 @@ fn api_routes() -> Router<AppState> {
                 .delete(remove_email_settings),
         )
         .route("/email/test_mails", post(send_test_mail))
-        .route("/search", get(search_catalog))
         .route("/server", get(server_info))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))
@@ -326,7 +218,8 @@ mod tests {
     use rusqlite::OptionalExtension;
 
     use crate::{
-        app_state::{AppState, CoreState},
+        app_state::CoreState,
+        book_module::BooksState,
         database_related_scripts::{db_email_settings, db_metadata, db_sign_up_settings},
         metadata::{contact::ContactSource, MetadataProvider, MetadataProviders},
         models::{EmailConfig, SmtpTls},
@@ -6318,11 +6211,58 @@ mod tests {
         assert_eq!(sent[0].email, "bob@example.com");
     }
 
-    /// Every route except `/health`, `GET /api/v1/server`, the public `/api/v1/auth/…` routes and
-    /// the catalog's reads (`GET /api/v1/locales`, `GET /api/v1/locales/{code}/translations`). A
-    /// route added to the table belongs here too, so this test proves it can't be reached without
-    /// a login.
-    const GUARDED_ROUTES: &[(&str, &str)] = &[
+    /// Every route of the core's except `/health`, `GET /api/v1/server`, the public
+    /// `/api/v1/auth/…` routes and the catalog's reads (`GET /api/v1/locales`,
+    /// `GET /api/v1/locales/{code}/translations`). A route added to the core, books or video
+    /// belongs in its owner's list, so the tests below prove it can't be reached without a login
+    /// and that its owner alone serves it.
+    const CORE_GUARDED_ROUTES: &[(&str, &str)] = &[
+        ("POST", "/api/v1/scan"),
+        ("GET", "/api/v1/scan/status"),
+        ("GET", "/api/v1/directories"),
+        ("POST", "/api/v1/directories"),
+        ("DELETE", "/api/v1/directories/1"),
+        ("POST", "/api/v1/directories/1/scan"),
+        ("GET", "/api/v1/email/settings"),
+        ("PUT", "/api/v1/email/settings"),
+        ("DELETE", "/api/v1/email/settings"),
+        ("POST", "/api/v1/email/test_mails"),
+        ("GET", "/api/v1/account"),
+        ("PUT", "/api/v1/account/password"),
+        ("GET", "/api/v1/account/sessions"),
+        ("DELETE", "/api/v1/account/sessions/1"),
+        ("PUT", "/api/v1/account/username"),
+        ("PUT", "/api/v1/account/email"),
+        ("POST", "/api/v1/account/email/confirm"),
+        ("GET", "/api/v1/account/settings"),
+        ("PUT", "/api/v1/account/settings"),
+        ("GET", "/api/v1/account/totp"),
+        ("POST", "/api/v1/account/totp"),
+        ("POST", "/api/v1/account/totp/confirm"),
+        ("POST", "/api/v1/account/totp/disable"),
+        ("POST", "/api/v1/account/totp/recovery_codes"),
+        ("GET", "/api/v1/users"),
+        ("PATCH", "/api/v1/users/1"),
+        ("DELETE", "/api/v1/users/1"),
+        ("PUT", "/api/v1/users/1/disabled"),
+        ("DELETE", "/api/v1/users/1/disabled"),
+        ("POST", "/api/v1/users/1/password_reset_code"),
+        ("DELETE", "/api/v1/users/1/two_factor"),
+        ("GET", "/api/v1/invites"),
+        ("POST", "/api/v1/invites"),
+        ("DELETE", "/api/v1/invites/1"),
+        ("GET", "/api/v1/settings/sign_up"),
+        ("PUT", "/api/v1/settings/sign_up"),
+        ("POST", "/api/v1/locales"),
+        ("GET", "/api/v1/locales/managed"),
+        ("PATCH", "/api/v1/locales/de"),
+        ("GET", "/api/v1/locales/de/texts"),
+        ("PUT", "/api/v1/locales/de/texts/browse/title"),
+        ("DELETE", "/api/v1/locales/de/texts/browse/title"),
+    ];
+
+    /// Every route of books'.
+    const BOOKS_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("GET", "/api/v1/libraries"),
         ("POST", "/api/v1/libraries"),
         ("PATCH", "/api/v1/libraries/1"),
@@ -6372,12 +6312,6 @@ mod tests {
         ("PATCH", "/api/v1/checkpoints/1"),
         ("DELETE", "/api/v1/checkpoints/1"),
         ("GET", "/api/v1/covers/book/1"),
-        ("POST", "/api/v1/scan"),
-        ("GET", "/api/v1/scan/status"),
-        ("GET", "/api/v1/directories"),
-        ("POST", "/api/v1/directories"),
-        ("DELETE", "/api/v1/directories/1"),
-        ("POST", "/api/v1/directories/1/scan"),
         ("GET", "/api/v1/directories/1/folders"),
         ("POST", "/api/v1/directories/1/upload_previews"),
         (
@@ -6392,43 +6326,11 @@ mod tests {
         ("DELETE", "/api/v1/metadata/contact"),
         ("PUT", "/api/v1/metadata/providers/metron/key"),
         ("DELETE", "/api/v1/metadata/providers/metron/key"),
-        ("GET", "/api/v1/email/settings"),
-        ("PUT", "/api/v1/email/settings"),
-        ("DELETE", "/api/v1/email/settings"),
-        ("POST", "/api/v1/email/test_mails"),
         ("GET", "/api/v1/search"),
-        ("GET", "/api/v1/account"),
-        ("PUT", "/api/v1/account/password"),
-        ("GET", "/api/v1/account/sessions"),
-        ("DELETE", "/api/v1/account/sessions/1"),
-        ("PUT", "/api/v1/account/username"),
-        ("PUT", "/api/v1/account/email"),
-        ("POST", "/api/v1/account/email/confirm"),
-        ("GET", "/api/v1/account/settings"),
-        ("PUT", "/api/v1/account/settings"),
-        ("GET", "/api/v1/account/totp"),
-        ("POST", "/api/v1/account/totp"),
-        ("POST", "/api/v1/account/totp/confirm"),
-        ("POST", "/api/v1/account/totp/disable"),
-        ("POST", "/api/v1/account/totp/recovery_codes"),
-        ("GET", "/api/v1/users"),
-        ("PATCH", "/api/v1/users/1"),
-        ("DELETE", "/api/v1/users/1"),
-        ("PUT", "/api/v1/users/1/disabled"),
-        ("DELETE", "/api/v1/users/1/disabled"),
-        ("POST", "/api/v1/users/1/password_reset_code"),
-        ("DELETE", "/api/v1/users/1/two_factor"),
-        ("GET", "/api/v1/invites"),
-        ("POST", "/api/v1/invites"),
-        ("DELETE", "/api/v1/invites/1"),
-        ("GET", "/api/v1/settings/sign_up"),
-        ("PUT", "/api/v1/settings/sign_up"),
-        ("POST", "/api/v1/locales"),
-        ("GET", "/api/v1/locales/managed"),
-        ("PATCH", "/api/v1/locales/de"),
-        ("GET", "/api/v1/locales/de/texts"),
-        ("PUT", "/api/v1/locales/de/texts/browse/title"),
-        ("DELETE", "/api/v1/locales/de/texts/browse/title"),
+    ];
+
+    /// Every route of video's.
+    const VIDEO_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("POST", "/api/v1/watch_rooms"),
         ("GET", "/api/v1/watch_rooms/1"),
         ("GET", "/api/v1/watch_rooms/1/events"),
@@ -6941,7 +6843,11 @@ mod tests {
         );
         let app = test_app(temp.state(Mailer::Disabled));
 
-        for &(method, uri) in GUARDED_ROUTES {
+        let routes = CORE_GUARDED_ROUTES
+            .iter()
+            .chain(BOOKS_GUARDED_ROUTES)
+            .chain(VIDEO_GUARDED_ROUTES);
+        for &(method, uri) in routes {
             for token in [None, Some("expired")] {
                 let request = match token {
                     Some(token) => authorized(method, uri, token, None),
@@ -6954,6 +6860,58 @@ mod tests {
                     serde_json::json!({ "error": "unauthorized" }),
                     "{method} {uri}"
                 );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn each_guarded_route_is_answered_by_the_core_or_by_its_own_module_only() {
+        use crate::{
+            book_module::BooksModule,
+            modules::{Module, Modules},
+            routes::watch_rooms::WatchRooms,
+            video_module::VideoModule,
+        };
+        use std::sync::Arc;
+
+        let temp = TempDatabase::open();
+        let books = || -> Arc<dyn Module> {
+            let BooksState {
+                provider_keys,
+                metadata,
+                metadata_jobs,
+                ..
+            } = temp.state(Mailer::Disabled);
+            Arc::new(BooksModule::new(provider_keys, metadata, metadata_jobs))
+        };
+        let video = || -> Arc<dyn Module> { Arc::new(VideoModule::new(WatchRooms::new())) };
+
+        for (modules, with_books, with_video) in [
+            (vec![], false, false),
+            (vec![books()], true, false),
+            (vec![video()], false, true),
+        ] {
+            let modules = Modules::new(modules).unwrap();
+            let app = super::app(temp.core_state(Mailer::Disabled), &modules);
+            for (routes, served) in [
+                (CORE_GUARDED_ROUTES, true),
+                (BOOKS_GUARDED_ROUTES, with_books),
+                (VIDEO_GUARDED_ROUTES, with_video),
+            ] {
+                let (expected, key) = match served {
+                    true => (StatusCode::UNAUTHORIZED, "unauthorized"),
+                    false => (StatusCode::NOT_FOUND, "not_found"),
+                };
+                for &(method, uri) in routes {
+                    let (status, _, body) = call(&app, bare(method, uri)).await;
+                    let mounted = format!("{method} {uri}, books {with_books}, video {with_video}");
+                    assert_eq!(status, expected, "{mounted}");
+                    assert_eq!(
+                        json(&body),
+                        serde_json::json!({ "error": key }),
+                        "{mounted}"
+                    );
+                }
             }
         }
     }
@@ -8836,8 +8794,8 @@ mod tests {
     ]}}}"#;
 
     /// Router state on `temp` whose metadata providers are `stub`.
-    fn asking(temp: &TempDatabase, stub: &ProviderStub) -> AppState {
-        AppState {
+    fn asking(temp: &TempDatabase, stub: &ProviderStub) -> BooksState {
+        BooksState {
             metadata: MetadataProviders::at(&stub.url, Duration::from_secs(5)),
             ..temp.state(Mailer::Disabled)
         }
@@ -9062,8 +9020,8 @@ mod tests {
 
     /// Router state on `temp` whose metadata providers are `stub`, with AniList's own image host:
     /// only for lookups, which never fetch a cover, so the real host is never asked.
-    fn on_anilists_image_host(temp: &TempDatabase, stub: &ProviderStub) -> AppState {
-        AppState {
+    fn on_anilists_image_host(temp: &TempDatabase, stub: &ProviderStub) -> BooksState {
+        BooksState {
             metadata: MetadataProviders::at_with_covers(
                 &stub.url,
                 "https://s4.anilist.co",
@@ -9089,7 +9047,7 @@ mod tests {
         )
         .await;
         // MangaDex's own image host: the cover would be fetched from there, were it confirmed.
-        let app = test_app(AppState {
+        let app = test_app(BooksState {
             metadata: MetadataProviders::at_with_covers(
                 &stub.url,
                 "https://uploads.mangadex.org",
@@ -9405,7 +9363,7 @@ mod tests {
         let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
         let entry = entry_with_cover(&format!("{}/bx30002.png", images.url));
         let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
-        let app = test_app(AppState {
+        let app = test_app(BooksState {
             metadata: MetadataProviders::at_with_covers(
                 &api.url,
                 &images.url,
@@ -9456,7 +9414,7 @@ mod tests {
         let images = ProviderStub::answering(StatusCode::OK, &[], &png).await;
         let entry = entry_with_cover(&format!("{}/bx30002.png", images.url));
         let api = ProviderStub::answering(StatusCode::OK, &[], &entry).await;
-        let app = test_app(AppState {
+        let app = test_app(BooksState {
             metadata: MetadataProviders::at_with_covers(
                 &api.url,
                 &images.url,
@@ -9782,7 +9740,7 @@ mod tests {
         let silent = ProviderStub::silent().await;
         let admin = logged_in(&temp, "alice", "admin");
         // The pass waits on the silent provider for longer than the test runs.
-        let app = test_app(AppState {
+        let app = test_app(BooksState {
             metadata: MetadataProviders::at(&silent.url, Duration::from_secs(60)),
             ..temp.state(Mailer::Disabled)
         });
@@ -10069,7 +10027,7 @@ mod tests {
         let temp = TempDatabase::open();
         let admin = logged_in(&temp, "alice", "admin");
         let nowhere = format!("http://127.0.0.1:{}", unused_port());
-        let app = test_app(AppState {
+        let app = test_app(BooksState {
             metadata: MetadataProviders::at_with(
                 &nowhere,
                 &nowhere,
@@ -10166,10 +10124,10 @@ mod tests {
         json(&body)
     }
 
-    /// The host and the login of the mailer a request takes from `state`; `None` for one that
-    /// doesn't send over SMTP.
-    fn mailing_through(state: &AppState) -> Option<(String, Option<(String, String)>)> {
-        match Mailer::from_ref(state) {
+    /// The host and the login of the mailer a request takes from the core's state; `None` for one
+    /// that doesn't send over SMTP.
+    fn mailing_through(core: &CoreState) -> Option<(String, Option<(String, String)>)> {
+        match Mailer::from_ref(core) {
             Mailer::Smtp(config) => Some((config.host.clone(), config.credentials.clone())),
             _ => None,
         }
@@ -10235,7 +10193,7 @@ mod tests {
         assert_eq!(email_settings_shown(&app, &admin).await, server);
         let server_login = Some(("server-user".to_string(), "server-secret".to_string()));
         assert_eq!(
-            mailing_through(&state),
+            mailing_through(&state.core),
             Some(("smtp.server.example".to_string(), server_login.clone()))
         );
 
@@ -10257,7 +10215,7 @@ mod tests {
         );
         assert!(!logs.contains(APP_PASSWORD), "{logs}");
         assert_eq!(
-            mailing_through(&state),
+            mailing_through(&state.core),
             Some(("smtp.app.example".to_string(), app_login())),
             "the next request mails through them"
         );
@@ -10298,7 +10256,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(
-            mailing_through(&state),
+            mailing_through(&state.core),
             Some(("smtp.app.example".to_string(), app_login())),
             "a password left out keeps the one set before"
         );
@@ -10316,7 +10274,7 @@ mod tests {
             .is_none());
         assert_eq!(email_settings_shown(&app, &admin).await, server);
         assert_eq!(
-            mailing_through(&state),
+            mailing_through(&state.core),
             Some(("smtp.server.example".to_string(), server_login))
         );
     }
@@ -10391,7 +10349,7 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(email_settings_shown(&app, &admin).await, off);
-        assert_eq!(mailing_through(&state), None);
+        assert_eq!(mailing_through(&state.core), None);
 
         let mailpit = email_change(serde_json::json!({
             "host": "localhost",
@@ -10403,7 +10361,7 @@ mod tests {
         let (status, _, _) = call(&app, authorized("PUT", EMAIL_SETTINGS, &admin, mailpit)).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(
-            mailing_through(&state),
+            mailing_through(&state.core),
             Some(("localhost".to_string(), None))
         );
         let shown = email_settings_shown(&app, &admin).await;
@@ -10437,7 +10395,7 @@ mod tests {
                 from_name: "Books".to_string(),
             })
             .unwrap();
-        let state = AppState {
+        let state = BooksState {
             core: CoreState {
                 mail: MailSettings::new(Mailer::Disabled, &[7; 32], Some(sealed_elsewhere)),
                 ..temp.core_state(Mailer::Disabled)
@@ -10451,7 +10409,7 @@ mod tests {
             (&shown["source"], &shown["app_unreadable"]),
             (&serde_json::Value::Null, &serde_json::json!(true))
         );
-        assert_eq!(mailing_through(&state), None);
+        assert_eq!(mailing_through(&state.core), None);
 
         let without_password = email_change(serde_json::json!({ "password": null }));
         let (status, _, body) = call(
@@ -10483,7 +10441,7 @@ mod tests {
             (&serde_json::json!("app"), &serde_json::json!(false))
         );
         assert_eq!(
-            mailing_through(&state),
+            mailing_through(&state.core),
             Some(("smtp.app.example".to_string(), app_login()))
         );
     }
@@ -10864,7 +10822,7 @@ mod tests {
         })
         .await;
         // Open Library's own image host: candidates keep their addresses, and nothing fetches one.
-        let app = test_app(AppState {
+        let app = test_app(BooksState {
             metadata: MetadataProviders::at_with_covers(
                 &stub.url,
                 "https://covers.openlibrary.org",
@@ -11435,7 +11393,7 @@ mod tests {
     ];
 
     fn paced_app(temp: &TempDatabase) -> Router {
-        test_app(AppState {
+        test_app(BooksState {
             core: CoreState {
                 auth_limits: AuthLimits::new(AUTH_PACE),
                 ..temp.core_state(Mailer::Disabled)
@@ -11541,7 +11499,7 @@ mod tests {
             std::sync::Arc::new(Mounted(ModuleId::Music)),
         ])
         .unwrap();
-        super::app(temp.state(Mailer::Disabled), &modules)
+        super::app(temp.core_state(Mailer::Disabled), &modules)
     }
 
     #[tokio::test]
@@ -11614,8 +11572,16 @@ mod tests {
 
     #[test]
     fn the_servers_modules_are_books_and_video_and_books_reads_every_library_type() {
-        use crate::{models::LibraryType, modules::ModuleId, routes::watch_rooms::WatchRooms};
-        let modules = super::server_modules(WatchRooms::new()).unwrap();
+        use crate::{
+            book_module::BooksModule, metadata::metadata_jobs::MetadataJobs, models::LibraryType,
+            modules::ModuleId, routes::watch_rooms::WatchRooms, video_module::VideoModule,
+        };
+        let metadata = MetadataProviders::at(
+            &format!("http://127.0.0.1:{}", unused_port()),
+            Duration::from_secs(5),
+        );
+        let books = BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new());
+        let modules = super::server_modules(books, VideoModule::new(WatchRooms::new())).unwrap();
         let ids: Vec<ModuleId> = modules.iter().map(|module| module.id()).collect();
         assert_eq!(ids, [ModuleId::Books, ModuleId::Video]);
         for library_type in LibraryType::ALL {

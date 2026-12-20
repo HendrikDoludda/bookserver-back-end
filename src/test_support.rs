@@ -32,7 +32,8 @@ use uuid::Uuid;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 use crate::{
-    app_state::{AppState, CoreState},
+    app_state::CoreState,
+    book_module::BooksState,
     database_related_scripts::{
         db::{configure, Database},
         migrations, translation_seed,
@@ -455,10 +456,10 @@ impl TempDatabase {
         }
     }
 
-    /// Router state: [`TempDatabase::core_state`], and metadata providers at a port nothing
+    /// Books' state: [`TempDatabase::core_state`], and metadata providers at a port nothing
     /// listens on — a test that looks something up gives its own.
-    pub fn state(&self, mailer: Mailer) -> AppState {
-        AppState {
+    pub fn state(&self, mailer: Mailer) -> BooksState {
+        BooksState {
             core: self.core_state(mailer),
             provider_keys: test_provider_keys(),
             metadata: MetadataProviders::at(
