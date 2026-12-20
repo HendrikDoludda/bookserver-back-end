@@ -620,7 +620,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         let modules = Modules::new(vec![Arc::new(AddsOneEach)]).unwrap();
         let jobs = ScanJobs::start(Arc::clone(&temp.db), covers, modules);
 

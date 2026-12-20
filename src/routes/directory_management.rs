@@ -323,7 +323,7 @@ mod tests {
         temp: &TempDatabase,
         new: NewDirectory,
     ) -> Result<WithId<DirectorySummary>, AppErrors> {
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         add_directory(Arc::clone(&temp.db), covers.folder, new).await
     }
 
@@ -647,7 +647,7 @@ mod tests {
         let elsewhere = TempDir::new();
         fs::create_dir_all(dir.path().join("data")).unwrap();
         let db = Arc::new(Database::open(&dir.path().join("data/app_data.sqlite")).unwrap());
-        let covers = Covers::in_folder(&elsewhere.path().join("covers"), None).unwrap();
+        let covers = Covers::in_folder(&elsewhere.path().join("covers")).unwrap();
         let add = |path: PathBuf| {
             add_directory(Arc::clone(&db), covers.folder.clone(), request(&path, None))
         };

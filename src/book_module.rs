@@ -1,13 +1,17 @@
 //! Books as a module of the core: today's catalog, readers, metadata and uploads, their state,
 //! their routes and their scanner.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use axum::{
     extract::FromRef,
     routing::{get, patch, post, put},
     Router,
 };
+use pdfium_render::prelude::Pdfium;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
@@ -199,6 +203,9 @@ pub struct BooksModule {
     provider_keys: ProviderKeyCipher,
     metadata: MetadataProviders,
     metadata_jobs: MetadataJobs,
+    /// The library a PDF's cover is rendered and its pages counted with; `None` without it: a PDF
+    /// then gets neither, but still its row.
+    pdfium: Option<Arc<Pdfium>>,
 }
 
 impl BooksModule {
@@ -211,7 +218,13 @@ impl BooksModule {
             provider_keys,
             metadata,
             metadata_jobs,
+            pdfium: None,
         }
+    }
+
+    /// The same module, its scanner rendering PDFs with `pdfium`.
+    pub fn with_pdfium(self, pdfium: Option<Arc<Pdfium>>) -> Self {
+        BooksModule { pdfium, ..self }
     }
 }
 
@@ -264,6 +277,10 @@ impl Module for BooksModule {
     fn scanner(&self) -> Option<&dyn Scanner> {
         Some(self)
     }
+
+    fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
+        Ok(Database::cover_names_with_connection(conn)?)
+    }
 }
 
 impl Scanner for BooksModule {
@@ -276,7 +293,15 @@ impl Scanner for BooksModule {
         heartbeat: &Heartbeat,
         progress: &mut dyn FnMut(ScanProgress),
     ) -> Result<ScanReport, AppErrors> {
-        folder_scanner::scan(db, covers, targets, full, heartbeat, progress)
+        folder_scanner::scan(
+            db,
+            covers,
+            self.pdfium.as_deref(),
+            targets,
+            full,
+            heartbeat,
+            progress,
+        )
     }
 }
 

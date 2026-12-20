@@ -575,7 +575,7 @@ mod tests {
         mode: BulkPassMode,
     ) -> FinishedBulkPass {
         let jobs = MetadataJobs::new();
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         start(&jobs, Arc::clone(&temp.db), providers, covers, scope, mode).unwrap();
         jobs.idle().await;
         jobs.status().last.unwrap()
@@ -818,7 +818,7 @@ mod tests {
             })
             .unwrap();
         let stub = anilist(vec![("Berserk", found(&[(30002, "Berserk")], None))]).await;
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
 
         let (outcome, logs) = capture_logs_of(look_up(
             &temp.db,

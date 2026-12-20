@@ -355,7 +355,7 @@ mod tests {
     fn a_scan_indexes_every_book_it_adds_and_follows_a_reparse_and_a_move() {
         let temp = TempDatabase::open();
         let folder = TempDir::new();
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         temp.db
             .insert(&Directory {
                 path: folder.path().to_string_lossy().into_owned(),

@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn a_cover_is_served_only_from_inside_the_cover_folder() {
         let temp = TempDatabase::open();
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         let files = TempDir::new();
         let own = temp.covers.write("own.png", b"cover");
         let outside = files.write("outside.png", b"not a cover");
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn a_symlink_in_the_cover_folder_leading_out_is_not_served() {
         let temp = TempDatabase::open();
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         let files = TempDir::new();
         let outside = files.write("outside.png", b"not a cover");
         std::os::unix::fs::symlink(&outside, covers.folder.join("linked.png")).unwrap();

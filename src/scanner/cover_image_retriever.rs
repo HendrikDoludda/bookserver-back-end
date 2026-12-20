@@ -1,4 +1,3 @@
-use pdfium_render::prelude::*;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,7 +5,6 @@ use std::sync::Arc;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock, RwLockWriteGuard};
 use uuid::Uuid;
 
-use crate::config;
 use crate::error_types::CoverImageError;
 
 pub(crate) const DEFAULT_IMAGE: &str = "example-cover.png";
@@ -17,20 +15,17 @@ const DEFAULT_IMAGE_BYTES: &[u8] = include_bytes!("../../assets/example-cover.pn
 /// The extensions a cover can have; an existing cover is looked for under each.
 const COVER_EXTENSIONS: [&str; 4] = ["jpg", "png", "webp", "gif"];
 
-/// Where covers are written and served from, and the PDFium library that renders a PDF's first
-/// page.
+/// Where covers are written and served from.
 #[derive(Clone)]
 pub struct Covers {
     /// The folder every cover file lies in; a row names a file in it.
     pub folder: PathBuf,
-    /// `None` without the library: a PDF then gets no cover, but still its row.
-    pub pdfium: Option<Arc<Pdfium>>,
     /// Read-held by each cover written outside a scan until a row names it, write-held by a scan
     /// deleting the covers no row names.
     naming: Arc<RwLock<()>>,
 }
 
-/// A book's cover picture as its file holds it, and the extension of its type.
+/// A cover picture as the file it came from holds it, and the extension of its type.
 #[derive(Debug, PartialEq)]
 pub struct Picture {
     pub bytes: Vec<u8>,
@@ -49,7 +44,7 @@ impl Covers {
     /// ([`DEFAULT_IMAGE`]) if it lacks one; one it has is left as it is.
     // Kept with every symlink resolved: a directory being added is compared with it by real
     // location, which a missing folder doesn't have yet.
-    pub fn in_folder(folder: &Path, pdfium: Option<Arc<Pdfium>>) -> io::Result<Self> {
+    pub fn in_folder(folder: &Path) -> io::Result<Self> {
         fs::create_dir_all(folder)?;
         let folder = fs::canonicalize(folder)?;
         if !folder.join(DEFAULT_IMAGE).exists() {
@@ -58,17 +53,15 @@ impl Covers {
         }
         Ok(Covers {
             folder,
-            pdfium,
             naming: Arc::default(),
         })
     }
 
-    /// Covers in `folder`, which is neither made nor given the fallback cover, without PDFium.
+    /// Covers in `folder`, which is neither made nor given the fallback cover.
     #[cfg(test)]
     pub fn unmade(folder: PathBuf) -> Self {
         Covers {
             folder,
-            pdfium: None,
             naming: Arc::default(),
         }
     }
@@ -78,8 +71,8 @@ impl Covers {
         self.folder.join(name)
     }
 
-    /// The name of the cover written for a book whose file hashes to `hash`, under any extension;
-    /// `None` when there is none.
+    /// The name of the cover written for a file that hashes to `hash`, under any extension; `None`
+    /// when there is none.
     pub(crate) fn existing(&self, hash: &str) -> Option<String> {
         if hash.is_empty() {
             return None;
@@ -90,10 +83,10 @@ impl Covers {
             .find(|name| self.folder.join(name).is_file())
     }
 
-    /// Writes `picture`, the cover of a book whose file hashes to `hash`, under that hash; answers
+    /// Writes `picture`, the cover held by a file that hashes to `hash`, under that hash; answers
     /// its file name. `None` when it can't be written, which is logged.
     pub(crate) fn write_picture(&self, hash: &str, picture: &Picture) -> Option<String> {
-        // Covers are named by the hash: without one, every such book would share one file.
+        // Covers are named by the hash: without one, every such file would share one cover.
         if hash.is_empty() {
             return None;
         }
@@ -133,46 +126,6 @@ impl Covers {
     }
 }
 
-/// Binds the PDFium library once: from the binary's folder, else the working directory, else the
-/// system's library path. `None`, with a warning, when none has it; a library that is there but
-/// can't be loaded is warned about too.
-// `Pdfium::default()` tries only the last two places, and panics when both fail.
-pub fn bind_pdfium() -> Option<Pdfium> {
-    bind_in(&config::shipped_folders()).or_else(bind_system)
-}
-
-/// PDFium from the first of `folders` whose library loads; one that is there but doesn't load
-/// is warned about.
-fn bind_in(folders: &[PathBuf]) -> Option<Pdfium> {
-    for folder in folders {
-        let path = Pdfium::pdfium_platform_library_name_at_path(folder);
-        if !path.is_file() {
-            continue;
-        }
-        match Pdfium::bind_to_library(&path) {
-            Ok(bindings) => {
-                tracing::info!("PDFium loaded from {}", path.display());
-                return Some(Pdfium::new(bindings));
-            }
-            Err(error) => tracing::warn!("PDFium at {} can't be loaded: {error:?}", path.display()),
-        }
-    }
-    None
-}
-
-fn bind_system() -> Option<Pdfium> {
-    match Pdfium::bind_to_system_library() {
-        Ok(bindings) => {
-            tracing::info!("PDFium loaded from the system's library path");
-            Some(Pdfium::new(bindings))
-        }
-        Err(error) => {
-            tracing::warn!("The PDFium library can't be loaded, so PDFs get no cover: {error:?}");
-            None
-        }
-    }
-}
-
 fn write_cover(
     folder: &Path,
     hash: &str,
@@ -205,7 +158,7 @@ fn create_folder(folder: &Path) -> Result<(), CoverImageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{capture_logs, TempDir};
+    use crate::test_support::TempDir;
 
     const HASH: &str = "0123abcd";
 
@@ -230,40 +183,10 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_without_pdfium_is_passed_over_without_a_warning() {
-        let empty = TempDir::new();
-        fs::create_dir_all(empty.path()).unwrap();
-
-        let mut bound = None;
-        let logs = capture_logs(|| bound = bind_in(&[empty.path().to_path_buf()]));
-
-        assert!(bound.is_none());
-        assert!(!logs.contains("PDFium"), "{logs}");
-    }
-
-    #[test]
-    fn a_pdfium_library_that_does_not_load_is_warned_about_and_passed_over() {
-        let broken = TempDir::new();
-        let library = broken.write(
-            &Pdfium::pdfium_platform_library_name().to_string_lossy(),
-            b"not a library",
-        );
-
-        let mut bound = None;
-        let logs = capture_logs(|| bound = bind_in(&[broken.path().to_path_buf()]));
-
-        assert!(bound.is_none());
-        assert!(
-            logs.contains(&format!("PDFium at {} can't be loaded", library.display())),
-            "{logs}"
-        );
-    }
-
-    #[test]
     fn a_new_cover_folder_gets_the_fallback_cover_and_nothing_else() {
         let dir = TempDir::new();
 
-        let covers = Covers::in_folder(&dir.path().join("covers"), None).unwrap();
+        let covers = Covers::in_folder(&dir.path().join("covers")).unwrap();
 
         assert_eq!(files_in(&covers.folder), [DEFAULT_IMAGE]);
         assert_eq!(
@@ -281,7 +204,7 @@ mod tests {
         let dir = TempDir::new();
         dir.write(&format!("covers/{DEFAULT_IMAGE}"), b"one of its own");
 
-        let covers = Covers::in_folder(&dir.path().join("covers"), None).unwrap();
+        let covers = Covers::in_folder(&dir.path().join("covers")).unwrap();
 
         assert_eq!(
             fs::read(covers.path_of(DEFAULT_IMAGE)).unwrap(),

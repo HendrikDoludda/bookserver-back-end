@@ -1,7 +1,11 @@
 //! The modules attached to the core, and the registry the core finds them in. A module reaches the
 //! core only through [`Module`], so the core never names a module's own types.
 
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::Arc,
+};
 
 use axum::Router;
 use rusqlite::Connection;
@@ -82,6 +86,11 @@ pub trait Module: Send + Sync {
     /// This module's scanner, if it reads files of its directories.
     fn scanner(&self) -> Option<&dyn Scanner> {
         None
+    }
+
+    /// Every cover file this module's rows name; a full scan deletes the files no module names.
+    fn cover_names(&self, _conn: &Connection) -> Result<HashSet<String>, AppErrors> {
+        Ok(HashSet::new())
     }
 }
 

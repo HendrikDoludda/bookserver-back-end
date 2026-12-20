@@ -441,16 +441,16 @@ impl TempDatabase {
     }
 
     /// The core's state on this database, with the given mailer, `TEST_SETUP_CODE`,
-    /// `test_cipher()`, [`TempDatabase::covers`] as the cover folder, without PDFium, a scan
-    /// worker of its own that no module's scanner reads for, no directory watched, and no limit on
-    /// the auth routes, whose requests here come from no client address.
+    /// `test_cipher()`, [`TempDatabase::covers`] as the cover folder, a scan worker of its own
+    /// that no module's scanner reads for, no directory watched, and no limit on the auth routes,
+    /// whose requests here come from no client address.
     pub fn core_state(&self, mailer: Mailer) -> CoreState {
         self.core_state_scanned_by(mailer, Modules::default())
     }
 
     /// [`TempDatabase::core_state`], its scan worker reading through the scanners of `scanners`.
     fn core_state_scanned_by(&self, mailer: Mailer, scanners: Modules) -> CoreState {
-        let covers = Covers::in_folder(self.covers.path(), None).expect("make the cover folder");
+        let covers = Covers::in_folder(self.covers.path()).expect("make the cover folder");
         CoreState {
             db: Arc::clone(&self.db),
             mail: MailSettings::new(mailer, &[7; 32], None),

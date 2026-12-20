@@ -636,7 +636,7 @@ mod tests {
                 created_at: std::time::SystemTime::now(),
             })
             .unwrap();
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
         // The scan blocks on the cover folder's naming, which only a blocking thread may.
         let scan = || {
             let (db, covers) = (Arc::clone(&temp.db), covers.clone());

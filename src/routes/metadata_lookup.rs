@@ -248,7 +248,7 @@ mod tests {
         })
         .await;
         let providers = MetadataProviders::at(&stub.url, Duration::from_secs(5));
-        let covers = Covers::in_folder(temp.covers.path(), None).unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
 
         let volumes = confirm(
             Arc::clone(&temp.db),

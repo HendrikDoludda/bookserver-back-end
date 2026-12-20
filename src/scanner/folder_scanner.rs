@@ -15,6 +15,7 @@ use std::{
 
 use blake3::Hasher;
 use once_cell::sync::Lazy;
+use pdfium_render::prelude::Pdfium;
 use regex::Regex;
 use rusqlite::{Connection, ToSql};
 use tracing::{info, warn};
@@ -33,7 +34,7 @@ use crate::database_related_scripts::db_checkpoints;
 use crate::db::{checked_unix_time, Database};
 use crate::error_types::{AppErrors, DatabaseError};
 use crate::scanner::comic_info;
-use crate::scanner::cover_image_retriever::{Covers, DEFAULT_IMAGE};
+use crate::scanner::cover_image_retriever::Covers;
 use crate::scanner::file_details::{self, FileDetails, Wanted};
 use crate::scanner::heartbeat::Heartbeat;
 use crate::scanner::measure::Measure;
@@ -86,10 +87,12 @@ static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
 /// Scans `targets` — books' folders of the scan, as [`scan::Scanner::scan`] hands them over — and
 /// answers what it did and where its time went, once its last book is written. `progress` hears
 /// how many books the walk found, then how far the scan got after each book. `heartbeat` hears
-/// every step; once the worker gives up on the scan, it writes nothing more.
+/// every step; once the worker gives up on the scan, it writes nothing more. A PDF's cover and
+/// pages are read through `pdfium`.
 pub fn scan(
     db: &Database,
     covers: &Covers,
+    pdfium: Option<&Pdfium>,
     targets: &[ScanTarget],
     full: bool,
     heartbeat: &Heartbeat,
@@ -134,6 +137,7 @@ pub fn scan(
                 let stored = store(
                     db,
                     covers,
+                    pdfium,
                     directory_id,
                     book,
                     &context,
@@ -173,17 +177,6 @@ pub fn scan(
         remove_emptied(conn, &left)?;
         Ok(removed)
     })?;
-    if full {
-        match measure.time(&measure.store, || {
-            remove_orphan_covers(db, covers, heartbeat)
-        }) {
-            Ok(0) => {}
-            Ok(removed) => {
-                info!("{removed} cover files no book, series or library named were deleted")
-            }
-            Err(error) => warn!("the cover folder couldn't be tidied: {error}"),
-        }
-    }
     report.measures = measure.finish();
     log_ended(&report, found, started.elapsed());
     Ok(report)
@@ -357,33 +350,6 @@ fn remove_emptied(conn: &Connection, left: &BTreeSet<i64>) -> Result<(), Databas
         }
     }
     Ok(())
-}
-
-/// Deletes the files in the cover folder that no book, series or library names, except the
-/// fallback cover; answers how many went. It runs inside the scan job, so no other running scan
-/// writes a cover meanwhile, and waits for every cover written outside a scan to be named
-/// (`Covers::hold_naming`); one given up on stops before its next deletion.
-fn remove_orphan_covers(
-    db: &Database,
-    covers: &Covers,
-    heartbeat: &Heartbeat,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let _deleting = covers.hold_deleting();
-    let named = db.read_now(|conn| Ok(Database::cover_names_with_connection(conn)?))?;
-    let mut removed = 0;
-    for entry in fs::read_dir(&covers.folder)? {
-        let entry = entry?;
-        let kept = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name == DEFAULT_IMAGE || named.contains(name));
-        if !kept && entry.file_type()?.is_file() {
-            heartbeat.check()?;
-            fs::remove_file(entry.path())?;
-            removed += 1;
-        }
-    }
-    Ok(removed)
 }
 
 /// A book file or an image folder that the walk found.
@@ -563,9 +529,14 @@ fn record(
 
 /// Stores `found` as a new book of the directory — or as a moved one, in the row whose file
 /// `context` shows lost — or brings its stored row up to date with it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
 fn store(
     db: &Database,
     covers: &Covers,
+    pdfium: Option<&Pdfium>,
     directory_id: i64,
     found: &Found,
     context: &ScanContext,
@@ -591,6 +562,7 @@ fn store(
             refresh(
                 db,
                 covers,
+                pdfium,
                 directory_id,
                 found,
                 stored,
@@ -602,6 +574,7 @@ fn store(
         None => add(
             db,
             covers,
+            pdfium,
             directory_id,
             found,
             fingerprint,
@@ -623,6 +596,7 @@ fn store(
 fn add(
     db: &Database,
     covers: &Covers,
+    pdfium: Option<&Pdfium>,
     directory_id: i64,
     found: &Found,
     fingerprint: Option<String>,
@@ -655,7 +629,7 @@ fn add(
         facts: true,
         cover: existing_cover.is_none(),
     };
-    let details = read_details(covers, found, wanted, heartbeat, measure)?;
+    let details = read_details(pdfium, found, wanted, heartbeat, measure)?;
     let cover_image = measure.time(&measure.details, || {
         existing_cover.or_else(|| {
             let picture = details.cover.as_ref()?;
@@ -822,6 +796,7 @@ fn take_over(
 fn refresh(
     db: &Database,
     covers: &Covers,
+    pdfium: Option<&Pdfium>,
     directory_id: i64,
     found: &Found,
     stored: WithId<BookMetadata>,
@@ -864,7 +839,7 @@ fn refresh(
             facts,
             cover: cover_wanted && existing_cover.is_none(),
         };
-        let details = read_details(covers, found, wanted, heartbeat, measure)?;
+        let details = read_details(pdfium, found, wanted, heartbeat, measure)?;
         fill(&mut changes, book, &details);
         if facts {
             changes.replace(
@@ -950,7 +925,7 @@ fn refresh(
 /// What `found`'s file states and holds, as `wanted`; `FileUnreadable` when the file system failed
 /// opening or reading it, so the book is read again at the next scan.
 fn read_details(
-    covers: &Covers,
+    pdfium: Option<&Pdfium>,
     found: &Found,
     wanted: Wanted,
     heartbeat: &Heartbeat,
@@ -958,13 +933,7 @@ fn read_details(
 ) -> Result<FileDetails, ScanProblem> {
     measure
         .time(&measure.details, || {
-            file_details::read(
-                &found.path,
-                &found.format,
-                covers.pdfium.as_deref(),
-                wanted,
-                heartbeat,
-            )
+            file_details::read(&found.path, &found.format, pdfium, wanted, heartbeat)
         })
         .map_err(|_| ScanProblem::FileUnreadable)
 }
@@ -1417,6 +1386,7 @@ mod tests {
     use crate::data_models::models::{LibraryMetadata, LibraryType};
     use crate::data_models::scan_model::{ScanMeasures, ScanScope};
     use crate::error_types::ScanError;
+    use crate::scanner::cover_image_retriever::DEFAULT_IMAGE;
     use crate::test_support::{package_document, Silence, Tagging, TempDatabase, TempDir};
     use lofty::{picture::PictureType, tag::ItemKey};
 
@@ -1432,6 +1402,7 @@ mod tests {
         super::store(
             db,
             covers,
+            None,
             directory_id,
             found,
             &ScanContext::default(),
@@ -4180,47 +4151,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_cover_folder_is_tidied_only_once_a_cover_written_outside_a_scan_is_named() {
-        let cover_folder = TempDir::new();
-        let covers = covers_in(&cover_folder);
-        let temp = TempDatabase::open();
-        fs::create_dir_all(&covers.folder).unwrap();
-        let naming = covers.hold_naming().await;
-        fs::write(covers.path_of("fetched.png"), b"fetched").unwrap();
-
-        let mut tidying = tokio::task::spawn_blocking({
-            let (db, covers) = (std::sync::Arc::clone(&temp.db), covers.clone());
-            move || remove_orphan_covers(&db, &covers, &Heartbeat::default()).unwrap()
-        });
-        let waited =
-            tokio::time::timeout(std::time::Duration::from_millis(300), &mut tidying).await;
-        assert!(waited.is_err(), "it waits while the cover is unnamed");
-        assert!(covers.path_of("fetched.png").exists());
-        sql(
-            &temp.db,
-            "INSERT INTO series (name, match_key, cover_image) VALUES ('Berserk', 'berserk', 'fetched.png')",
-        );
-        drop(naming);
-
-        assert_eq!(tidying.await.unwrap(), 0);
-        assert!(covers.path_of("fetched.png").exists());
-    }
-
-    #[test]
-    fn the_cover_folder_is_left_as_it_is_by_a_scan_given_up_on() {
-        let cover_folder = TempDir::new();
-        let covers = covers_in(&cover_folder);
-        let temp = TempDatabase::open();
-        fs::create_dir_all(&covers.folder).unwrap();
-        fs::write(covers.path_of("orphan.png"), b"orphan").unwrap();
-        let heartbeat = Heartbeat::default();
-        heartbeat.give_up();
-
-        assert!(remove_orphan_covers(&temp.db, &covers, &heartbeat).is_err());
-        assert!(covers.path_of("orphan.png").exists());
-    }
-
     fn stored_author(db: &Database, file_path: &Path) -> String {
         db.setup_new_transaction(|conn| {
             Ok(conn
@@ -4724,6 +4654,7 @@ mod tests {
         super::refresh(
             db,
             covers,
+            None,
             directory_id,
             &found,
             read,

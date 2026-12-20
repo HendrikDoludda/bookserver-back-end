@@ -23,8 +23,9 @@ use bookserver_backend::routes::registration::SetupCode;
 use bookserver_backend::routes::totp_cipher::TotpCipher;
 use bookserver_backend::routes::uploads;
 use bookserver_backend::routes::watch_rooms::{self, WatchRooms};
-use bookserver_backend::scanner::cover_image_retriever::{bind_pdfium, Covers};
+use bookserver_backend::scanner::cover_image_retriever::Covers;
 use bookserver_backend::scanner::folder_watch::FolderWatch;
+use bookserver_backend::scanner::pdfium::bind_pdfium;
 use bookserver_backend::scanner::scan_jobs::ScanJobs;
 use bookserver_backend::video_module::VideoModule;
 use std::path::PathBuf;
@@ -111,7 +112,7 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let covers = Covers::in_folder(&data.join("covers"), bind_pdfium().map(Arc::new))
+    let covers = Covers::in_folder(&data.join("covers"))
         .context("Failed to create the cover folder in the data folder")?;
 
     let contact_in_app = Arc::clone(&db)
@@ -130,7 +131,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
 
     let modules = server_modules(
-        BooksModule::new(provider_keys, metadata, MetadataJobs::new()),
+        BooksModule::new(provider_keys, metadata, MetadataJobs::new())
+            .with_pdfium(bind_pdfium().map(Arc::new)),
         VideoModule::new(watch_rooms),
     )
     .context("The compiled-in modules conflict")?;

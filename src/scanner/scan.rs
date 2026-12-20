@@ -1,16 +1,17 @@
 //! A scan as the core runs it: the folders its scope reads, each handed to the scanner of the
-//! module its directory belongs to, and the modules' reports joined into one. What a module finds
-//! in its folders, and how it stores it, is its own.
+//! module its directory belongs to, the modules' reports joined into one, and on a full scan the
+//! cover files no module names deleted. What a module finds in its folders, and how it stores it,
+//! is its own.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
 
 use rusqlite::Connection;
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 use crate::{
     data_models::{
@@ -20,7 +21,10 @@ use crate::{
     db::Database,
     error_types::AppErrors,
     modules::{ModuleId, Modules},
-    scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
+    scanner::{
+        cover_image_retriever::{Covers, DEFAULT_IMAGE},
+        heartbeat::Heartbeat,
+    },
 };
 
 /// A module's reading of the files in its directories: it walks the folders it is handed, stores
@@ -59,8 +63,9 @@ impl ScanTarget {
 
 /// Scans the directories `scope` reads — never one added unscanned — through each module's
 /// scanner, one module after another in the registry's order, and answers their reports joined.
-/// Every scanner runs on every scan, also with no folder to read. `progress` hears each module's
-/// progress counted on from the modules' before it; a module's error ends the scan.
+/// Every scanner runs on every scan, also with no folder to read; a full scan then deletes the
+/// cover files no module names. `progress` hears each module's progress counted on from the
+/// modules' before it; a module's error ends the scan.
 pub fn scan(
     db: &Database,
     covers: &Covers,
@@ -104,7 +109,48 @@ pub fn scan(
         done = last;
         report.join(part);
     }
+    if full {
+        match remove_unnamed_covers(db, covers, modules, heartbeat) {
+            Ok(0) => {}
+            Ok(removed) => info!("{removed} cover files no module's rows named were deleted"),
+            Err(error) => warn!("the cover folder couldn't be tidied: {error}"),
+        }
+    }
     Ok(report)
+}
+
+/// Deletes the files in the cover folder that no module's rows name, except the fallback cover;
+/// answers how many went. It runs inside the scan job, so no other running scan writes a cover
+/// meanwhile, and waits for every cover written outside a scan to be named
+/// (`Covers::hold_naming`); one given up on stops before its next deletion.
+fn remove_unnamed_covers(
+    db: &Database,
+    covers: &Covers,
+    modules: &Modules,
+    heartbeat: &Heartbeat,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let _deleting = covers.hold_deleting();
+    let named = db.read_now(|conn| {
+        let mut named = HashSet::new();
+        for module in modules.iter() {
+            named.extend(module.cover_names(conn)?);
+        }
+        Ok(named)
+    })?;
+    let mut removed = 0;
+    for entry in fs::read_dir(&covers.folder)? {
+        let entry = entry?;
+        let kept = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name == DEFAULT_IMAGE || named.contains(name));
+        if !kept && entry.file_type()?.is_file() {
+            heartbeat.check()?;
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// The module whose scanner reads `directory`: the one its library's type belongs to, if any.
@@ -196,13 +242,13 @@ mod tests {
     use std::{
         collections::BTreeSet,
         sync::{Arc, Mutex},
-        time::SystemTime,
+        time::{Duration, SystemTime},
     };
 
     use super::*;
     use crate::{
         data_models::scan_model::{ScanFailure, ScanProblem},
-        error_types::ScanError,
+        error_types::{DatabaseError, ScanError},
         modules::Module,
         scanner::lock,
         test_support::{TempDatabase, TempDir},
@@ -211,8 +257,9 @@ mod tests {
     /// The scans the stubs were handed, in order: the module, its folders, and whether it was full.
     type Calls = Arc<Mutex<Vec<(ModuleId, Vec<ScanTarget>, bool)>>>;
 
-    /// A module owning `types`; with `scans`, a scanner that records each scan it is handed in
-    /// `calls`, tells `step` as its progress and answers `answer`.
+    /// A module owning `types`, its rows naming the cover files in `names` — unless `names_fail`;
+    /// with `scans`, a scanner that records each scan it is handed in `calls`, tells `step` as its
+    /// progress and answers `answer`.
     struct Stub {
         id: ModuleId,
         types: &'static [LibraryType],
@@ -220,6 +267,8 @@ mod tests {
         calls: Calls,
         step: ScanProgress,
         answer: fn() -> Result<ScanReport, AppErrors>,
+        names: Arc<Mutex<HashSet<String>>>,
+        names_fail: bool,
     }
 
     impl Module for Stub {
@@ -237,6 +286,13 @@ mod tests {
             } else {
                 None
             }
+        }
+
+        fn cover_names(&self, _conn: &Connection) -> Result<HashSet<String>, AppErrors> {
+            if self.names_fail {
+                return Err(DatabaseError::QueryFailure.into());
+            }
+            Ok(lock(&self.names).clone())
         }
     }
 
@@ -268,7 +324,32 @@ mod tests {
             calls: Arc::clone(calls),
             step: ScanProgress::default(),
             answer: nothing,
+            names: Arc::default(),
+            names_fail: false,
         }
+    }
+
+    /// `stub`, its rows naming the cover files `names`.
+    fn naming(stub: Stub, names: &[&str]) -> Stub {
+        lock(&stub.names).extend(names.iter().map(|name| name.to_string()));
+        stub
+    }
+
+    /// The cover folder of `temp`: a file for each of `names`, the fallback cover and a folder.
+    fn cover_folder(temp: &TempDatabase, names: &[&str]) -> Covers {
+        let covers = Covers::unmade(temp.covers.path().join("covers"));
+        fs::create_dir_all(covers.path_of("folder")).unwrap();
+        for name in names.iter().chain(&[DEFAULT_IMAGE]) {
+            fs::write(covers.path_of(name), name).unwrap();
+        }
+        covers
+    }
+
+    fn files_in(covers: &Covers) -> BTreeSet<String> {
+        fs::read_dir(&covers.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
     }
 
     /// `books`, then video — magazines, without a scanner — then `music`; manga is no one's.
@@ -628,5 +709,120 @@ mod tests {
 
         assert!(matches!(refused, Err(AppErrors::Scan(ScanError::GivenUp))));
         assert_eq!(temp.db.get_all_entries::<Directory>().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_full_scan_deletes_only_the_cover_files_no_module_names_but_the_fallback() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let books = naming(
+            stub(ModuleId::Books, &[LibraryType::Books], &calls),
+            &["book.png"],
+        );
+        let video = Stub {
+            scans: false,
+            ..naming(
+                stub(ModuleId::Video, &[LibraryType::Magazines], &calls),
+                &["room.png"],
+            )
+        };
+        let music = naming(
+            stub(ModuleId::Music, &[LibraryType::Comics], &calls),
+            &["album.png"],
+        );
+        let modules = Modules::new(vec![Arc::new(books), Arc::new(video), Arc::new(music)])
+            .expect("the stubs register");
+        let covers = cover_folder(&temp, &["book.png", "room.png", "album.png", "orphan.png"]);
+        let scan_of = |scope: ScanScope| {
+            scan(
+                &temp.db,
+                &covers,
+                &modules,
+                &scope,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap()
+        };
+
+        scan_of(ScanScope::folder("/nowhere"));
+        assert!(
+            covers.path_of("orphan.png").exists(),
+            "a scan of folders deletes no cover"
+        );
+        scan_of(ScanScope::All);
+
+        assert_eq!(
+            files_in(&covers),
+            BTreeSet::from(
+                ["album.png", "book.png", DEFAULT_IMAGE, "folder", "room.png"].map(String::from)
+            ),
+            "a module without a scanner names its covers too"
+        );
+    }
+
+    #[test]
+    fn a_module_failing_to_name_its_covers_leaves_every_cover_and_the_scan_answers() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let books = Stub {
+            names_fail: true,
+            ..stub(ModuleId::Books, &[LibraryType::Books], &calls)
+        };
+        let music = naming(
+            stub(ModuleId::Music, &[LibraryType::Comics], &calls),
+            &["album.png"],
+        );
+        let covers = cover_folder(&temp, &["album.png", "orphan.png"]);
+
+        let report = scan(
+            &temp.db,
+            &covers,
+            &registered(books, music, &calls),
+            &ScanScope::All,
+            &Heartbeat::default(),
+            &mut |_| {},
+        );
+
+        assert_eq!(report.unwrap(), ScanReport::default());
+        assert!(covers.path_of("orphan.png").exists());
+    }
+
+    #[tokio::test]
+    async fn the_cover_folder_is_tidied_only_once_a_cover_written_outside_a_scan_is_named() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let books = stub(ModuleId::Books, &[LibraryType::Books], &calls);
+        let names = Arc::clone(&books.names);
+        let music = stub(ModuleId::Music, &[LibraryType::Comics], &calls);
+        let modules = registered(books, music, &calls);
+        let covers = cover_folder(&temp, &[]);
+        let naming = covers.hold_naming().await;
+        fs::write(covers.path_of("fetched.png"), b"fetched").unwrap();
+
+        let mut tidying = tokio::task::spawn_blocking({
+            let (db, covers, modules) = (Arc::clone(&temp.db), covers.clone(), modules.clone());
+            move || remove_unnamed_covers(&db, &covers, &modules, &Heartbeat::default()).unwrap()
+        });
+        let waited = tokio::time::timeout(Duration::from_millis(300), &mut tidying).await;
+        assert!(waited.is_err(), "it waits while the cover is unnamed");
+        assert!(covers.path_of("fetched.png").exists());
+        lock(&names).insert("fetched.png".to_string());
+        drop(naming);
+
+        assert_eq!(tidying.await.unwrap(), 0);
+        assert!(covers.path_of("fetched.png").exists());
+    }
+
+    #[test]
+    fn the_cover_folder_is_left_as_it_is_by_a_scan_given_up_on() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let covers = cover_folder(&temp, &["orphan.png"]);
+        let heartbeat = Heartbeat::default();
+        heartbeat.give_up();
+
+        assert!(remove_unnamed_covers(&temp.db, &covers, &stubs(&calls), &heartbeat).is_err());
+        assert!(covers.path_of("orphan.png").exists());
     }
 }
