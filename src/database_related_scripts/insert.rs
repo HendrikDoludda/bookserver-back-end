@@ -1,7 +1,9 @@
+use crate::data_models::book_models::{
+    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata,
+    SeriesLibraryConnection, SeriesMatchKey,
+};
 use crate::data_models::models::{
-    BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, Invite, LibraryMetadata,
-    RecoveryCodes, SeriesLibraryConnection, SeriesMatchKey, Sessions, UserMetadata, UserSettings,
-    TOTP,
+    Directory, Invite, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
 };
 use crate::database_related_scripts::db::{
     checked_unix_time, convert_system_time_to_unix_time, logged,
@@ -346,11 +348,11 @@ mod tests {
 
     use super::*;
     use crate::{
+        book_models::{BookFormat, BookLanguage, HandEdited, HandField, ReadingDirection},
         database_related_scripts::db::Database,
         metadata::MetadataProvider,
         models::{
-            BookFormat, BookLanguage, HandEdited, HandField, LibraryType, QuerySeparator,
-            ReadingDirection, RecoveryCodesColumns, Role, SessionsDatabaseColumns,
+            LibraryType, QuerySeparator, RecoveryCodesColumns, Role, SessionsDatabaseColumns,
             TOTPDatabaseColumns, UserDatabaseColumns, UserSettingsDatabaseColumns,
         },
         test_support::{capture_logs, insert_user, memory_connection},

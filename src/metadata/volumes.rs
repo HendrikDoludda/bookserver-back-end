@@ -323,10 +323,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        book_models::UNKNOWN_AUTHOR,
         database_related_scripts::db_metadata,
         db::convert_system_time_to_unix_time,
         metadata::{clear_with_provider, request_key, MetadataProvider},
-        models::UNKNOWN_AUTHOR,
         scanner::folder_scanner::match_key,
         test_support::{capture_logs_of, ProviderStub, TempDatabase},
     };

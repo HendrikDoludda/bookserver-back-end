@@ -7,11 +7,11 @@ use std::sync::Arc;
 use rusqlite::ToSql;
 
 use crate::{
+    book_models::{BookDatabaseColumns, BookFormat, BookMetadata, HandField, UNKNOWN_AUTHOR},
     data_models::books_model::{BookChanges, BookDetails},
     db::Database,
     error_types::{AppErrors, LibraryError},
     metadata::merge::stored_tags,
-    models::{BookDatabaseColumns, BookFormat, BookMetadata, HandField, UNKNOWN_AUTHOR},
     routes::browse,
     scanner::{authors, descriptions, titles},
 };
@@ -452,8 +452,8 @@ mod tests {
             .unwrap()
     }
 
-    fn marked(fields: &[HandField]) -> crate::models::HandEdited {
-        let mut marks = crate::models::HandEdited::default();
+    fn marked(fields: &[HandField]) -> crate::book_models::HandEdited {
+        let mut marks = crate::book_models::HandEdited::default();
         for field in fields {
             marks.set(*field, true);
         }
@@ -542,7 +542,10 @@ mod tests {
         let answer = change_book(temp.db.clone(), 1, book, emptied)
             .await
             .unwrap();
-        assert_eq!(answer.hand_edited, crate::models::HandEdited::default());
+        assert_eq!(
+            answer.hand_edited,
+            crate::book_models::HandEdited::default()
+        );
 
         let book = stored(&temp, book);
         assert_eq!(book.display_title, None);

@@ -7,11 +7,12 @@ use std::{
 };
 
 use crate::{
+    book_models::{BookMetadata, BookSeriesMetadata},
     data_models::books_model::{BookSummary, SearchResults, StartedBook},
     database_related_scripts::{db_reading_progress, db_search_index},
     db::Database,
     error_types::AppErrors,
-    models::{BookMetadata, BookSeriesMetadata, WithId},
+    models::WithId,
     routes::browse,
 };
 

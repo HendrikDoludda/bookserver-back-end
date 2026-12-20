@@ -18,6 +18,7 @@ mod test_support;
 
 // Short paths for the most-used modules, so code can write `crate::models::…`
 // and `crate::db::…` instead of the full nested path.
+pub use data_models::book_models;
 pub use data_models::models;
 pub use database_related_scripts::db;
 pub use scanner::cover_image_retriever;

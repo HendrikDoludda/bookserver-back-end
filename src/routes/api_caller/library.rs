@@ -14,6 +14,9 @@ use axum::{
 
 use crate::{
     audio_tracks,
+    book_models::{
+        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata, ReadingProgress,
+    },
     book_pages::{self, PageContent},
     book_tracks,
     data_models::books_model::{
@@ -27,10 +30,7 @@ use crate::{
     database_related_scripts::{db_reading_modes, db_reading_progress},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, PageError, TrackError},
-    models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata,
-        ReadingProgress, WithId,
-    },
+    models::WithId,
     routes::{
         book_chapters, book_management, browse, checkpoints, covers::CoverKind, library_management,
         plan_to_read, reading_modes, reading_progress, search, series_scores, served_files,

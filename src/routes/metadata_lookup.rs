@@ -6,6 +6,7 @@ use std::{sync::Arc, time::SystemTime};
 use tokio::task::JoinHandle;
 
 use crate::{
+    book_models::{BookSeriesMetadata, HandField},
     data_models::metadata_model::{CandidateMatch, MetadataCandidates},
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, MetadataError},
@@ -14,7 +15,6 @@ use crate::{
         merge::{merge, MatchedBy, MergeMode},
         volumes, Caller, Kept, MetadataProvider, MetadataProviders, TitleMatch,
     },
-    models::{BookSeriesMetadata, HandField},
     scanner::cover_image_retriever::Covers,
 };
 

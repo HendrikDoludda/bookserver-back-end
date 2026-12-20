@@ -5,12 +5,11 @@ use std::sync::Arc;
 use rusqlite::Connection;
 
 use crate::{
+    book_models::{BookFormat, BookMetadata, BookSeriesMetadata, LibraryMetadata, ReadingMode},
     database_related_scripts::db_reading_modes::{self, SeriesLibrary},
     db::Database,
     error_types::{AppErrors, DatabaseError, ReadingModeError},
-    models::{
-        BookFormat, BookMetadata, BookSeriesMetadata, LibraryMetadata, LibraryType, ReadingMode,
-    },
+    models::LibraryType,
 };
 
 /// The mode `user_id` opens `book` in: their choice for its series, else their choice for one of
@@ -128,7 +127,7 @@ pub async fn clear_library_mode(
 mod tests {
     use super::*;
     use crate::{
-        models::{BookLanguage, HandEdited, ReadingDirection},
+        book_models::{BookLanguage, HandEdited, ReadingDirection},
         test_support::{insert_user, memory_connection, TempDatabase},
     };
 

@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::{
     audio_tracks,
+    book_models::{BookDatabaseColumns, BookFormat, BookMetadata, BookSeriesMetadata, ParsedName},
     book_pages::{self, natural_order},
     data_models::{
         scan_model::{ScanScope, ScanTrigger},
@@ -37,10 +38,7 @@ use crate::{
     database_related_scripts::{db::checked_unix_time, db_upload_staging},
     db::Database,
     error_types::{AppErrors, UploadError},
-    models::{
-        BookDatabaseColumns, BookFormat, BookMetadata, BookSeriesMetadata, Directory, ParsedName,
-        QuerySeparator,
-    },
+    models::{Directory, QuerySeparator},
     scanner::{
         comic_info,
         folder_scanner::{self, match_key, parsed_name_at, series_by_title},

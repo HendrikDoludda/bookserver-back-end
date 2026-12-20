@@ -8,9 +8,8 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior};
 use serde::Serialize;
 
-use crate::data_models::models::{
-    AuthorAndTags, BookFormat, Comparison, LibraryMetadata, QuerySeparator, WithId,
-};
+use crate::data_models::book_models::{AuthorAndTags, BookFormat, LibraryMetadata};
+use crate::data_models::models::{Comparison, QuerySeparator, WithId};
 use crate::database_related_scripts::{
     db_delete::Delete,
     db_from_row::{read_tags, FromRow},

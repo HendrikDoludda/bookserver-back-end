@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::present;
 use crate::{
+    book_models::{
+        BookMetadata, BookSeriesMetadata, HandEdited, LibraryMetadata, ReadingMode, ReadingProgress,
+    },
     db::checked_unix_time,
     metadata::{provider_of_library, MetadataProvider},
-    models::{
-        BookMetadata, BookSeriesMetadata, Directory, HandEdited, LibraryMetadata, LibraryType,
-        ReadingMode, ReadingProgress, WithId,
-    },
+    models::{Directory, LibraryType, WithId},
 };
 
 /// One library as the library list sends it, and how many series it holds — never its stored
@@ -630,7 +630,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::models::{BookFormat, BookLanguage, HandEdited};
+    use crate::book_models::{BookFormat, BookLanguage, HandEdited};
 
     /// A book the way the scanner writes one when a file tells it nothing more.
     fn scanned_book() -> BookMetadata {

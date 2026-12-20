@@ -4,13 +4,13 @@ use rusqlite::{Connection, ToSql};
 
 use super::{clear_with_provider, Candidate, ClearedSeries};
 use crate::{
-    database_related_scripts::db_metadata,
-    db::Database,
-    error_types::AppErrors,
-    models::{
+    book_models::{
         BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, SeriesDatabaseColumns,
         UNKNOWN_AUTHOR,
     },
+    database_related_scripts::db_metadata,
+    db::Database,
+    error_types::AppErrors,
     routes::{covers::series_cover, library_management::RELEASE_YEARS},
 };
 

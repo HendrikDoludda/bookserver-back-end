@@ -5,11 +5,11 @@ use std::{ops::RangeInclusive, sync::Arc};
 use rusqlite::Connection;
 
 use crate::{
+    book_models::BookSeriesMetadata,
     data_models::books_model::SeriesScores,
     database_related_scripts::db_series_scores,
     db::Database,
     error_types::{AppErrors, DatabaseError, ScoreError},
-    models::BookSeriesMetadata,
 };
 
 const SCORES: RangeInclusive<i64> = 1..=10;

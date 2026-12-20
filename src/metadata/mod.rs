@@ -32,10 +32,11 @@ use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
+    book_models::BookSeriesMetadata,
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, MetadataError},
-    models::{BookSeriesMetadata, LibraryType},
+    models::LibraryType,
     scanner::folder_scanner::match_key,
 };
 use contact::Contact;

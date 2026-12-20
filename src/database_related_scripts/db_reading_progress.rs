@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::{
+    book_models::{Place, ReadingProgress},
     database_related_scripts::db::{counts_by_id, logged},
     error_types::DatabaseError,
-    models::{Place, ReadingProgress},
 };
 
 /// The user's progress in the book; `None` while they have none.

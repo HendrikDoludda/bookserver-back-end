@@ -21,13 +21,13 @@ use super::{
     MetadataProviders, TitleMatch,
 };
 use crate::{
+    book_models::LibraryMetadata,
     data_models::metadata_model::{
         BulkPassMode, BulkPassOutcome, BulkPassProgress, BulkPassScope, BulkPassStatus,
     },
     database_related_scripts::db_metadata,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError, MetadataError},
-    models::LibraryMetadata,
     routes::covers::series_cover,
     scanner::cover_image_retriever::Covers,
 };
@@ -459,9 +459,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        book_models::UNKNOWN_AUTHOR,
         data_models::metadata_model::FinishedBulkPass,
         metadata::{provider_keys::ProviderKey, MetadataProvider},
-        models::UNKNOWN_AUTHOR,
         test_support::{
             capture_logs_of, encoded_image, memory_connection, test_provider_keys, ProviderStub,
             TempDatabase,

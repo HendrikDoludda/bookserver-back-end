@@ -1,6 +1,11 @@
 use rusqlite::{params_from_iter, Connection, ToSql};
 
 use crate::{
+    book_models::{
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, CachedAnswer, CachedAnswerColumns,
+        Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata,
+        SeriesDatabaseColumns,
+    },
     database_related_scripts::{
         db::{each_equal, logged, where_conditions},
         db_from_row::FromRow,
@@ -8,9 +13,7 @@ use crate::{
     },
     error_types::DatabaseError,
     models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, CachedAnswer, CachedAnswerColumns,
-        Checkpoint, CheckpointDatabaseColumns, Comparison, LibraryDatabaseColumns, LibraryMetadata,
-        QuerySeparator, RecoveryCodes, RecoveryCodesColumns, SeriesDatabaseColumns, Sessions,
+        Comparison, QuerySeparator, RecoveryCodes, RecoveryCodesColumns, Sessions,
         SessionsDatabaseColumns, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, TOTP,
     },
 };

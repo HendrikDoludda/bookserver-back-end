@@ -1,9 +1,11 @@
-use crate::data_models::models::{
+use crate::data_models::book_models::{
     BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
-    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata, RecoveryCodes,
-    RecoveryCodesColumns, SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns,
-    TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, UserSettings,
-    UserSettingsDatabaseColumns, TOTP,
+    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata,
+    SeriesDatabaseColumns,
+};
+use crate::data_models::models::{
+    RecoveryCodes, RecoveryCodesColumns, Sessions, SessionsDatabaseColumns, TOTPDatabaseColumns,
+    UserDatabaseColumns, UserMetadata, UserSettings, UserSettingsDatabaseColumns, TOTP,
 };
 use crate::database_related_scripts::{db::logged, table::Keyed};
 use crate::error_types::DatabaseError;

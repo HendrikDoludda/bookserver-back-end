@@ -9,13 +9,14 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
+    book_models::{CachedAnswer, CachedAnswerColumns},
     database_related_scripts::{
         db::{logged, Database},
         db_from_row::FromRow,
     },
     error_types::DatabaseError,
     metadata::{merge::MatchedBy, MetadataProvider},
-    models::{CachedAnswer, CachedAnswerColumns, Comparison, QuerySeparator},
+    models::{Comparison, QuerySeparator},
 };
 
 /// How long an answer is used: entries rarely change, and a month still lets a provider's

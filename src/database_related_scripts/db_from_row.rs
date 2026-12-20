@@ -7,11 +7,14 @@ use rusqlite::{
 };
 
 use crate::{
+    book_models::{
+        BookChapter, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer,
+        Checkpoint, HandEdited, LibraryMetadata,
+    },
     metadata::MetadataProvider,
     models::{
-        BookChapter, BookFormat, BookLanguage, BookMetadata, BookSeriesMetadata, CachedAnswer,
-        Checkpoint, Directory, EmailCode, HandEdited, LibraryMetadata, LibraryType, LoginChallenge,
-        RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
+        Directory, EmailCode, LibraryType, LoginChallenge, RecoveryCodes, Sessions, UserMetadata,
+        UserSettings, TOTP,
     },
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

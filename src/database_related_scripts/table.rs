@@ -1,6 +1,8 @@
+use crate::data_models::book_models::{
+    BookChapter, BookMetadata, BookSeriesMetadata, CachedAnswer, Checkpoint, LibraryMetadata,
+};
 use crate::data_models::models::{
-    BookChapter, BookMetadata, BookSeriesMetadata, CachedAnswer, Checkpoint, Directory,
-    LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
+    Directory, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
 };
 
 /// The table a model's rows live in, named once for every operation trait.

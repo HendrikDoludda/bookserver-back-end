@@ -4,7 +4,8 @@
 use rusqlite::{params, Connection};
 
 use crate::{
-    data_models::models::{Checkpoint, WithId},
+    data_models::book_models::Checkpoint,
+    data_models::models::WithId,
     database_related_scripts::{db::logged, db_from_row::FromRow},
     error_types::DatabaseError,
 };

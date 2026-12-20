@@ -12,9 +12,10 @@ use rusqlite::{
 };
 
 use crate::{
+    book_models::{ReadingDirection, ReadingMode},
     database_related_scripts::db::logged,
     error_types::DatabaseError,
-    models::{LibraryType, ReadingDirection, ReadingMode},
+    models::LibraryType,
 };
 
 impl ToSql for ReadingMode {

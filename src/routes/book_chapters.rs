@@ -5,12 +5,11 @@
 use std::sync::Arc;
 
 use crate::{
+    book_models::{BookChapter, BookChapterDatabaseColumns, BookFormat, BookMetadata},
     data_models::books_model::{ChapterChanges, NewChapter},
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError},
-    models::{
-        BookChapter, BookChapterDatabaseColumns, BookFormat, BookMetadata, QuerySeparator, WithId,
-    },
+    models::{QuerySeparator, WithId},
     routes::library_management::checked_name,
 };
 

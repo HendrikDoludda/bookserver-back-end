@@ -1,7 +1,10 @@
-use crate::data_models::models::{
+use crate::data_models::book_models::{
     BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookMetadata, BookSeriesMetadata,
-    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata, QuerySeparator,
-    RecoveryCodes, RecoveryCodesColumns, SeriesDatabaseColumns, Sessions, SessionsDatabaseColumns,
+    Checkpoint, CheckpointDatabaseColumns, LibraryDatabaseColumns, LibraryMetadata,
+    SeriesDatabaseColumns,
+};
+use crate::data_models::models::{
+    QuerySeparator, RecoveryCodes, RecoveryCodesColumns, Sessions, SessionsDatabaseColumns,
     TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata, WithId, TOTP,
 };
 use crate::database_related_scripts::{

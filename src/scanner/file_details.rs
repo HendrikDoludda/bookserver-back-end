@@ -17,9 +17,10 @@ use tracing::warn;
 use zip::{result::ZipError, ZipArchive};
 
 use crate::{
-    audio_tracks, book_pages,
+    audio_tracks,
+    book_models::{BookFormat, ReadingDirection},
+    book_pages,
     error_types::{BookFileError, PageError},
-    models::{BookFormat, ReadingDirection},
     scanner::{
         audio_tags::{self, AudioTags, Reading},
         authors,

@@ -12,7 +12,7 @@ use std::{
 use quick_xml::{escape::resolve_predefined_entity, events::Event, Reader};
 use zip::ZipArchive;
 
-use crate::{book_pages, error_types::BookFileError, models::ReadingDirection};
+use crate::{book_models::ReadingDirection, book_pages, error_types::BookFileError};
 
 pub(crate) const FILE_NAME: &str = "ComicInfo.xml";
 

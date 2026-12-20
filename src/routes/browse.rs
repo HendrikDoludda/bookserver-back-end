@@ -13,6 +13,7 @@ use rusqlite::Connection;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::{
+    book_models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, UNKNOWN_AUTHOR},
     data_models::books_model::{
         file_name, BookDetails, BookListQuery, BookOrder, BookSummary, FoundSeries, LibrarySeries,
         SeriesBook, SeriesDetails, SeriesListQuery, SeriesOrder, SeriesSummary, SortDirection,
@@ -22,7 +23,7 @@ use crate::{
     },
     db::Database,
     error_types::{AppErrors, DatabaseError},
-    models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, WithId, UNKNOWN_AUTHOR},
+    models::WithId,
     routes::{reading_modes, series_scores},
 };
 
@@ -642,7 +643,7 @@ fn first_of_each(values: impl IntoIterator<Item = String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::ReadingProgress;
+    use crate::book_models::ReadingProgress;
 
     fn listed(id: i64, name: &str) -> WithId<LibrarySeries> {
         WithId {

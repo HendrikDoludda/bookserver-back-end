@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::data_models::{
-    models::BookFormat,
+    book_models::BookFormat,
     scan_model::{self, ScanMeasures, SlowBook},
 };
 

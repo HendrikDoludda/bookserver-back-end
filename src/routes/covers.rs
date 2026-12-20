@@ -6,9 +6,9 @@ use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::{
+    book_models::{BookMetadata, BookSeriesMetadata, LibraryMetadata},
     db::Database,
     error_types::{AppErrors, DatabaseError},
-    models::{BookMetadata, BookSeriesMetadata, LibraryMetadata},
 };
 
 /// The `{kind}` of `GET /api/v1/covers/{kind}/{id}`.

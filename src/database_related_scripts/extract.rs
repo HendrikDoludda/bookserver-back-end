@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 
 use crate::{
+    data_models::book_models::{
+        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, LibraryMetadata,
+    },
     data_models::models::{
-        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, Directory, LibraryMetadata,
-        RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId, TOTP,
+        Directory, RecoveryCodes, Sessions, UserMetadata, UserSettings, WithId, TOTP,
     },
     database_related_scripts::{db::logged, db_from_row::FromRow, table::Keyed},
     error_types::DatabaseError,

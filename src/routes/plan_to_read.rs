@@ -3,12 +3,9 @@
 use std::sync::Arc;
 
 use crate::{
-    data_models::books_model::FoundSeries,
-    database_related_scripts::db_plan_to_read,
-    db::Database,
-    error_types::AppErrors,
-    models::{BookSeriesMetadata, WithId},
-    routes::browse,
+    book_models::BookSeriesMetadata, data_models::books_model::FoundSeries,
+    database_related_scripts::db_plan_to_read, db::Database, error_types::AppErrors,
+    models::WithId, routes::browse,
 };
 
 /// The series on `user_id`'s plan that are in a library, the last added first, each as a search

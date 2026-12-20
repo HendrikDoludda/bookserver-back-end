@@ -7,14 +7,12 @@ use std::{collections::HashMap, sync::Arc};
 use rusqlite::Connection;
 
 use crate::{
+    book_models::{BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns},
     data_models::books_model::{BookListQuery, CheckpointChanges, NewCheckpoint},
     database_related_scripts::db_checkpoints,
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError},
-    models::{
-        BookMetadata, BookSeriesMetadata, Checkpoint, CheckpointDatabaseColumns, QuerySeparator,
-        WithId,
-    },
+    models::{QuerySeparator, WithId},
     routes::{
         book_chapters::{has_page, is_flowing},
         browse,

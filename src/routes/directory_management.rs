@@ -13,13 +13,14 @@ use std::{
 use rusqlite::Connection;
 
 use crate::{
+    book_models::{
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, LibraryMetadata,
+        SeriesLibraryConnection,
+    },
     data_models::books_model::{DirectorySummary, NewDirectory},
     db::Database,
     error_types::{AppErrors, DatabaseError, DirectoryError},
-    models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, Directory, LibraryMetadata,
-        LibraryType, QuerySeparator, SeriesLibraryConnection, WithId,
-    },
+    models::{Directory, LibraryType, QuerySeparator, WithId},
     routes::library_management::checked_name,
 };
 

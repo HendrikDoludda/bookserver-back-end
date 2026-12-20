@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use rusqlite::Connection;
 
 use crate::{
+    book_models::{BookMetadata, UNKNOWN_AUTHOR},
     db::Database,
     error_types::AppErrors,
-    models::{BookMetadata, UNKNOWN_AUTHOR},
     scanner::folder_scanner::match_key,
 };
 

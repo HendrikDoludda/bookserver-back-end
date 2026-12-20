@@ -6,6 +6,10 @@ use std::{collections::BTreeSet, ops::RangeInclusive, sync::Arc};
 use rusqlite::{Connection, ToSql};
 
 use crate::{
+    book_models::{
+        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, LibraryDatabaseColumns,
+        LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection, SeriesMatchKey,
+    },
     data_models::books_model::{
         LibraryChanges, LibrarySummary, NewLibrary, SeriesChanges, SeriesListing, SeriesSummary,
     },
@@ -13,10 +17,7 @@ use crate::{
     db::Database,
     error_types::{AppErrors, DatabaseError, LibraryError, MetadataError},
     metadata::providers_for,
-    models::{
-        BookDatabaseColumns, BookMetadata, BookSeriesMetadata, HandField, LibraryDatabaseColumns,
-        LibraryMetadata, SeriesDatabaseColumns, SeriesLibraryConnection, SeriesMatchKey, WithId,
-    },
+    models::WithId,
     routes::{browse, covers},
     scanner::descriptions::MAX_DESCRIPTION_CHARS,
 };

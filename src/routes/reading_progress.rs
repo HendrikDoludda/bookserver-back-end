@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use crate::{
+    book_models::{BookMetadata, Place, ReadingProgress},
     data_models::books_model::ProgressChange,
     database_related_scripts::db_reading_progress,
     db::Database,
     error_types::AppErrors,
-    models::{BookMetadata, Place, ReadingProgress},
 };
 
 /// The user's progress in the book — no place and unfinished while they have none; 404

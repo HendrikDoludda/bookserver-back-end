@@ -8,9 +8,10 @@ use std::{
 };
 
 use crate::{
+    book_models::{BookFormat, BookMetadata},
     db::Database,
     error_types::{AppErrors, DatabaseError},
-    models::{BookFormat, BookMetadata, Directory},
+    models::Directory,
     routes::covers::{self, CoverKind},
     scanner::cover_image_retriever::Covers,
 };
