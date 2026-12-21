@@ -1,11 +1,11 @@
 //! Music's scanner: each folder the core hands it walked once, each audio file in it stored as a
-//! track in a transaction of its own, the tracks no walk met deleted where the drive is surely
-//! there, and what couldn't be read or stored reported.
+//! track in a transaction of its own — its album given a cover while it has none — the tracks no
+//! walk met deleted where the drive is surely there, and what couldn't be read or stored reported.
 
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::BufReader,
+    io::{BufReader, Read},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -17,14 +17,14 @@ use walkdir::WalkDir;
 
 use crate::{
     database_related_scripts::db_music,
-    music_models::{MusicTrack, MusicTrackColumns},
+    music_models::{MusicAlbum, MusicAlbumColumns, MusicTrack, MusicTrackColumns},
     scanner::{
         albums,
         described::{self, Described},
     },
 };
 use bookserver_audio::{
-    media_type,
+    is_cover_image, media_type,
     tags::{self, AudioTags, Reading},
 };
 use bookserver_core::{
@@ -35,6 +35,7 @@ use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
     scanner::{
+        cover_image_retriever::{Covers, Picture},
         found_files::{file_fingerprint, hash_files, root_problem, ScanContext},
         heartbeat::Heartbeat,
         measure::Measure,
@@ -49,12 +50,25 @@ const READING: Reading = Reading {
     chapters: false,
 };
 
+/// A track read again for its album's cover: its pictures, which lie in its tags.
+const PICTURES: Reading = Reading {
+    tags: true,
+    length: false,
+    pictures: true,
+    chapters: false,
+};
+
+/// The most of a cover image beside the tracks that is read: far beyond any album's art, so a
+/// larger file named `cover.jpg` is something else.
+const MAX_COVER_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Scans `targets` — music's folders of the scan, as [`scan::Scanner::scan`] hands them over — and
 /// answers what it did and where its time went, once its last track is written. `progress` hears
 /// how many tracks the walk found, then how far the scan got after each track. `heartbeat` hears
 /// every step; once the worker gives up on the scan, it writes nothing more.
 pub fn scan(
     db: &Database,
+    covers: &Covers,
     targets: &[ScanTarget],
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
@@ -94,7 +108,7 @@ pub fn scan(
                 }
                 heartbeat.at(path);
                 let reading = Instant::now();
-                let stored = store(db, target, path, &context, heartbeat, &measure);
+                let stored = store(db, covers, target, path, &context, heartbeat, &measure);
                 let format = path
                     .extension()
                     .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
@@ -248,6 +262,7 @@ struct Place<'a> {
 /// fingerprint changed, its tags only when its contents did.
 fn store(
     db: &Database,
+    covers: &Covers,
     target: &ScanTarget,
     path: &Path,
     context: &ScanContext,
@@ -291,8 +306,8 @@ fn store(
         hash: &contents.hash,
     };
     match stored {
-        Some(stored) => refresh(db, &place, stored, heartbeat, measure),
-        None => add(db, &place, context, heartbeat, measure),
+        Some(stored) => refresh(db, covers, &place, stored, heartbeat, measure),
+        None => add(db, covers, &place, context, heartbeat, measure),
     }
 }
 
@@ -301,6 +316,7 @@ fn store(
 /// it was read is left as that write made it.
 fn refresh(
     db: &Database,
+    covers: &Covers,
     place: &Place,
     stored: WithId<MusicTrack>,
     heartbeat: &Heartbeat,
@@ -325,7 +341,7 @@ fn refresh(
         })
         .map_err(|_| ScanProblem::StoreFailed);
     }
-    let described = read_described(place, measure)?;
+    let described = read_described(db, covers, place, measure)?;
     transaction(db, heartbeat, measure, |conn| {
         let Some(row) = read_row(conn, stored.id)?.filter(|row| as_read(row)) else {
             return Ok(Stored::Unchanged);
@@ -340,12 +356,13 @@ fn refresh(
 /// a new one, each in one transaction with its album and artists.
 fn add(
     db: &Database,
+    covers: &Covers,
     place: &Place,
     context: &ScanContext,
     heartbeat: &Heartbeat,
     measure: &Measure,
 ) -> Result<Stored, ScanProblem> {
-    let described = read_described(place, measure)?;
+    let described = read_described(db, covers, place, measure)?;
     let moved = measure
         .time(&measure.store, || moved_from(db, place.hash, context))
         .map_err(|_| ScanProblem::StoreFailed)?;
@@ -397,14 +414,94 @@ fn moved_from(
     Ok(None)
 }
 
-/// The track at `place` as its tags describe it.
-fn read_described(place: &Place, measure: &Measure) -> Result<Described, ScanProblem> {
-    let tags = measure.time(&measure.details, || read_tags(place.path))?;
-    Ok(described::describe(
-        &place.target.root,
-        place.path,
-        tags.as_ref(),
-    ))
+/// The track at `place` as its tags describe it, and the cover file it gives its album.
+fn read_described(
+    db: &Database,
+    covers: &Covers,
+    place: &Place,
+    measure: &Measure,
+) -> Result<(Described, Option<String>), ScanProblem> {
+    measure.time(&measure.details, || {
+        let tags = read_tags(place.path)?;
+        let described = described::describe(&place.target.root, place.path, tags.as_ref());
+        let cover = album_cover(db, covers, place, &described);
+        Ok((described, cover))
+    })
+}
+
+/// The cover file the track at `place` gives the album `described` names, written to `covers`:
+/// none while that album has one. Its front picture, else the first cover image beside it or — in
+/// a disc folder — in the folder above, each told a picture by its bytes.
+fn album_cover(
+    db: &Database,
+    covers: &Covers,
+    place: &Place,
+    described: &Described,
+) -> Option<String> {
+    let album = db
+        .search_for_single_row_with_id::<MusicAlbum>(
+            &[MusicAlbumColumns::DirectoryId, MusicAlbumColumns::MatchKey],
+            &[&place.target.directory_id, &described.album.match_key],
+            QuerySeparator::And,
+        )
+        .ok()?;
+    if album.is_some_and(|album| album.data.cover_image.is_some()) {
+        return None;
+    }
+    let picture =
+        embedded_picture(place.path).or_else(|| folder_picture(&place.target.root, place.path))?;
+    let hash = blake3::hash(&picture.bytes).to_hex();
+    covers
+        .existing(&hash)
+        .or_else(|| covers.write_picture(&hash, &picture))
+}
+
+/// The front picture — else the first — the tags of the file at `path` hold, when it is a cover.
+fn embedded_picture(path: &Path) -> Option<Picture> {
+    let file = File::open(path).ok()?;
+    let bytes = tags::read(BufReader::new(file), PICTURES).ok()?.picture?;
+    let picture = Picture::read(bytes);
+    if picture.is_none() {
+        warn!("{path:?} holds a picture that is no JPEG, PNG, WebP or GIF, so it is no cover");
+    }
+    picture
+}
+
+/// The first cover image, by name, in the folder of the track at `path`, else — when that is a
+/// disc folder — in the folder above it, when it is a picture.
+fn folder_picture(root: &Path, path: &Path) -> Option<Picture> {
+    let own = path.parent()?;
+    let album = described::album_folder(root, path);
+    let image =
+        cover_image_in(own).or_else(|| (album != own).then(|| cover_image_in(album)).flatten())?;
+    let mut bytes = Vec::new();
+    let read = File::open(&image)
+        .and_then(|file| file.take(MAX_COVER_BYTES + 1).read_to_end(&mut bytes))
+        .inspect_err(|error| warn!("{image:?} can't be read: {error}"))
+        .ok()?;
+    if read as u64 > MAX_COVER_BYTES {
+        warn!("{image:?} is larger than {MAX_COVER_BYTES} bytes, so it is no cover");
+        return None;
+    }
+    let picture = Picture::read(bytes);
+    if picture.is_none() {
+        warn!("{image:?} is no JPEG, PNG, WebP or GIF, so it is no cover");
+    }
+    picture
+}
+
+/// The first cover image directly in `folder`, by name.
+fn cover_image_in(folder: &Path) -> Option<PathBuf> {
+    let mut images: Vec<PathBuf> = fs::read_dir(folder)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        // A symlink is never a cover: what it names may lie outside the directory.
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_cover_image))
+        .map(|entry| entry.path())
+        .collect();
+    images.sort();
+    images.into_iter().next()
 }
 
 /// What the file at `path` states; `None`, logged, when lofty can't parse it. Such a file is
@@ -423,16 +520,23 @@ fn read_tags(path: &Path) -> Result<Option<AudioTags>, ScanProblem> {
     }
 }
 
-/// Writes `described` as the track at `place`: into the row `old` — its id, and the row as it is
-/// now — else into a new one. The album and artists the old row named go once nothing names them.
+/// Writes `described` as the track at `place`, its album given `cover` while it has none: into
+/// the row `old` — its id, and the row as it is now — else into a new one. The album and artists
+/// the old row named go once nothing names them.
 fn write(
     conn: &Connection,
     old: Option<(i64, &MusicTrack)>,
     place: &Place,
-    described: &Described,
+    (described, cover): &(Described, Option<String>),
 ) -> Result<(), AppErrors> {
     let directory_id = place.target.directory_id;
-    let album_id = albums::album_for(conn, directory_id, &described.album, described.year)?;
+    let album_id = albums::album_for(
+        conn,
+        directory_id,
+        &described.album,
+        described.year,
+        cover.as_deref(),
+    )?;
     let artists = albums::artists_for(conn, &described.artists)?;
     let track = MusicTrack {
         album_id,
@@ -547,7 +651,8 @@ fn transaction<T>(
 mod tests {
     use std::{collections::BTreeSet, time::SystemTime};
 
-    use lofty::tag::ItemKey;
+    use image::ImageFormat;
+    use lofty::{picture::PictureType, tag::ItemKey};
     use rusqlite::OptionalExtension;
 
     use super::*;
@@ -558,7 +663,7 @@ mod tests {
     use bookserver_core::{
         data_models::scan_model::ScanScope,
         error_types::ScanError,
-        test_support::{insert_user, TempDir},
+        test_support::{capture_logs, encoded_image, insert_user, TempDir},
     };
 
     /// `dir`'s folder, made and canonical: a directory's path as the core stores it.
@@ -672,6 +777,169 @@ mod tests {
                  ORDER BY position"
             ),
         )
+    }
+
+    /// A FLAC at `relative` in `root` of Björk's album Homogenic, its tags holding `pictures`.
+    fn pictured(root: &Path, relative: &str, pictures: &[(PictureType, &[u8])]) -> PathBuf {
+        let tagging = Tagging {
+            items: &[
+                (ItemKey::AlbumTitle, "Homogenic"),
+                (ItemKey::AlbumArtist, "Björk"),
+            ],
+            pictures,
+            ..Tagging::default()
+        };
+        write_audio(root, relative, Silence::Flac, &tagging)
+    }
+
+    /// The cover file the album titled `title` names, and what that file holds.
+    fn cover_of(db: &Database, title: &str) -> Option<(String, Vec<u8>)> {
+        let names: Vec<Option<String>> = column(
+            db,
+            &format!("SELECT cover_image FROM music_albums WHERE title = '{title}'"),
+        );
+        let name = names.into_iter().next().expect("the album")?;
+        let bytes = fs::read(db.folder().join("covers").join(&name)).unwrap();
+        Some((name, bytes))
+    }
+
+    /// The name a cover holding `picture` is written under, `extension` its type's.
+    fn hash_name(picture: &[u8], extension: &str) -> String {
+        format!("{}.{extension}", blake3::hash(picture).to_hex())
+    }
+
+    #[test]
+    fn an_embedded_front_picture_is_the_albums_cover_named_by_its_hash_before_any_image_file() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        let temp = music_database();
+        add_music_directory(&temp.db, &root);
+        let front = encoded_image(ImageFormat::Png, 2, 2);
+        let back = encoded_image(ImageFormat::Jpeg, 3, 3);
+        pictured(
+            &root,
+            "Homogenic/01.flac",
+            &[
+                (PictureType::CoverBack, &back),
+                (PictureType::CoverFront, &front),
+            ],
+        );
+        dir.write(
+            "Homogenic/cover.jpg",
+            &encoded_image(ImageFormat::Jpeg, 4, 4),
+        );
+
+        scan_all(&temp.db);
+
+        assert_eq!(
+            cover_of(&temp.db, "Homogenic"),
+            Some((hash_name(&front, "png"), front))
+        );
+    }
+
+    #[test]
+    fn without_a_picture_the_cover_image_beside_the_track_else_above_its_disc_is_taken() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        let temp = music_database();
+        add_music_directory(&temp.db, &root);
+        let [png, jpeg, webp] = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP]
+            .map(|format| encoded_image(format, 2, 2));
+        flac(&root, "Summer/1.flac", &[]);
+        dir.write("Summer/scan.jpg", &jpeg);
+        dir.write("Summer/folder.png", &png);
+        flac(&root, "Concert/CD1/1.flac", &[]);
+        dir.write("Concert/Cover.JPG", &jpeg);
+        flac(&root, "Live/CD1/1.flac", &[]);
+        dir.write("Live/CD1/cover.webp", &webp);
+        dir.write("Live/cover.jpg", &jpeg);
+
+        scan_all(&temp.db);
+
+        assert_eq!(
+            cover_of(&temp.db, "Summer"),
+            Some((hash_name(&png, "png"), png))
+        );
+        assert_eq!(
+            cover_of(&temp.db, "Concert"),
+            Some((hash_name(&jpeg, "jpg"), jpeg))
+        );
+        assert_eq!(
+            cover_of(&temp.db, "Live"),
+            Some((hash_name(&webp, "webp"), webp))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_picture_a_symlink_or_an_image_over_16_mib_is_no_cover() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new();
+        let outside = TempDir::new();
+        let root = root(&dir);
+        let temp = music_database();
+        add_music_directory(&temp.db, &root);
+        let bmp = encoded_image(ImageFormat::Bmp, 2, 2);
+        pictured(
+            &root,
+            "Homogenic/01.flac",
+            &[(PictureType::CoverFront, &bmp)],
+        );
+        dir.write("Homogenic/cover.jpg", b"not a picture");
+        flac(&root, "Linked/1.flac", &[]);
+        let private = outside.write("cover.jpg", &encoded_image(ImageFormat::Jpeg, 2, 2));
+        symlink(&private, root.join("Linked/cover.jpg")).unwrap();
+        flac(&root, "Huge/1.flac", &[]);
+        let mut huge = encoded_image(ImageFormat::Jpeg, 2, 2);
+        huge.resize(MAX_COVER_BYTES as usize + 1, 0);
+        dir.write("Huge/cover.jpg", &huge);
+
+        let logs = capture_logs(|| {
+            scan_all(&temp.db);
+        });
+
+        let covers: Vec<Option<String>> = column(&temp.db, "SELECT cover_image FROM music_albums");
+        assert_eq!(covers, [None, None, None]);
+        assert!(!temp.db.folder().join("covers").exists());
+        assert!(logs.contains("holds a picture that is no JPEG"), "{logs}");
+        assert!(logs.contains("cover.jpg\" is no JPEG"), "{logs}");
+        assert!(logs.contains("is larger than 16777216 bytes"), "{logs}");
+    }
+
+    #[test]
+    fn an_album_takes_the_first_cover_a_track_brings_and_keeps_it() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        let temp = music_database();
+        add_music_directory(&temp.db, &root);
+        let [first, second] = [2, 3].map(|size| encoded_image(ImageFormat::Png, size, size));
+        pictured(&root, "Homogenic/01.flac", &[]);
+        scan_all(&temp.db);
+        assert_eq!(cover_of(&temp.db, "Homogenic"), None);
+
+        pictured(
+            &root,
+            "Homogenic/02.flac",
+            &[(PictureType::CoverFront, &first)],
+        );
+        scan_all(&temp.db);
+        pictured(
+            &root,
+            "Homogenic/03.flac",
+            &[(PictureType::CoverFront, &second)],
+        );
+        let report = scan_all(&temp.db);
+
+        assert_eq!(counts(&report), (1, 0, 2, 0, 0), "{report:?}");
+        assert_eq!(
+            cover_of(&temp.db, "Homogenic"),
+            Some((hash_name(&first, "png"), first))
+        );
+        let written = fs::read_dir(temp.db.folder().join("covers"))
+            .unwrap()
+            .count();
+        assert_eq!(written, 1, "the second track's picture is never written");
     }
 
     #[test]

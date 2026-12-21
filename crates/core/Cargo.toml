@@ -6,8 +6,17 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# The fixtures in `test_support.rs`, for the modules' tests.
-test-support = ["dep:image", "dep:tracing-subscriber"]
+# The fixtures in `test_support.rs`, for the modules' tests, and the encoders `encoded_image`
+# makes pictures with.
+test-support = [
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/bmp",
+    "image/tiff",
+    "dep:tracing-subscriber",
+]
 
 [dependencies]
 axum.workspace = true
@@ -39,8 +48,8 @@ directories.workspace = true
 totp-rs.workspace = true
 notify.workspace = true
 unicode-normalization.workspace = true
-# The encoders `encoded_image` makes pictures with.
-image = { workspace = true, optional = true, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+# Without a codec: `guess_format` reads a picture's type from its first bytes alone.
+image.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]

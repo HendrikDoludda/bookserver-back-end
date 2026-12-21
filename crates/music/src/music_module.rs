@@ -1,16 +1,26 @@
 //! The music module: the libraries of music, their tracks, albums and artists read by its
-//! scanner, so far without routes of their own.
+//! scanner, and the routes that list, find and stream them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
+use axum::{
+    routing::{get, patch},
+    Router,
+};
 use rusqlite::Connection;
 
 use crate::{
     database_related_scripts::db_music,
     music_models::{MusicAlbum, MusicAlbumColumns, MusicTrack, MusicTrackColumns},
+    routes::api_caller::{
+        create_playlist, delete_playlist, get_album_cover, get_album_tracks, get_artist_albums,
+        get_library_albums, get_library_artists, get_playlist_tracks, get_playlists,
+        get_track_file, rename_playlist, search_music, set_playlist_tracks,
+    },
     scanner::music_scanner,
 };
 use bookserver_core::{
+    app_state::CoreState,
     data_models::{
         models::{Comparison, QuerySeparator},
         scan_model::{ScanProgress, ScanReport},
@@ -44,7 +54,34 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0002_playlists.sql"),
         step: None,
     },
+    Migration {
+        version: 3,
+        name: "search",
+        sql: include_str!("../migrations/0003_search.sql"),
+        step: None,
+    },
 ];
+
+/// Music's routes, as the core nests them under `/api/v1/music`.
+fn music_routes() -> Router<CoreState> {
+    Router::new()
+        .route("/libraries/{id}/artists", get(get_library_artists))
+        .route("/libraries/{id}/albums", get(get_library_albums))
+        .route("/artists/{id}/albums", get(get_artist_albums))
+        .route("/albums/{id}/tracks", get(get_album_tracks))
+        .route("/albums/{id}/cover", get(get_album_cover))
+        .route("/tracks/{id}/file", get(get_track_file))
+        .route("/search", get(search_music))
+        .route("/playlists", get(get_playlists).post(create_playlist))
+        .route(
+            "/playlists/{id}",
+            patch(rename_playlist).delete(delete_playlist),
+        )
+        .route(
+            "/playlists/{id}/tracks",
+            get(get_playlist_tracks).put(set_playlist_tracks),
+        )
+}
 
 impl Module for MusicModule {
     fn id(&self) -> ModuleId {
@@ -55,8 +92,16 @@ impl Module for MusicModule {
         &[LibraryType::Music]
     }
 
+    fn router(&self, core: &CoreState) -> Router {
+        music_routes().with_state(core.clone())
+    }
+
     fn scanner(&self) -> Option<&dyn Scanner> {
         Some(self)
+    }
+
+    fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
+        Ok(db_music::cover_names(conn)?)
     }
 
     fn migrations(&self) -> &'static [Migration] {
@@ -86,14 +131,14 @@ impl Scanner for MusicModule {
     fn scan(
         &self,
         db: &Database,
-        _covers: &Covers,
+        covers: &Covers,
         targets: &[ScanTarget],
         // Every track lies in a directory, so a full scan finds no track outside them to delete.
         _full: bool,
         heartbeat: &Heartbeat,
         progress: &mut dyn FnMut(ScanProgress),
     ) -> Result<ScanReport, AppErrors> {
-        music_scanner::scan(db, targets, heartbeat, progress)
+        music_scanner::scan(db, covers, targets, heartbeat, progress)
     }
 }
 
@@ -120,7 +165,7 @@ mod tests {
         }
         assert!(MusicModule.scanner().is_some());
         let versions: Vec<i64> = MusicModule.migrations().iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2]);
+        assert_eq!(versions, [1, 2, 3]);
     }
 
     /// A database migrated with the core's and music's migrations, foreign keys on.
@@ -197,6 +242,10 @@ mod tests {
             "music_track_artists",
             "music_playlists",
             "music_playlist_entries",
+            "music_artists_fts",
+            "music_albums_fts",
+            "music_tracks_fts",
+            "music_tracks_search_text",
         ] {
             assert_eq!(count(&conn, table), 0, "{table}");
         }
@@ -210,10 +259,8 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(
-            recorded,
-            [("music".to_string(), 1), ("music".to_string(), 2)]
-        );
+        let music = |version| ("music".to_string(), version);
+        assert_eq!(recorded, [music(1), music(2), music(3)]);
     }
 
     #[test]

@@ -26,11 +26,12 @@ use crate::{
         db_books, db_plan_to_read, db_reading_modes, db_reading_progress, db_series_scores,
     },
     metadata::{provider_of_library, providers_for},
-    routes::{browse, covers},
+    routes::covers,
 };
 use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
+    listing,
     models::{LibraryMetadata, LibraryType, QuerySeparator, WithId},
     modules::{fields_of, read_fields},
     routes::libraries::{checked_description, checked_name},
@@ -147,7 +148,7 @@ pub fn change_library_fields(
 pub async fn all_series(db: Arc<Database>) -> Result<Vec<WithId<SeriesListing>>, AppErrors> {
     db.read(|conn| {
         let mut series = Database::get_all_entries_with_connection::<BookSeriesMetadata>(conn)?;
-        series.sort_by_cached_key(|one| browse::name_order(&one.data.name, one.id));
+        series.sort_by_cached_key(|one| listing::name_order(&one.data.name, one.id));
         let book_counts = db_books::count_books_per_series(conn)?;
         let mut libraries = db_books::libraries_per_series(conn)?;
         Ok(series
@@ -155,7 +156,7 @@ pub async fn all_series(db: Arc<Database>) -> Result<Vec<WithId<SeriesListing>>,
             .map(|one| WithId {
                 id: one.id,
                 data: SeriesListing {
-                    folded_name: browse::folded(&one.data.name),
+                    folded_name: listing::folded(&one.data.name),
                     series: SeriesSummary::new(
                         one.data,
                         book_counts.get(&one.id).copied().unwrap_or(0),

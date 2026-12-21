@@ -401,17 +401,9 @@ fn pdf_error(error: impl Debug) -> BookFileError {
     BookFileError::Pdf(format!("{error:?}"))
 }
 
-/// `bytes` as a cover picture, the extension of its type read from what it holds, whatever its
-/// file is called: a JPEG, PNG, WebP or GIF, the types a cover is kept as.
+/// `bytes` as a cover picture, as [`Picture::read`] tells one.
 fn picture(bytes: Vec<u8>) -> Result<Picture, BookFileError> {
-    let extension = match image::guess_format(&bytes) {
-        Ok(ImageFormat::Jpeg) => "jpg",
-        Ok(ImageFormat::Png) => "png",
-        Ok(ImageFormat::WebP) => "webp",
-        Ok(ImageFormat::Gif) => "gif",
-        _ => return Err(BookFileError::NoPicture),
-    };
-    Ok(Picture { bytes, extension })
+    Picture::read(bytes).ok_or(BookFileError::NoPicture)
 }
 
 /// Details of a file whose length was read: so far, none.

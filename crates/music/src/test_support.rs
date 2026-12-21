@@ -1,9 +1,10 @@
-//! Music's test fixtures: a database with music's tables, a music library's directory, and the
-//! core's scan with music registered.
+//! Music's test fixtures: a database with music's tables, a music library's directory, the core's
+//! scan with music registered, music's routes and rows written as a scan writes them.
 
 use std::{path::Path, sync::Arc, time::SystemTime};
 
-use rusqlite::types::FromSql;
+use axum::Router;
+use rusqlite::{params, types::FromSql, Connection};
 
 use crate::music_module::MusicModule;
 use bookserver_core::{
@@ -13,9 +14,10 @@ use bookserver_core::{
     },
     db::Database,
     error_types::AppErrors,
-    modules::{ModuleSwitches, Modules},
+    modules::{Module, ModuleSwitches, Modules},
+    routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
-    test_support::TempDatabase,
+    test_support::{add_session, insert_user, unix_now, TempDatabase},
 };
 
 /// Music alone.
@@ -89,4 +91,122 @@ pub fn column<T: FromSql>(db: &Database, statement: &str) -> Vec<T> {
 /// How many rows `table` holds.
 pub fn count(db: &Database, table: &str) -> i64 {
     column(db, &format!("SELECT COUNT(*) FROM {table}"))[0]
+}
+
+/// Music's routes alone, mounted under `/api/v1/music` as the server mounts them.
+pub fn music_app(temp: &TempDatabase) -> Router {
+    let routes = MusicModule.router(&temp.core_state(Mailer::Disabled));
+    Router::new().nest("/api/v1/music", routes)
+}
+
+/// A user `name` with a live session whose token is their name; answers their id.
+pub fn signed_in(temp: &TempDatabase, name: &'static str) -> i64 {
+    let user = temp
+        .db
+        .setup_new_transaction(move |conn| Ok(insert_user(conn, name)))
+        .unwrap();
+    add_session(
+        temp,
+        user,
+        "d1",
+        name,
+        &format!("{name}-refresh"),
+        unix_now() + 600,
+    );
+    user
+}
+
+fn inserted(conn: &Connection, statement: &str, values: impl rusqlite::Params) -> i64 {
+    conn.execute(statement, values).unwrap();
+    conn.last_insert_rowid()
+}
+
+/// A library `name` of `library_type` with a directory at `path`: answers both ids.
+pub fn library_with_directory(
+    conn: &Connection,
+    name: &str,
+    library_type: &str,
+    path: &str,
+) -> (i64, i64) {
+    let library = inserted(
+        conn,
+        "INSERT INTO library (library_name, library_type) VALUES (?1, ?2)",
+        [name, library_type],
+    );
+    let directory = inserted(
+        conn,
+        "INSERT INTO directories (path, library_id) VALUES (?1, ?2)",
+        params![path, library],
+    );
+    (library, directory)
+}
+
+pub fn artist(conn: &Connection, name: &str) -> i64 {
+    inserted(
+        conn,
+        "INSERT INTO music_artists (name, match_key) VALUES (?1, lower(?1))",
+        [name],
+    )
+}
+
+/// An album as a scan stores one: in `directory`, titled `title`.
+pub struct AlbumRow<'a> {
+    pub directory: i64,
+    pub title: &'a str,
+    pub album_artist: Option<i64>,
+    pub year: Option<i64>,
+    pub cover: Option<&'a str>,
+}
+
+pub fn album(conn: &Connection, row: AlbumRow) -> i64 {
+    inserted(
+        conn,
+        "INSERT INTO music_albums (directory_id, title, album_artist_id, match_key, year, \
+         cover_image) VALUES (?1, ?2, ?3, ?2, ?4, ?5)",
+        params![
+            row.directory,
+            row.title,
+            row.album_artist,
+            row.year,
+            row.cover
+        ],
+    )
+}
+
+/// A track as a scan stores one: of `album` in `directory`, its file at `file_path`, its
+/// `artists` in order.
+pub struct TrackRow<'a> {
+    pub album: i64,
+    pub directory: i64,
+    pub file_path: &'a str,
+    pub title: &'a str,
+    pub disc: Option<i64>,
+    pub number: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub artists: &'a [i64],
+}
+
+pub fn track(conn: &Connection, row: TrackRow) -> i64 {
+    let id = inserted(
+        conn,
+        "INSERT INTO music_tracks (album_id, directory_id, file_path, title, disc_number, \
+         track_number, duration_ms, file_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'hash')",
+        params![
+            row.album,
+            row.directory,
+            row.file_path,
+            row.title,
+            row.disc,
+            row.number,
+            row.duration_ms
+        ],
+    );
+    for (position, artist) in row.artists.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO music_track_artists (track_id, artist_id, position) VALUES (?1, ?2, ?3)",
+            params![id, artist, position as i64],
+        )
+        .unwrap();
+    }
+    id
 }

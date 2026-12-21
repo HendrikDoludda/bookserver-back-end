@@ -36,4 +36,5 @@
 | Thumbnails | optional | not started | [91-thumbnails](features/91-thumbnails.md) |
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
+| Database server instead of SQLite | — | blocked | [125-database-server](features/125-database-server.md) |
 | Bugfixes | ongoing | in progress | [99-bugfixes](features/99-bugfixes.md) |

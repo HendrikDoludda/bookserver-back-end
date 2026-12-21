@@ -504,7 +504,7 @@ impl Contents {
     }
 
     fn add_image(&mut self, name: &str) {
-        if audio_tracks::is_cover_image(name) {
+        if bookserver_audio::is_cover_image(name) {
             self.covers = true;
         } else {
             self.pages = true;
@@ -553,7 +553,7 @@ fn check_names(
     // A cover image named before the tracks is theirs once all of them arrived.
     if contents.tracks {
         for (kind, name) in checked.iter_mut().zip(names) {
-            if matches!(kind, Ok(UploadKind::Page)) && audio_tracks::is_cover_image(name) {
+            if matches!(kind, Ok(UploadKind::Page)) && bookserver_audio::is_cover_image(name) {
                 *kind = Ok(UploadKind::Cover);
             }
         }
@@ -589,7 +589,7 @@ fn check_name(
         UploadKind::Page | UploadKind::ComicInfo if folder.is_root() => {
             return Err(UploadError::PagesInRoot)
         }
-        UploadKind::Page if contents.tracks && audio_tracks::is_cover_image(name) => {
+        UploadKind::Page if contents.tracks && bookserver_audio::is_cover_image(name) => {
             kind = UploadKind::Cover;
         }
         UploadKind::Page | UploadKind::ComicInfo if contents.tracks => {

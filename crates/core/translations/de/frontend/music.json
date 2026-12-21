@@ -1,0 +1,39 @@
+{
+  "add_to_queue": "Zur Warteschlange hinzufügen",
+  "album_count": {
+    "one": "{count} Album",
+    "other": "{count} Alben"
+  },
+  "albums": "Alben",
+  "albums_empty": "In dieser Bibliothek gibt es noch keine Alben.",
+  "artists": "Künstler",
+  "artists_empty": "In dieser Bibliothek gibt es noch keine Künstler.",
+  "download_album": "Album herunterladen",
+  "download_playlist": "Playlist herunterladen",
+  "play_next": "Als Nächstes abspielen",
+  "playlist_add_to": "Zur Playlist hinzufügen",
+  "playlist_delete": "Playlist löschen",
+  "playlist_delete_explanation": "Die Titel bleiben in der Bibliothek.",
+  "playlist_delete_question": "{name} löschen?",
+  "playlist_empty": "Diese Playlist ist leer.",
+  "playlist_name": "Name",
+  "playlist_new": "Neue Playlist",
+  "playlist_remove_from": "Aus der Playlist entfernen",
+  "playlist_rename": "Umbenennen",
+  "playlists": "Playlists",
+  "playlists_empty": "Noch keine Playlists.",
+  "repeat_all": "Alle wiederholen",
+  "repeat_off": "Wiederholen aus",
+  "repeat_one": "Titel wiederholen",
+  "search": "Musik durchsuchen",
+  "search_empty": "Nichts passt zu {query}.",
+  "shuffle": "Zufallswiedergabe",
+  "track_count": {
+    "one": "{count} Titel",
+    "other": "{count} Titel"
+  },
+  "tracks": "Titel",
+  "unknown_artist": "Unbekannter Künstler",
+  "up_next": "Als Nächstes",
+  "various_artists": "Verschiedene Künstler"
+}

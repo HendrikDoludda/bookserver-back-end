@@ -1,9 +1,11 @@
-//! Music's queries the generic operations can't express: a track's artists in order, and the
-//! albums and artists nothing names any more.
+//! Music's queries the generic operations can't express: a track's artists in order, the albums
+//! and artists nothing names any more, the cover files albums name, what music's lists show — the
+//! albums of a library, each album's main artists and tallies, and an artist's albums — and a
+//! playlist's tracks in order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use bookserver_core::{database_related_scripts::db::logged, error_types::DatabaseError};
 
@@ -127,6 +129,285 @@ pub fn remove_emptied(
     Ok(())
 }
 
+/// Every cover file an album names.
+pub fn cover_names(conn: &Connection) -> Result<HashSet<String>, DatabaseError> {
+    let mut statement = conn
+        .prepare("SELECT cover_image FROM music_albums WHERE cover_image IS NOT NULL")
+        .map_err(logged(
+            "reading",
+            "music_albums",
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+    let names = statement
+        .query_map([], |row| row.get(0))
+        .and_then(|rows| rows.collect())
+        .map_err(logged(
+            "reading",
+            "music_albums",
+            DatabaseError::QueryFailure,
+        ))?;
+    Ok(names)
+}
+
+/// Each album's main artists, as the rows `(album_id, artist_id)` of `main_artists`: its album
+/// artist, else the first artist of each of its tracks.
+pub(crate) const MAIN_ARTISTS: &str = "WITH main_artists (album_id, artist_id) AS ( \
+     SELECT id, album_artist_id FROM music_albums WHERE album_artist_id IS NOT NULL \
+     UNION \
+     SELECT tracks.album_id, links.artist_id FROM music_tracks AS tracks \
+     JOIN music_track_artists AS links ON links.track_id = tracks.id AND links.position = 0 \
+     JOIN music_albums AS albums ON albums.id = tracks.album_id \
+     WHERE albums.album_artist_id IS NULL) ";
+
+/// A track count and a length, in milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub track_count: i64,
+    pub duration_ms: i64,
+}
+
+/// The albums of the library `library_id`'s directories.
+pub fn albums_in_library(conn: &Connection, library_id: i64) -> Result<Vec<i64>, DatabaseError> {
+    rows(
+        conn,
+        "SELECT albums.id FROM music_albums AS albums \
+         JOIN directories ON directories.id = albums.directory_id \
+         WHERE directories.library_id = ?1",
+        [library_id],
+        |row| row.get(0),
+    )
+}
+
+/// The main artists of the library `library_id`'s albums, each with how many of them they are a
+/// main artist of.
+pub fn main_artists_in_library(
+    conn: &Connection,
+    library_id: i64,
+) -> Result<HashMap<i64, i64>, DatabaseError> {
+    let statement = format!(
+        "{MAIN_ARTISTS}SELECT main.artist_id, COUNT(*) FROM main_artists AS main \
+         JOIN music_albums AS albums ON albums.id = main.album_id \
+         JOIN directories ON directories.id = albums.directory_id \
+         WHERE directories.library_id = ?1 GROUP BY main.artist_id"
+    );
+    let counts = rows(conn, &statement, [library_id], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(counts.into_iter().collect())
+}
+
+/// How many albums each of `artist_ids` is a main artist of, across the server; an artist of none
+/// is left out.
+pub fn main_album_counts(
+    conn: &Connection,
+    artist_ids: &[i64],
+) -> Result<HashMap<i64, i64>, DatabaseError> {
+    if artist_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let statement = format!(
+        "{MAIN_ARTISTS}SELECT artist_id, COUNT(*) FROM main_artists \
+         WHERE artist_id IN ({}) GROUP BY artist_id",
+        placeholders(artist_ids.len())
+    );
+    let counts = rows(conn, &statement, params_from_iter(artist_ids), |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(counts.into_iter().collect())
+}
+
+/// The albums the artist `artist_id` is a main artist of — of the library `library_id` alone,
+/// when one is given.
+pub fn albums_of_artist(
+    conn: &Connection,
+    artist_id: i64,
+    library_id: Option<i64>,
+) -> Result<Vec<i64>, DatabaseError> {
+    let statement = format!(
+        "{MAIN_ARTISTS}SELECT main.album_id FROM main_artists AS main \
+         JOIN music_albums AS albums ON albums.id = main.album_id \
+         JOIN directories ON directories.id = albums.directory_id \
+         WHERE main.artist_id = ?1 AND (?2 IS NULL OR directories.library_id = ?2)"
+    );
+    rows(conn, &statement, params![artist_id, library_id], |row| {
+        row.get(0)
+    })
+}
+
+/// The main artists of each of `album_ids` that has any.
+pub fn main_artists_of_albums(
+    conn: &Connection,
+    album_ids: &[i64],
+) -> Result<HashMap<i64, BTreeSet<i64>>, DatabaseError> {
+    if album_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let statement = format!(
+        "{MAIN_ARTISTS}SELECT album_id, artist_id FROM main_artists WHERE album_id IN ({})",
+        placeholders(album_ids.len())
+    );
+    let pairs: Vec<(i64, i64)> = rows(conn, &statement, params_from_iter(album_ids), |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    let mut artists: HashMap<i64, BTreeSet<i64>> = HashMap::new();
+    for (album_id, artist_id) in pairs {
+        artists.entry(album_id).or_default().insert(artist_id);
+    }
+    Ok(artists)
+}
+
+/// How many tracks each of `album_ids` that has any holds, and their lengths together; a track
+/// of no known length counts as none.
+pub fn album_tallies(
+    conn: &Connection,
+    album_ids: &[i64],
+) -> Result<HashMap<i64, Tally>, DatabaseError> {
+    if album_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let statement = format!(
+        "SELECT album_id, COUNT(*), COALESCE(SUM(duration_ms), 0) FROM music_tracks \
+         WHERE album_id IN ({}) GROUP BY album_id",
+        placeholders(album_ids.len())
+    );
+    let tallies = rows(conn, &statement, params_from_iter(album_ids), |row| {
+        let tally = Tally {
+            track_count: row.get(1)?,
+            duration_ms: row.get(2)?,
+        };
+        Ok((row.get(0)?, tally))
+    })?;
+    Ok(tallies.into_iter().collect())
+}
+
+/// The artists of each of `track_ids` that has any, in their order: `(id, name)`.
+pub fn artists_of_tracks(
+    conn: &Connection,
+    track_ids: &[i64],
+) -> Result<HashMap<i64, Vec<(i64, String)>>, DatabaseError> {
+    if track_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let statement = format!(
+        "SELECT links.track_id, artists.id, artists.name FROM music_track_artists AS links \
+         JOIN music_artists AS artists ON artists.id = links.artist_id \
+         WHERE links.track_id IN ({}) ORDER BY links.track_id, links.position",
+        placeholders(track_ids.len())
+    );
+    let found: Vec<(i64, i64, String)> =
+        rows(conn, &statement, params_from_iter(track_ids), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    let mut artists: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    for (track_id, artist_id, name) in found {
+        artists.entry(track_id).or_default().push((artist_id, name));
+    }
+    Ok(artists)
+}
+
+/// The tracks of the playlist `playlist_id`, in its order; one may come more than once.
+pub fn playlist_tracks(conn: &Connection, playlist_id: i64) -> Result<Vec<i64>, DatabaseError> {
+    rows(
+        conn,
+        "SELECT track_id FROM music_playlist_entries WHERE playlist_id = ?1 ORDER BY position",
+        [playlist_id],
+        |row| row.get(0),
+    )
+}
+
+/// Makes `track_ids`, in this order, the tracks of the playlist `playlist_id`.
+pub fn set_playlist_tracks(
+    conn: &Connection,
+    playlist_id: i64,
+    track_ids: &[i64],
+) -> Result<(), DatabaseError> {
+    conn.execute(
+        "DELETE FROM music_playlist_entries WHERE playlist_id = ?1",
+        [playlist_id],
+    )
+    .map_err(logged(
+        "deleting from",
+        "music_playlist_entries",
+        DatabaseError::QueryFailure,
+    ))?;
+    let mut insert = conn
+        .prepare(
+            "INSERT INTO music_playlist_entries (playlist_id, position, track_id) \
+             VALUES (?1, ?2, ?3)",
+        )
+        .map_err(logged(
+            "inserting into",
+            "music_playlist_entries",
+            DatabaseError::TaskPreparationFailure,
+        ))?;
+    for (position, track_id) in track_ids.iter().enumerate() {
+        insert
+            .execute(params![playlist_id, position as i64, track_id])
+            .map_err(logged(
+                "inserting into",
+                "music_playlist_entries",
+                DatabaseError::InsertionFailure,
+            ))?;
+    }
+    Ok(())
+}
+
+/// How many tracks each of the user `user_id`'s playlists that holds any has, a track there twice
+/// counted twice, and their lengths together.
+pub fn playlist_tallies(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<HashMap<i64, Tally>, DatabaseError> {
+    let tallies = rows(
+        conn,
+        "SELECT entries.playlist_id, COUNT(*), COALESCE(SUM(tracks.duration_ms), 0) \
+         FROM music_playlist_entries AS entries \
+         JOIN music_playlists AS playlists ON playlists.id = entries.playlist_id \
+         JOIN music_tracks AS tracks ON tracks.id = entries.track_id \
+         WHERE playlists.user_id = ?1 GROUP BY entries.playlist_id",
+        [user_id],
+        |row| {
+            let tally = Tally {
+                track_count: row.get(1)?,
+                duration_ms: row.get(2)?,
+            };
+            Ok((row.get(0)?, tally))
+        },
+    )?;
+    Ok(tallies.into_iter().collect())
+}
+
+/// One numbered placeholder per value: `?1, ?2, ?3`.
+pub(crate) fn placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|number| format!("?{number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Every row `statement` reads with `values`, each as `read` makes it.
+pub(crate) fn rows<T>(
+    conn: &Connection,
+    statement: &str,
+    values: impl rusqlite::Params,
+    read: impl FnMut(&Row) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, DatabaseError> {
+    let mut prepared = conn.prepare(statement).map_err(logged(
+        "reading",
+        "music's lists",
+        DatabaseError::TaskPreparationFailure,
+    ))?;
+    let found = prepared
+        .query_map(values, read)
+        .and_then(|rows| rows.collect())
+        .map_err(logged(
+            "reading",
+            "music's lists",
+            DatabaseError::QueryFailure,
+        ))?;
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -239,6 +520,25 @@ mod tests {
 
         assert_eq!(ids(&conn, "music_albums"), [full]);
         assert_eq!(ids(&conn, "music_artists"), [singer]);
+    }
+
+    #[test]
+    fn the_cover_names_are_those_the_albums_name() {
+        let conn = music_database();
+        let music = directory(&conn, "/music");
+        for (title, cover) in [("a", Some("1.jpg")), ("b", None), ("c", Some("2.png"))] {
+            let id = album(&conn, music, title, None);
+            conn.execute(
+                "UPDATE music_albums SET cover_image = ?1 WHERE id = ?2",
+                params![cover, id],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            cover_names(&conn).unwrap(),
+            HashSet::from(["1.jpg".to_string(), "2.png".to_string()])
+        );
     }
 
     #[test]

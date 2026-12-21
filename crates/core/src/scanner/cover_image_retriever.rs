@@ -32,6 +32,21 @@ pub struct Picture {
     pub extension: &'static str,
 }
 
+impl Picture {
+    /// `bytes` as a cover picture, the extension of its type read from what it holds, whatever its
+    /// file is called: a JPEG, PNG, WebP or GIF, the types a cover is kept as; `None` otherwise.
+    pub fn read(bytes: Vec<u8>) -> Option<Picture> {
+        let extension = match image::guess_format(&bytes) {
+            Ok(image::ImageFormat::Jpeg) => "jpg",
+            Ok(image::ImageFormat::Png) => "png",
+            Ok(image::ImageFormat::WebP) => "webp",
+            Ok(image::ImageFormat::Gif) => "gif",
+            _ => return None,
+        };
+        Some(Picture { bytes, extension })
+    }
+}
+
 /// Proof that a scan deletes no unnamed cover meanwhile: held from writing a cover outside a scan
 /// until a row names it. Clones hold it together.
 #[derive(Clone)]
@@ -157,8 +172,35 @@ fn create_folder(folder: &Path) -> Result<(), CoverImageError> {
 
 #[cfg(test)]
 mod tests {
+    use image::ImageFormat;
+
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::test_support::{encoded_image, TempDir};
+
+    #[test]
+    fn a_jpeg_png_webp_or_gif_is_a_picture_told_by_its_bytes_and_nothing_else_is() {
+        for (format, extension) in [
+            (ImageFormat::Jpeg, "jpg"),
+            (ImageFormat::Png, "png"),
+            (ImageFormat::WebP, "webp"),
+            (ImageFormat::Gif, "gif"),
+        ] {
+            let bytes = encoded_image(format, 2, 2);
+            assert_eq!(
+                Picture::read(bytes.clone()),
+                Some(Picture { bytes, extension }),
+                "{format:?}"
+            );
+        }
+        for bytes in [
+            encoded_image(ImageFormat::Bmp, 2, 2),
+            encoded_image(ImageFormat::Tiff, 2, 2),
+            b"ID3 not a picture".to_vec(),
+            Vec::new(),
+        ] {
+            assert_eq!(Picture::read(bytes), None);
+        }
+    }
 
     const HASH: &str = "0123abcd";
 

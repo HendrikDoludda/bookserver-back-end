@@ -1,4 +1,4 @@
-//! Music's rows: artists, albums and tracks, each with the columns a change to it names.
+//! Music's rows: artists, albums, tracks and playlists, each with the columns a change to it names.
 
 use serde::Serialize;
 
@@ -99,6 +99,27 @@ impl AsRef<str> for MusicTrackColumns {
             MusicTrackColumns::DurationMs => "duration_ms",
             MusicTrackColumns::Fingerprint => "fingerprint",
             MusicTrackColumns::FileHash => "file_hash",
+        }
+    }
+}
+
+/// A user's playlist; its tracks, in order, are `music_playlist_entries`'.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MusicPlaylist {
+    pub user_id: i64,
+    pub name: String,
+}
+
+pub enum MusicPlaylistColumns {
+    UserId,
+    Name,
+}
+
+impl AsRef<str> for MusicPlaylistColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            MusicPlaylistColumns::UserId => "user_id",
+            MusicPlaylistColumns::Name => "name",
         }
     }
 }

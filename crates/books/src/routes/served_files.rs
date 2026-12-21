@@ -16,6 +16,7 @@ use bookserver_core::{
     error_types::{AppErrors, DatabaseError},
     models::Directory,
     scanner::cover_image_retriever::Covers,
+    stream_reader::inside,
 };
 
 /// A book's file, or an image folder's folder, at its real location.
@@ -65,19 +66,6 @@ pub async fn cover_file(
     Ok(inside(&covers.path_of(&name), &covers.folder)
         .await
         .ok_or(DatabaseError::EntryNotFound)?)
-}
-
-/// `path` at its real location, when that lies inside `folder`'s; `None` when either is gone, or —
-/// with a warning — when it lies elsewhere.
-async fn inside(path: &Path, folder: &Path) -> Option<PathBuf> {
-    let real = tokio::fs::canonicalize(path).await.ok()?;
-    let real_folder = tokio::fs::canonicalize(folder).await.ok()?;
-    // Whole components only: `/books-secret` doesn't lie inside `/books`.
-    if real.starts_with(&real_folder) {
-        return Some(real);
-    }
-    tracing::warn!("{path:?} leads to {real:?}, outside {real_folder:?}, so it is not served");
-    None
 }
 
 #[cfg(test)]

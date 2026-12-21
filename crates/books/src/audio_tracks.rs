@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::book_pages::{natural_order, page_media_type};
-use bookserver_audio::is_disc_name;
+use crate::book_pages::natural_order;
+use bookserver_audio::{is_cover_image, is_disc_name};
 use bookserver_core::scanner::scan::is_hidden;
 
 /// The extensions of a track, in any case. An `.m4b` is never a track: it is a book of its own.
@@ -115,17 +115,6 @@ pub(crate) fn holds_tracks(folder: &Path) -> bool {
     files_in(folder, is_track).is_ok_and(|tracks| !tracks.is_empty())
 }
 
-/// Whether `file_name` is a folder of tracks' cover image: `cover` or `folder`, in any case, as a
-/// JPEG, PNG or WebP; never a hidden one.
-pub(crate) fn is_cover_image(file_name: &str) -> bool {
-    let stem = Path::new(file_name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default();
-    page_media_type(file_name).is_some()
-        && (stem.eq_ignore_ascii_case("cover") || stem.eq_ignore_ascii_case("folder"))
-}
-
 fn file_name(path: &Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -186,23 +175,6 @@ mod tests {
         for extension in TRACK_EXTENSIONS.iter().chain(&["m4b"]) {
             let name = format!("1.{extension}");
             assert!(media_type(Path::new(&name)).is_some(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_cover_image_is_named_cover_or_folder_in_any_case() {
-        for name in ["cover.jpg", "Cover.JPEG", "folder.png", "FOLDER.webp"] {
-            assert!(is_cover_image(name), "{name}");
-        }
-        for name in [
-            "scan.jpg",
-            "cover.gif",
-            "cover.flac",
-            "back cover.jpg",
-            ".cover.jpg",
-            "cover",
-        ] {
-            assert!(!is_cover_image(name), "{name}");
         }
     }
 

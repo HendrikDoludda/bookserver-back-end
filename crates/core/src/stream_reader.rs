@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axum::{
     body::Body,
@@ -38,6 +38,19 @@ pub async fn serve_file(
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
     }
     response
+}
+
+/// `path` at its real location — every symlink resolved — when that lies inside `folder`'s; `None`
+/// when either is gone, or — with a warning — when it lies elsewhere.
+pub async fn inside(path: &Path, folder: &Path) -> Option<PathBuf> {
+    let real = tokio::fs::canonicalize(path).await.ok()?;
+    let real_folder = tokio::fs::canonicalize(folder).await.ok()?;
+    // Whole components only: `/books-secret` doesn't lie inside `/books`.
+    if real.starts_with(&real_folder) {
+        return Some(real);
+    }
+    tracing::warn!("{path:?} leads to {real:?}, outside {real_folder:?}, so it is not served");
+    None
 }
 
 fn not_found() -> Response<Body> {
@@ -150,6 +163,40 @@ mod tests {
         let (status, _, body) = serve_with(&file, &rest).await;
         assert_eq!(status, StatusCode::PRECONDITION_FAILED);
         assert!(body.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_is_inside_a_folder_only_where_it_really_lies() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new();
+        let file = dir.write("books/Berserk.pdf", b"%PDF");
+        let secret = dir.write("books-secret/Diary.pdf", b"%PDF");
+        let books = dir.path().join("books");
+        symlink(&secret, books.join("Alias.pdf")).unwrap();
+        symlink(&file, dir.path().join("Outside link.pdf")).unwrap();
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap();
+
+        assert_eq!(inside(&file, &books).await, Some(real(&file)));
+        assert_eq!(
+            inside(&books.join("../books/Berserk.pdf"), &books).await,
+            Some(real(&file))
+        );
+        assert_eq!(
+            inside(&dir.path().join("Outside link.pdf"), &books).await,
+            Some(real(&file)),
+            "a link from elsewhere that leads inside"
+        );
+        for outside in [
+            secret.clone(),
+            books.join("Alias.pdf"),
+            books.join("../books-secret/Diary.pdf"),
+        ] {
+            assert_eq!(inside(&outside, &books).await, None, "{outside:?}");
+        }
+        assert_eq!(inside(&books.join("gone.pdf"), &books).await, None);
+        assert_eq!(inside(&file, &dir.path().join("gone")).await, None);
     }
 
     #[tokio::test]

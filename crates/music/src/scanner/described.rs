@@ -89,7 +89,7 @@ pub fn describe(root: &Path, path: &Path, tags: Option<&AudioTags>) -> Described
 
 /// The folder whose tracks make one album when no album artist ties them: the track's own, or
 /// the one above it when that is a disc folder (`CD1`, `Disc 2`) inside `root`.
-fn album_folder<'a>(root: &'a Path, path: &'a Path) -> &'a Path {
+pub fn album_folder<'a>(root: &'a Path, path: &'a Path) -> &'a Path {
     let folder = path.parent().unwrap_or(root);
     let is_disc = folder != root
         && folder

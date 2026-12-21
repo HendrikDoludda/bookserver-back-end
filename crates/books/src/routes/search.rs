@@ -12,13 +12,7 @@ use crate::{
     database_related_scripts::{db_reading_progress, db_search_index},
     routes::browse,
 };
-use bookserver_core::{db::Database, error_types::AppErrors, models::WithId};
-
-/// As long as a series' name may be, so any name is a search.
-const MAX_QUERY_CHARS: usize = 200;
-
-/// Every word must match, so more than these narrow a search to nothing anyway.
-const MOST_WORDS: usize = 10;
+use bookserver_core::{db::Database, error_types::AppErrors, models::WithId, search_words};
 
 /// The most series, and the most books, an answer holds.
 const MOST_HITS: usize = 50;
@@ -35,11 +29,7 @@ pub async fn search(
     user_id: i64,
     query: &str,
 ) -> Result<SearchResults, AppErrors> {
-    let query = query.trim();
-    if !(1..=MAX_QUERY_CHARS).contains(&query.chars().count()) {
-        return Err(AppErrors::InvalidRequest);
-    }
-    let Some(expression) = expression(query) else {
+    let Some(expression) = search_words::expression(query)? else {
         return Ok(SearchResults {
             series: Vec::new(),
             books: Vec::new(),
@@ -82,66 +72,15 @@ pub async fn search(
     .await
 }
 
-/// The FTS5 expression `query` stands for: its first words holding a letter or a digit, each in
-/// double quotes — a quote in it doubled — so nothing typed is FTS5 syntax, and each with `*`
-/// after it, so a word typed in part finds the whole, but a number or a single character, which
-/// match whole; none when no word is left.
-fn expression(query: &str) -> Option<String> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .filter(|word| word.chars().any(char::is_alphanumeric))
-        .take(MOST_WORDS)
-        .map(|word| {
-            let quoted = format!("\"{}\"", word.replace('"', "\"\""));
-            let letters: Vec<char> = word.chars().filter(|c| c.is_alphanumeric()).collect();
-            let whole = letters.len() == 1 || letters.iter().all(char::is_ascii_digit);
-            if whole {
-                quoted
-            } else {
-                format!("{quoted}*")
-            }
-        })
-        .collect();
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
 #[cfg(test)]
 mod tests {
     use rusqlite::{params, Connection};
 
     use super::*;
-    use bookserver_core::test_support::{insert_user, TempDatabase};
-
-    #[test]
-    fn each_word_is_quoted_and_begun_but_a_number_or_a_single_character() {
-        assert_eq!(expression("harr pot").as_deref(), Some(r#""harr"* "pot"*"#));
-        assert_eq!(
-            expression("one piece 100").as_deref(),
-            Some(r#""one"* "piece"* "100""#)
-        );
-        assert_eq!(
-            expression("x #12 v12").as_deref(),
-            Some(r##""x" "#12" "v12"*"##)
-        );
-        assert_eq!(
-            expression(r#"say "hi""#).as_deref(),
-            Some(r#""say"* """hi"""*"#),
-            "a quote is doubled inside its word"
-        );
-    }
-
-    #[test]
-    fn words_without_a_letter_or_digit_go_and_ten_words_stay() {
-        assert_eq!(
-            expression(" - & Berserk ").as_deref(),
-            Some(r#""Berserk"*"#)
-        );
-        assert_eq!(expression("?! -- ..."), None);
-        let twelve: Vec<String> = (1..=12).map(|number| format!("w{number}")).collect();
-        let kept = expression(&twelve.join(" ")).unwrap();
-        assert_eq!(kept.split(' ').count(), MOST_WORDS);
-        assert!(kept.ends_with(r#""w10"*"#), "{kept}");
-    }
+    use bookserver_core::{
+        search_words::MAX_QUERY_CHARS,
+        test_support::{insert_user, TempDatabase},
+    };
 
     fn library(conn: &Connection, name: &str) -> i64 {
         conn.execute(

@@ -4,7 +4,8 @@
 use rusqlite::{params, Connection, Row};
 
 use crate::music_models::{
-    MusicAlbum, MusicAlbumColumns, MusicArtist, MusicArtistColumns, MusicTrack, MusicTrackColumns,
+    MusicAlbum, MusicAlbumColumns, MusicArtist, MusicArtistColumns, MusicPlaylist,
+    MusicPlaylistColumns, MusicTrack, MusicTrackColumns,
 };
 use bookserver_core::{
     database_related_scripts::{
@@ -43,6 +44,14 @@ impl Table for MusicTrack {
 }
 
 impl Keyed for MusicTrack {
+    const KEY: &'static str = "id";
+}
+
+impl Table for MusicPlaylist {
+    const TABLE: &'static str = "music_playlists";
+}
+
+impl Keyed for MusicPlaylist {
     const KEY: &'static str = "id";
 }
 
@@ -87,6 +96,15 @@ impl FromRow for MusicTrack {
     }
 }
 
+impl FromRow for MusicPlaylist {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            user_id: row.get("user_id")?,
+            name: row.get("name")?,
+        })
+    }
+}
+
 // === Rows read by key ========================================================
 
 impl Extract for MusicArtist {
@@ -101,6 +119,10 @@ impl Extract for MusicAlbum {
 impl Extract for MusicTrack {
     const COLUMNS: &'static str = "id, album_id, directory_id, file_path, title, disc_number, \
         track_number, genres, duration_ms, fingerprint, file_hash";
+}
+
+impl Extract for MusicPlaylist {
+    const COLUMNS: &'static str = "id, user_id, name";
 }
 
 // === Inserts =================================================================
@@ -165,6 +187,19 @@ impl Insert for MusicTrack {
     }
 }
 
+impl Insert for MusicPlaylist {
+    fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
+        let query = "INSERT INTO music_playlists (user_id, name) VALUES (?1, ?2)";
+        conn.execute(query, params![self.user_id, self.name])
+            .map_err(logged(
+                "inserting into",
+                "music_playlists",
+                DatabaseError::InsertionFailure,
+            ))?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
 // === Updates, searches and deletes ===========================================
 
 impl Update for MusicArtist {
@@ -179,6 +214,10 @@ impl Update for MusicTrack {
     type Column = MusicTrackColumns;
 }
 
+impl Update for MusicPlaylist {
+    type Column = MusicPlaylistColumns;
+}
+
 impl Search for MusicArtist {
     type Column = MusicArtistColumns;
 }
@@ -189,6 +228,10 @@ impl Search for MusicAlbum {
 
 impl Search for MusicTrack {
     type Column = MusicTrackColumns;
+}
+
+impl Search for MusicPlaylist {
+    type Column = MusicPlaylistColumns;
 }
 
 impl Delete for MusicArtist {
@@ -203,6 +246,10 @@ impl Delete for MusicTrack {
     type Column = MusicTrackColumns;
 }
 
+impl Delete for MusicPlaylist {
+    type Column = MusicPlaylistColumns;
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -213,7 +260,7 @@ mod tests {
         database_related_scripts::db::Database,
         models::QuerySeparator,
         modules::Modules,
-        test_support::{assert_tables_and_keys_in, keyed, migrated_with},
+        test_support::{assert_tables_and_keys_in, insert_user, keyed, migrated_with},
     };
 
     fn music_database() -> Connection {
@@ -234,6 +281,7 @@ mod tests {
                 keyed::<MusicArtist>(),
                 keyed::<MusicAlbum>(),
                 keyed::<MusicTrack>(),
+                keyed::<MusicPlaylist>(),
             ],
         );
     }
@@ -300,6 +348,39 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(found.id, track_id);
+    }
+
+    #[test]
+    fn a_playlist_reads_back_as_inserted_is_found_by_its_user_and_renamed() {
+        let conn = music_database();
+        let alice = insert_user(&conn, "alice");
+        let playlist = MusicPlaylist {
+            user_id: alice,
+            name: "Mix".to_string(),
+        };
+        let id = Database::insert_with_connection(&conn, &playlist).unwrap();
+
+        assert_eq!(
+            Database::get_entry_with_connection::<MusicPlaylist>(&conn, id).unwrap(),
+            playlist
+        );
+        let mine = Database::search_for_multiple_rows_with_id_with_connection::<MusicPlaylist>(
+            &conn,
+            &[MusicPlaylistColumns::UserId],
+            &[&alice],
+            QuerySeparator::And,
+        )
+        .unwrap();
+        assert_eq!(mine.iter().map(|one| one.id).collect::<Vec<_>>(), [id]);
+        Database::update_value_with_connection::<MusicPlaylist>(
+            &conn,
+            MusicPlaylistColumns::Name,
+            &"Road trip",
+            id,
+        )
+        .unwrap();
+        let read = Database::get_entry_with_connection::<MusicPlaylist>(&conn, id).unwrap();
+        assert_eq!(read.name, "Road trip");
     }
 
     #[test]

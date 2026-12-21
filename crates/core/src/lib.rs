@@ -4,10 +4,12 @@ pub mod data_models;
 pub mod database_related_scripts;
 pub mod error_types;
 pub mod listener;
+pub mod listing;
 pub mod modules;
 pub mod routes;
 pub mod scanner;
 pub mod sealed;
+pub mod search_words;
 pub mod stream_reader;
 
 // `cfg(test)` is set only for this crate's own tests; the modules' tests reach these fixtures

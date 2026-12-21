@@ -1034,7 +1034,7 @@ fn counts_in_image_folder(name: &str) -> bool {
 }
 
 fn counts_in_folder_of_tracks(name: &str) -> bool {
-    audio_tracks::is_track(name) || audio_tracks::is_cover_image(name)
+    audio_tracks::is_track(name) || bookserver_audio::is_cover_image(name)
 }
 
 /// The files directly in `folder` whose name `counts`, each with its [`file_fingerprint`].

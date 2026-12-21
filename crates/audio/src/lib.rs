@@ -1,6 +1,7 @@
 //! The audio code books and music share: what an audio file's tags state ([`tags`]), an MP4's
-//! chapters ([`mp4_chapters`]), the media type an audio file is served as, and which folder holds
-//! one disc of an album or an audio book. It imports nothing of any module's.
+//! chapters ([`mp4_chapters`]), the media type an audio file is served as, which folder holds one
+//! disc of an album or an audio book, and which image beside the tracks is their cover. It imports
+//! nothing of any module's.
 
 use std::path::Path;
 
@@ -42,6 +43,28 @@ pub fn is_disc_name(name: &str) -> bool {
     (1..=3).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Whether `file_name` is a folder of tracks' cover image: `cover` or `folder`, in any case, as a
+/// JPEG, PNG or WebP; never a hidden one such as macOS's `._` copies.
+pub fn is_cover_image(file_name: &str) -> bool {
+    if file_name.starts_with('.') {
+        return false;
+    }
+    let path = Path::new(file_name);
+    let is_image = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["jpg", "jpeg", "png", "webp"]
+                .iter()
+                .any(|image| extension.eq_ignore_ascii_case(image))
+        });
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    is_image && (stem.eq_ignore_ascii_case("cover") || stem.eq_ignore_ascii_case("folder"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +88,24 @@ mod tests {
         }
         for name in ["Dune.epub", "cover.jpg", "flac", "Dune", "1.wma"] {
             assert_eq!(media_type(Path::new(name)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_cover_image_is_named_cover_or_folder_in_any_case() {
+        for name in ["cover.jpg", "Cover.JPEG", "folder.png", "FOLDER.webp"] {
+            assert!(is_cover_image(name), "{name}");
+        }
+        for name in [
+            "scan.jpg",
+            "cover.gif",
+            "cover.flac",
+            "back cover.jpg",
+            ".cover.jpg",
+            "._cover.jpg",
+            "cover",
+        ] {
+            assert!(!is_cover_image(name), "{name}");
         }
     }
 

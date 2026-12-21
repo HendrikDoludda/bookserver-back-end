@@ -4,13 +4,11 @@
 //! of a series a user is on.
 
 use std::{
-    cmp::Ordering,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
 use rusqlite::Connection;
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::{
     book_models::{AuthorAndTags, BookMetadata, BookSeriesMetadata, UNKNOWN_AUTHOR},
@@ -26,6 +24,7 @@ use crate::{
 use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
+    listing::{folded, initial, initial_of_folded, name_order, Directed, Page},
     models::WithId,
 };
 
@@ -48,11 +47,6 @@ pub fn book_details(
         progress,
     })
 }
-
-/// The most entries a page holds.
-// Many screens of covers in one answer, while a page of series with long descriptions stays under
-// a megabyte.
-const MAX_PAGE: u32 = 500;
 
 /// A library's series as `GET /libraries/{id}/series` lists them — each with its number of books,
 /// how many of them the user finished, its score, its initial and whether the user plans to read
@@ -386,88 +380,6 @@ async fn authors_and_tags(
         .await
 }
 
-/// The part of a list a request asks for: from `offset` on, at most `limit` entries — every one
-/// without a limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Page {
-    offset: usize,
-    limit: Option<usize>,
-}
-
-impl Page {
-    /// The page `limit` and `offset` name; 400 `invalid_request` for a limit of 0 or over
-    /// [`MAX_PAGE`].
-    fn new(limit: Option<u32>, offset: Option<u32>) -> Result<Self, AppErrors> {
-        if limit.is_some_and(|limit| !(1..=MAX_PAGE).contains(&limit)) {
-            return Err(AppErrors::InvalidRequest);
-        }
-        Ok(Page {
-            offset: offset.unwrap_or(0) as usize,
-            limit: limit.map(|limit| limit as usize),
-        })
-    }
-
-    /// The entries of `items` on this page, in their order.
-    fn cut<T>(self, items: Vec<T>) -> Vec<T> {
-        let from_offset = items.into_iter().skip(self.offset);
-        match self.limit {
-            Some(limit) => from_offset.take(limit).collect(),
-            None => from_offset.collect(),
-        }
-    }
-}
-
-/// `text` as names and titles sort: lowercased, decomposed, its accents and other marks dropped —
-/// "Über" sorts as "uber".
-pub(crate) fn folded(text: &str) -> String {
-    text.to_lowercase()
-        .nfd()
-        .filter(|character| !is_combining_mark(*character))
-        .collect()
-}
-
-/// The letter the A–Z bar lists `name` under: `A` to `Z` by its folded first character, `#` for
-/// anything else — a digit, a sign, another script.
-fn initial(name: &str) -> char {
-    initial_of_folded(&folded(name))
-}
-
-fn initial_of_folded(folded: &str) -> char {
-    match folded.chars().next() {
-        Some(letter @ 'a'..='z') => letter.to_ascii_uppercase(),
-        _ => '#',
-    }
-}
-
-/// How a name sorts: the names under `#` first, then by the folded name; `id` puts equal names in
-/// one order.
-pub(crate) fn name_order(name: &str, id: i64) -> (bool, String, i64) {
-    let folded = folded(name);
-    (initial_of_folded(&folded) != '#', folded, id)
-}
-
-/// A sort key read in `direction`: [`SortDirection::Desc`] puts the largest first.
-#[derive(PartialEq, Eq)]
-struct Directed<K> {
-    key: K,
-    direction: SortDirection,
-}
-
-impl<K: Ord> Ord for Directed<K> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match self.direction {
-            SortDirection::Asc => self.key.cmp(&other.key),
-            SortDirection::Desc => other.key.cmp(&self.key),
-        }
-    }
-}
-
-impl<K: Ord> PartialOrd for Directed<K> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// What a library's series are ordered by beyond their own fields, each by series id and read
 /// only for the order that needs it.
 #[derive(Default)]
@@ -681,33 +593,6 @@ mod tests {
                 },
                 progress: ReadingProgress::default(),
             },
-        }
-    }
-
-    #[test]
-    fn a_name_folds_its_case_and_its_accents_away() {
-        assert_eq!(folded("Über Alles"), "uber alles");
-        assert_eq!(folded("ÉLAN"), "elan");
-        assert_eq!(folded("Ōkami"), "okami");
-        // As older macOS disks store it: the "U" and its mark apart.
-        assert_eq!(folded("U\u{308}ber"), "uber");
-        assert_eq!(folded("İstanbul"), "istanbul");
-        assert_eq!(folded("Straße"), "straße");
-    }
-
-    #[test]
-    fn a_name_is_listed_under_its_folded_first_letter_or_else_under_hash() {
-        for (name, letter) in [
-            ("Berserk", 'B'),
-            ("berserk", 'B'),
-            ("Über Alles", 'U'),
-            ("élan", 'E'),
-            ("20th Century Boys", '#'),
-            (".hack//Sign", '#'),
-            ("ベルセルク", '#'),
-            ("", '#'),
-        ] {
-            assert_eq!(initial(name), letter, "{name}");
         }
     }
 
@@ -985,33 +870,6 @@ mod tests {
             books.iter().map(|book| book.id).collect::<Vec<_>>(),
             [1, 2, 4, 7]
         );
-    }
-
-    #[test]
-    fn a_page_holds_at_most_its_limit_from_its_offset_on() {
-        let cut = |limit, offset| {
-            Page::new(limit, offset)
-                .unwrap()
-                .cut(vec!['a', 'b', 'c', 'd'])
-        };
-
-        assert_eq!(cut(None, None), ['a', 'b', 'c', 'd']);
-        assert_eq!(cut(Some(2), None), ['a', 'b']);
-        assert_eq!(cut(Some(2), Some(1)), ['b', 'c']);
-        assert_eq!(cut(Some(2), Some(3)), ['d']);
-        assert_eq!(cut(None, Some(2)), ['c', 'd']);
-        assert_eq!(cut(Some(MAX_PAGE), None), ['a', 'b', 'c', 'd']);
-        assert!(cut(Some(2), Some(9)).is_empty());
-    }
-
-    #[test]
-    fn a_page_of_nothing_or_of_more_than_max_page_is_refused() {
-        for limit in [0, MAX_PAGE + 1, u32::MAX] {
-            assert!(
-                matches!(Page::new(Some(limit), None), Err(AppErrors::InvalidRequest)),
-                "{limit}"
-            );
-        }
     }
 
     #[test]

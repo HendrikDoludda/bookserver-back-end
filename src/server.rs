@@ -225,9 +225,9 @@ mod tests {
 
     /// Every route of the core's except `/health`, `GET /api/v1/server`, the public
     /// `/api/v1/auth/…` routes and the catalog's reads (`GET /api/v1/locales`,
-    /// `GET /api/v1/locales/{code}/translations`). A route added to the core, books or video
-    /// belongs in its owner's list, so the tests below prove it can't be reached without a login
-    /// and that its owner alone serves it.
+    /// `GET /api/v1/locales/{code}/translations`). A route added to the core, books, music or
+    /// video belongs in its owner's list, so the tests below prove it can't be reached without a
+    /// login and that its owner alone serves it.
     const CORE_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("POST", "/api/v1/scan"),
         ("GET", "/api/v1/scan/status"),
@@ -346,6 +346,23 @@ mod tests {
         ("GET", "/api/v1/search"),
     ];
 
+    /// Every route of music's.
+    const MUSIC_GUARDED_ROUTES: &[(&str, &str)] = &[
+        ("GET", "/api/v1/music/libraries/1/artists"),
+        ("GET", "/api/v1/music/libraries/1/albums"),
+        ("GET", "/api/v1/music/artists/1/albums"),
+        ("GET", "/api/v1/music/albums/1/tracks"),
+        ("GET", "/api/v1/music/albums/1/cover"),
+        ("GET", "/api/v1/music/tracks/1/file"),
+        ("GET", "/api/v1/music/search"),
+        ("GET", "/api/v1/music/playlists"),
+        ("POST", "/api/v1/music/playlists"),
+        ("PATCH", "/api/v1/music/playlists/1"),
+        ("DELETE", "/api/v1/music/playlists/1"),
+        ("GET", "/api/v1/music/playlists/1/tracks"),
+        ("PUT", "/api/v1/music/playlists/1/tracks"),
+    ];
+
     /// Every route of video's.
     const VIDEO_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("POST", "/api/v1/watch_rooms"),
@@ -376,6 +393,7 @@ mod tests {
         let routes = CORE_GUARDED_ROUTES
             .iter()
             .chain(BOOKS_GUARDED_ROUTES)
+            .chain(MUSIC_GUARDED_ROUTES)
             .chain(VIDEO_GUARDED_ROUTES);
         for &(method, uri) in routes {
             for token in [None, Some("expired")] {
@@ -398,6 +416,7 @@ mod tests {
     async fn each_guarded_route_is_answered_by_the_core_or_by_its_own_module_only() {
         use bookserver_books::book_module::BooksModule;
         use bookserver_core::modules::{Module, Modules};
+        use bookserver_music::music_module::MusicModule;
         use bookserver_video::{routes::watch_rooms::WatchRooms, video_module::VideoModule};
         use std::sync::Arc;
 
@@ -412,11 +431,13 @@ mod tests {
             Arc::new(BooksModule::new(provider_keys, metadata, metadata_jobs))
         };
         let video = || -> Arc<dyn Module> { Arc::new(VideoModule::new(WatchRooms::new())) };
+        let music = || -> Arc<dyn Module> { Arc::new(MusicModule) };
 
-        for (modules, with_books, with_video) in [
-            (vec![], false, false),
-            (vec![books()], true, false),
-            (vec![video()], false, true),
+        for (modules, with_books, with_music, with_video) in [
+            (vec![], false, false, false),
+            (vec![books()], true, false, false),
+            (vec![music()], false, true, false),
+            (vec![video()], false, false, true),
         ] {
             let app = app(CoreState {
                 modules: Modules::new(modules).unwrap(),
@@ -425,6 +446,7 @@ mod tests {
             for (routes, served) in [
                 (CORE_GUARDED_ROUTES, true),
                 (BOOKS_GUARDED_ROUTES, with_books),
+                (MUSIC_GUARDED_ROUTES, with_music),
                 (VIDEO_GUARDED_ROUTES, with_video),
             ] {
                 let (expected, key) = match served {
@@ -433,7 +455,9 @@ mod tests {
                 };
                 for &(method, uri) in routes {
                     let (status, _, body) = call(&app, bare(method, uri)).await;
-                    let mounted = format!("{method} {uri}, books {with_books}, video {with_video}");
+                    let mounted = format!(
+                        "{method} {uri}, books {with_books}, music {with_music}, video {with_video}"
+                    );
                     assert_eq!(status, expected, "{mounted}");
                     assert_eq!(
                         json(&body),
@@ -545,6 +569,92 @@ mod tests {
     }
 
     #[test]
+    fn a_full_scan_keeps_the_covers_musics_albums_name() {
+        use bookserver_core::{
+            data_models::scan_model::ScanScope,
+            modules::ModuleSwitches,
+            scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan::scan},
+            test_support::{canonical, TempDir},
+        };
+        let temp = TempDatabase::open_with(&the_servers_modules());
+        let files = TempDir::new();
+        files.write("Albums/Summer/Song.mp3", b"not audio");
+        // A JPEG's first bytes are all `Picture::read` looks at.
+        files.write("Albums/Summer/cover.jpg", b"\xFF\xD8\xFF not a whole jpeg");
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Music', 'music')",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO directories (path, library_id) VALUES (?1, last_insert_rowid())",
+                    [canonical(&files.path().join("Albums"))],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let covers = Covers::in_folder(temp.covers.path()).unwrap();
+        let stray = temp.covers.write("stray.jpg", b"named by no row");
+        let full_scan = || {
+            scan(
+                &temp.db,
+                &covers,
+                &the_servers_modules(),
+                &ModuleSwitches::default(),
+                &ScanScope::All,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap()
+        };
+
+        full_scan();
+        full_scan();
+
+        let named: String = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .query_row("SELECT cover_image FROM music_albums", [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap();
+        assert!(covers.path_of(&named).is_file(), "{named}");
+        assert!(!stray.exists(), "the clean-up ran");
+    }
+
+    #[tokio::test]
+    async fn musics_routes_answer_under_music() {
+        let temp = TempDatabase::open_with(&the_servers_modules());
+        let member = logged_in(&temp, "bob", "member");
+        let app = test_app(temp.state(Mailer::Disabled));
+
+        let body = serde_json::json!({ "name": "Mix" });
+        let request = authorized("POST", "/api/v1/music/playlists", &member, Some(body));
+        let (status, _, made) = call(&app, request).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(json(&made)["name"], "Mix");
+        for uri in [
+            "/api/v1/music/playlists",
+            "/api/v1/music/search?query=mix",
+            "/api/v1/music/libraries/1/albums",
+        ] {
+            let (status, _, _) = call(&app, authorized("GET", uri, &member, None)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+        let (status, _, _) =
+            call(&app, authorized("GET", "/api/v1/playlists", &member, None)).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "music's routes lie under /music alone"
+        );
+    }
+
+    #[test]
     fn the_servers_modules_migrate_only_what_is_named_after_them() {
         assert_eq!(
             schema_trespasses(&the_servers_modules()),
@@ -554,7 +664,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_module_switched_off_answers_as_one_not_compiled_in_and_on_again_as_before() {
-        let temp = TempDatabase::open();
+        let temp = TempDatabase::open_with(&the_servers_modules());
         let admin = logged_in(&temp, "alice", "admin");
         let library = temp
             .db
@@ -576,18 +686,20 @@ mod tests {
                 Some(serde_json::json!({ "enabled": enabled })),
             )
         };
-        let books_and_video = [
+        let books_music_and_video = [
             ("GET", "/api/v1/series".to_string()),
             ("GET", format!("/api/v1/libraries/{library}/series")),
+            ("GET", "/api/v1/music/playlists".to_string()),
+            ("GET", "/api/v1/music/search?query=mix".to_string()),
             ("GET", "/api/v1/watch_rooms/1".to_string()),
             ("PUT", "/api/v1/watch_rooms".to_string()),
         ];
 
-        for name in ["books", "video"] {
+        for name in ["books", "music", "video"] {
             let (status, _, _) = call(&app, switch(name, false)).await;
             assert_eq!(status, StatusCode::OK, "{name}");
         }
-        for (method, uri) in &books_and_video {
+        for (method, uri) in &books_music_and_video {
             let (status, _, body) = call(&app, authorized(method, uri, &admin, None)).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
             assert_eq!(json(&body), serde_json::json!({ "error": "not_found" }));
@@ -601,11 +713,13 @@ mod tests {
             "books' library is left out"
         );
 
-        for name in ["books", "video"] {
+        for name in ["books", "music", "video"] {
             call(&app, switch(name, true)).await;
         }
-        let (status, _, _) = call(&app, authorized("GET", "/api/v1/series", &admin, None)).await;
-        assert_eq!(status, StatusCode::OK);
+        for uri in ["/api/v1/series", "/api/v1/music/playlists"] {
+            let (status, _, _) = call(&app, authorized("GET", uri, &admin, None)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
         let (_, _, listed) = call(&app, authorized("GET", "/api/v1/libraries", &admin, None)).await;
         assert_eq!(json(&listed)[0]["id"], library, "its rows stayed");
         let (status, _, _) =
