@@ -35,8 +35,8 @@ use crate::{
     book_errors::MetadataError,
     book_models::BookSeriesMetadata,
     database_related_scripts::{db_books, db_metadata},
-    scanner::folder_scanner::match_key,
 };
+use bookserver_core::scanner::scan::match_key;
 use bookserver_core::{
     db::{convert_system_time_to_unix_time, Database},
     error_types::AppErrors,

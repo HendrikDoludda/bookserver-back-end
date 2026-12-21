@@ -24,12 +24,11 @@ use crate::{
     scanner::{
         authors,
         comic_info::{self, ComicInfo},
-        descriptions, epub_package,
-        folder_scanner::HASH_CHUNK,
-        lengths, titles,
+        descriptions, epub_package, lengths, titles,
     },
 };
 use bookserver_audio::tags::{AudioTags, Reading};
+use bookserver_core::scanner::found_files::HASH_CHUNK;
 use bookserver_core::scanner::{cover_image_retriever::Picture, heartbeat::Heartbeat};
 
 /// What the scan reads besides what a book's file states.

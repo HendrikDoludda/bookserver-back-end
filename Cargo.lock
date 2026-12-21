@@ -434,8 +434,13 @@ dependencies = [
 name = "bookserver_music"
 version = "0.1.15"
 dependencies = [
+ "bookserver_audio",
  "bookserver_core",
+ "lofty",
  "rusqlite",
+ "serde",
+ "tracing",
+ "walkdir",
 ]
 
 [[package]]

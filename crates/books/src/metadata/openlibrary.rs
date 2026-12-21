@@ -14,7 +14,8 @@ use super::{
     plain_text::markdown_text,
     Caller, Candidate,
 };
-use crate::{book_errors::MetadataError, scanner::folder_scanner::match_key};
+use crate::book_errors::MetadataError;
+use bookserver_core::scanner::scan::match_key;
 
 pub const URL: &str = "https://openlibrary.org";
 

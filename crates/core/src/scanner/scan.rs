@@ -12,6 +12,7 @@ use std::{
 
 use rusqlite::Connection;
 use tracing::{debug, info, warn};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     data_models::{
@@ -230,6 +231,14 @@ pub fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".") || name == "@eaDir"
 }
 
+/// The key a scan finds a name again by — a series' title, an artist's name: lowercased, then
+/// composed, every letter with an accent as one character.
+pub fn match_key(name: &str) -> String {
+    // Lowercased in Rust, which knows every alphabet: "ÄRGER v02" finds "Ärger". Composed because
+    // older macOS disks store "ä" as "a" and an accent mark — last, as lowercasing may undo it.
+    name.to_lowercase().nfc().collect()
+}
+
 /// A write of the scan: one `IMMEDIATE` transaction that first checks the worker didn't give up on
 /// the scan. Checked once the write lock is held, so no write of a scan given up on can come after
 /// a write of the next one.
@@ -434,6 +443,20 @@ mod tests {
             relative_path: String::new(),
             error_key: ScanProblem::DirectoryMissing,
         }
+    }
+
+    #[test]
+    fn a_match_key_is_lowercase_and_composed() {
+        for title in [
+            "\u{c4}rger",
+            "A\u{308}rger",
+            "a\u{308}rger",
+            "\u{c4}RGER",
+            "A\u{308}RGER",
+        ] {
+            assert_eq!(match_key(title), "\u{e4}rger", "{title:?}");
+        }
+        assert_eq!(match_key("Berserk"), "berserk");
     }
 
     #[test]

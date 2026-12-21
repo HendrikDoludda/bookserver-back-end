@@ -466,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn a_music_librarys_folder_is_never_read_by_books_scanner() {
+    fn a_music_librarys_folder_is_read_by_musics_scanner_alone() {
         use bookserver_books::test_support::BookFiles;
         use bookserver_core::{
             data_models::scan_model::ScanScope,
@@ -474,12 +474,15 @@ mod tests {
             scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan::scan},
             test_support::{canonical, TempDir},
         };
-        let temp = TempDatabase::open();
+        let temp = TempDatabase::open_with(&the_servers_modules());
         let files = TempDir::new();
         let cbz: &[(&str, &[u8])] = &[("001.jpg", b"not a picture")];
         files.write_cbz("Albums/Saga v01.cbz", cbz);
         files.write_cbz("Comics/Saga v01.cbz", cbz);
-        let comics = temp
+        // Music stores a file it can't parse by its name, so no real audio is needed.
+        files.write("Albums/Song.mp3", b"not audio");
+        files.write("Comics/Song.mp3", b"not audio");
+        let (albums, comics) = temp
             .db
             .setup_new_transaction(|conn| {
                 let directory_of = |library_type: &str, folder: &str| {
@@ -496,8 +499,10 @@ mod tests {
                     .unwrap();
                     conn.last_insert_rowid()
                 };
-                directory_of("music", "Albums");
-                Ok(directory_of("comics", "Comics"))
+                Ok((
+                    directory_of("music", "Albums"),
+                    directory_of("comics", "Comics"),
+                ))
             })
             .unwrap();
         let covers = Covers::in_folder(temp.covers.path()).unwrap();
@@ -513,20 +518,30 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(report.added, 1, "{report:?}");
-        let directories: Vec<i64> = temp
-            .db
-            .setup_new_transaction(|conn| {
-                Ok(conn
-                    .prepare("SELECT directory_id FROM books")
-                    .unwrap()
-                    .query_map([], |row| row.get(0))
-                    .unwrap()
-                    .collect::<Result<_, _>>()
-                    .unwrap())
-            })
-            .unwrap();
-        assert_eq!(directories, [comics], "the comics library's book alone");
+        assert_eq!(report.added, 2, "{report:?}");
+        let directories_of = |table: &str| -> Vec<i64> {
+            temp.db
+                .read_now(|conn| {
+                    Ok(conn
+                        .prepare(&format!("SELECT directory_id FROM {table}"))
+                        .unwrap()
+                        .query_map([], |row| row.get(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap())
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            directories_of("books"),
+            [comics],
+            "the comics library's book alone"
+        );
+        assert_eq!(
+            directories_of("music_tracks"),
+            [albums],
+            "the music library's track alone"
+        );
     }
 
     #[test]

@@ -12,18 +12,18 @@ use serde::Serialize;
 /// What a scan did, as an admin gets it.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct ScanReport {
-    /// Books this scan stored.
+    /// Books or tracks this scan stored.
     pub added: usize,
-    /// Stored books whose file changed — or that got a cover at last — read again.
+    /// Stored books or tracks whose file changed — or that got a cover at last — read again.
     pub updated: usize,
-    /// Books found stored already, left as they are.
+    /// Books or tracks found stored already, left as they are.
     pub unchanged: usize,
-    /// Stored books found at another path — renamed or moved — that kept their row.
+    /// Stored books or tracks found at another path — renamed or moved — that kept their row.
     pub moved: usize,
-    /// Stored books whose files are gone, removed from the catalog.
+    /// Stored books or tracks whose files are gone, removed from the catalog.
     pub removed: usize,
     /// What couldn't be read or stored: per directory, the folders the walk couldn't read, then
-    /// the books.
+    /// the books or tracks.
     pub failures: Vec<ScanFailure>,
     pub measures: ScanMeasures,
 }
@@ -31,7 +31,7 @@ pub struct ScanReport {
 /// Where a scan's time went. Each step is summed over the whole scan, in milliseconds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ScanMeasures {
-    /// Listing the folders for books.
+    /// Listing the folders for books or tracks.
     pub walk_ms: u64,
     /// Reading files whole to hash them.
     pub hash_ms: u64,
@@ -40,7 +40,7 @@ pub struct ScanMeasures {
     /// Looking books up in the catalog and writing it.
     pub store_ms: u64,
     pub bytes_hashed: u64,
-    /// The books that took longest, slowest first; at most [`ScanMeasures::SLOWEST`].
+    /// The books or tracks that took longest, slowest first; at most [`ScanMeasures::SLOWEST`].
     pub slowest: Vec<SlowBook>,
 }
 
@@ -74,12 +74,12 @@ impl ScanMeasures {
     }
 }
 
-/// A book among a scan's slowest.
+/// A book or a track among a scan's slowest.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SlowBook {
     pub directory_id: i64,
     pub relative_path: String,
-    /// As a book's `format` is spelled.
+    /// As a book's `format` is spelled, or a track's extension.
     pub format: String,
     /// Bytes; `None` when neither its file nor its row told.
     pub size: Option<u64>,
@@ -183,7 +183,8 @@ pub enum ScanTrigger {
     Watcher,
 }
 
-/// How far a running scan got: the books its walk found, and how many of them it handled.
+/// How far a running scan got: the books or tracks its walk found, and how many of them it
+/// handled.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct ScanProgress {
     pub found: usize,

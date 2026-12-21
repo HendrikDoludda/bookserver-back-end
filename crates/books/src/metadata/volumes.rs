@@ -330,9 +330,9 @@ mod tests {
         book_models::UNKNOWN_AUTHOR,
         database_related_scripts::db_metadata,
         metadata::{clear_with_provider, request_key, MetadataProvider},
-        scanner::folder_scanner::match_key,
         test_support::ProviderStub,
     };
+    use bookserver_core::scanner::scan::match_key;
     use bookserver_core::{
         db::convert_system_time_to_unix_time,
         test_support::{capture_logs_of, TempDatabase},

@@ -487,12 +487,17 @@ pub struct TempDatabase {
 
 impl TempDatabase {
     pub fn open() -> Self {
+        Self::open_with(&Modules::default())
+    }
+
+    /// [`TempDatabase::open`], also migrated with `modules`' migrations: for a module's tests of
+    /// its own tables through the pool.
+    pub fn open_with(modules: &Modules) -> Self {
         // A folder of its own: in the shared temp folder, every test's `TempDir` would lie inside
         // the database's folder, where no directory may be added.
         let folder = TempDir::new();
         fs::create_dir_all(folder.path()).expect("make the database's folder");
-        let db = Database::in_folder(folder.path(), &Modules::default())
-            .expect("open a temp-file database");
+        let db = Database::in_folder(folder.path(), modules).expect("open a temp-file database");
         Self {
             db: Arc::new(db),
             covers: TempDir::new(),
@@ -722,7 +727,15 @@ pub fn keyed<T: crate::database_related_scripts::table::Keyed>(
 /// Asserts that each table exists in a migrated schema and, where a key is given, that the key is
 /// its whole primary key.
 pub fn assert_tables_and_keys(tables: &[(&'static str, Option<&'static str>)]) {
-    let conn = migrated_connection();
+    assert_tables_and_keys_in(&migrated_connection(), tables);
+}
+
+/// [`assert_tables_and_keys`] in `conn`'s schema: for a module's tables, which only its own
+/// migrations add.
+pub fn assert_tables_and_keys_in(
+    conn: &Connection,
+    tables: &[(&'static str, Option<&'static str>)],
+) {
     for (table, key) in tables {
         let columns: Vec<(String, bool)> = conn
             .prepare(&format!("PRAGMA table_info({table})"))

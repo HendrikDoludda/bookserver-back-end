@@ -8,9 +8,8 @@ use rusqlite::Connection;
 use crate::{
     book_models::{BookMetadata, UNKNOWN_AUTHOR},
     database_related_scripts::db_books,
-    scanner::folder_scanner::match_key,
 };
-use bookserver_core::{db::Database, error_types::AppErrors};
+use bookserver_core::{db::Database, error_types::AppErrors, scanner::scan::match_key};
 
 /// The names the series' books are written by, each as the set of its words: a book's whole author
 /// and each of its comma-separated parts, without `Unknown Author`.

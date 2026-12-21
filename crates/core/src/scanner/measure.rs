@@ -1,5 +1,5 @@
-//! What a scan measures as it runs: how long each step took over the whole scan, the bytes it
-//! hashed and its slowest books.
+//! What a module's scan measures as it runs: how long each step took over the whole scan, the
+//! bytes it hashed and its slowest books or tracks.
 
 use std::{
     cell::{Cell, RefCell},
@@ -7,19 +7,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::data_models::book_models::BookFormat;
-use bookserver_core::data_models::scan_model::{self, ScanMeasures, SlowBook};
+use crate::data_models::scan_model::{self, ScanMeasures, SlowBook};
 
 /// One scan's measures, summed as it goes. Cells, as every step of a scan runs on its one thread
 /// and adds to them through a shared reference.
 #[derive(Debug, Default)]
-pub(crate) struct Measure {
+pub struct Measure {
     pub walk: Cell<Duration>,
     pub hash: Cell<Duration>,
     pub details: Cell<Duration>,
     pub store: Cell<Duration>,
     bytes_hashed: Cell<u64>,
-    /// The size of the book read now, once its file or its row told it.
+    /// The size of the item read now, once its file or its row told it.
     size: Cell<Option<u64>>,
     /// Slowest first.
     slowest: RefCell<Vec<(Duration, SlowBook)>>,
@@ -39,21 +38,14 @@ impl Measure {
             .set(self.bytes_hashed.get() + bytes as u64);
     }
 
-    /// The book read now is `size` bytes; `None` forgets the last book's.
+    /// The item read now is `size` bytes; `None` forgets the last one's.
     pub fn sized(&self, size: Option<u64>) {
         self.size.set(size);
     }
 
-    /// The book at `path`, in the directory `directory_id` at `root`, took `took`: kept if it is
-    /// among the slowest so far.
-    pub fn book(
-        &self,
-        directory_id: i64,
-        root: &Path,
-        path: &Path,
-        format: &BookFormat,
-        took: Duration,
-    ) {
+    /// The book or track at `path` in `format`, in the directory `directory_id` at `root`, took
+    /// `took`: kept if it is among the slowest so far.
+    pub fn book(&self, directory_id: i64, root: &Path, path: &Path, format: &str, took: Duration) {
         let mut slowest = self.slowest.borrow_mut();
         let full = slowest.len() == ScanMeasures::SLOWEST;
         if full && slowest.last().is_some_and(|(fastest, _)| took <= *fastest) {
@@ -62,7 +54,7 @@ impl Measure {
         let book = SlowBook {
             directory_id,
             relative_path: scan_model::relative_path(root, path),
-            format: format.as_str().to_string(),
+            format: format.to_string(),
             size: self.size.get(),
             ms: millis(took),
         };
@@ -103,7 +95,7 @@ mod tests {
             7,
             Path::new("/books"),
             &PathBuf::from("/books").join(name),
-            &BookFormat::Cbz,
+            "cbz",
             Duration::from_millis(ms),
         );
     }

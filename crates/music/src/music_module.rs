@@ -1,22 +1,50 @@
-//! The music module: the libraries of music, so far with its tables but without routes or a
-//! scanner of their own.
+//! The music module: the libraries of music, their tracks, albums and artists read by its
+//! scanner, so far without routes of their own.
 
+use std::collections::BTreeSet;
+
+use rusqlite::Connection;
+
+use crate::{
+    database_related_scripts::db_music,
+    music_models::{MusicAlbum, MusicAlbumColumns, MusicTrack, MusicTrackColumns},
+    scanner::music_scanner,
+};
 use bookserver_core::{
+    data_models::{
+        models::{Comparison, QuerySeparator},
+        scan_model::{ScanProgress, ScanReport},
+    },
     database_related_scripts::migrations::Migration,
+    db::Database,
+    error_types::AppErrors,
     models::LibraryType,
     modules::{Module, ModuleId},
+    scanner::{
+        cover_image_retriever::Covers,
+        heartbeat::Heartbeat,
+        scan::{ScanTarget, Scanner},
+    },
 };
 
 /// Music's part of the server.
 pub struct MusicModule;
 
 /// Music's migrations, numbered from 1; an applied one is never edited.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "library",
-    sql: include_str!("../migrations/0001_library.sql"),
-    step: None,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "library",
+        sql: include_str!("../migrations/0001_library.sql"),
+        step: None,
+    },
+    Migration {
+        version: 2,
+        name: "playlists",
+        sql: include_str!("../migrations/0002_playlists.sql"),
+        step: None,
+    },
+];
 
 impl Module for MusicModule {
     fn id(&self) -> ModuleId {
@@ -27,8 +55,45 @@ impl Module for MusicModule {
         &[LibraryType::Music]
     }
 
+    fn scanner(&self) -> Option<&dyn Scanner> {
+        Some(self)
+    }
+
     fn migrations(&self) -> &'static [Migration] {
         MIGRATIONS
+    }
+
+    fn removing_directory(&self, conn: &Connection, directory_id: i64) -> Result<(), AppErrors> {
+        let artists = db_music::artists_in_directory(conn, directory_id)?;
+        Database::remove_entries_where_with_connection::<MusicTrack>(
+            conn,
+            &[(MusicTrackColumns::DirectoryId, Comparison::Equal)],
+            &[&directory_id],
+            QuerySeparator::And,
+        )?;
+        Database::remove_entries_where_with_connection::<MusicAlbum>(
+            conn,
+            &[(MusicAlbumColumns::DirectoryId, Comparison::Equal)],
+            &[&directory_id],
+            QuerySeparator::And,
+        )?;
+        db_music::remove_emptied(conn, &BTreeSet::new(), &artists)?;
+        Ok(())
+    }
+}
+
+impl Scanner for MusicModule {
+    fn scan(
+        &self,
+        db: &Database,
+        _covers: &Covers,
+        targets: &[ScanTarget],
+        // Every track lies in a directory, so a full scan finds no track outside them to delete.
+        _full: bool,
+        heartbeat: &Heartbeat,
+        progress: &mut dyn FnMut(ScanProgress),
+    ) -> Result<ScanReport, AppErrors> {
+        music_scanner::scan(db, targets, heartbeat, progress)
     }
 }
 
@@ -36,13 +101,16 @@ impl Module for MusicModule {
 mod tests {
     use std::sync::Arc;
 
-    use bookserver_core::{modules::Modules, test_support::migrated_with};
+    use bookserver_core::{
+        modules::Modules,
+        test_support::{insert_user, migrated_with},
+    };
     use rusqlite::{params, Connection};
 
     use super::*;
 
     #[test]
-    fn music_owns_music_libraries_alone_and_brings_migrations_but_no_scanner() {
+    fn music_owns_music_libraries_alone_and_brings_migrations_and_a_scanner() {
         let modules = Modules::new(vec![Arc::new(MusicModule)]).unwrap();
 
         for library_type in LibraryType::ALL {
@@ -50,9 +118,9 @@ mod tests {
             let expected = (library_type == LibraryType::Music).then_some(ModuleId::Music);
             assert_eq!(owner, expected, "{library_type:?}");
         }
-        assert!(MusicModule.scanner().is_none());
+        assert!(MusicModule.scanner().is_some());
         let versions: Vec<i64> = MusicModule.migrations().iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1]);
+        assert_eq!(versions, [1, 2]);
     }
 
     /// A database migrated with the core's and music's migrations, foreign keys on.
@@ -119,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_database_holds_musics_tables_and_records_its_migration_under_music() {
+    fn a_fresh_database_holds_musics_tables_and_records_its_migrations_under_music() {
         let conn = music_database();
 
         for table in [
@@ -127,17 +195,25 @@ mod tests {
             "music_albums",
             "music_tracks",
             "music_track_artists",
+            "music_playlists",
+            "music_playlist_entries",
         ] {
             assert_eq!(count(&conn, table), 0, "{table}");
         }
         let recorded: Vec<(String, i64)> = conn
-            .prepare("SELECT module, version FROM schema_migrations WHERE module = 'music'")
+            .prepare(
+                "SELECT module, version FROM schema_migrations WHERE module = 'music' \
+                 ORDER BY version",
+            )
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(recorded, [("music".to_string(), 1)]);
+        assert_eq!(
+            recorded,
+            [("music".to_string(), 1), ("music".to_string(), 2)]
+        );
     }
 
     #[test]
@@ -313,5 +389,203 @@ mod tests {
             insert(album, directory + 1, "/music/3.flac").is_err(),
             "no such directory"
         );
+    }
+
+    fn insert_playlist(conn: &Connection, user_id: i64, name: &str) -> rusqlite::Result<i64> {
+        conn.execute(
+            "INSERT INTO music_playlists (user_id, name) VALUES (?1, ?2)",
+            params![user_id, name],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    fn add_entry(
+        conn: &Connection,
+        playlist_id: i64,
+        position: i64,
+        track_id: i64,
+    ) -> rusqlite::Result<usize> {
+        conn.execute(
+            "INSERT INTO music_playlist_entries (playlist_id, position, track_id) \
+             VALUES (?1, ?2, ?3)",
+            params![playlist_id, position, track_id],
+        )
+    }
+
+    /// The tracks of `playlist_id`, in its order.
+    fn entries(conn: &Connection, playlist_id: i64) -> Vec<i64> {
+        conn.prepare(
+            "SELECT track_id FROM music_playlist_entries WHERE playlist_id = ?1 \
+             ORDER BY position",
+        )
+        .unwrap()
+        .query_map([playlist_id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    fn ids(conn: &Connection, table: &str) -> Vec<i64> {
+        conn.prepare(&format!("SELECT id FROM {table} ORDER BY id"))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn removing_a_directory_takes_its_rows_and_playlist_places_and_the_artists_only_it_named() {
+        let conn = music_database();
+        let removed = insert_directory(&conn, "/music/a");
+        let kept = insert_directory(&conn, "/music/b");
+        let [band, solo, shared] = ["Band", "Solo", "Shared"].map(|n| insert_artist(&conn, n));
+        let album = insert_album(&conn, removed, "gone", Some(band)).unwrap();
+        let track = insert_track(&conn, album, removed, "/music/a/1.flac");
+        link_artist(&conn, track, solo, 0).unwrap();
+        link_artist(&conn, track, shared, 1).unwrap();
+        let other_album = insert_album(&conn, kept, "kept", None).unwrap();
+        let other_track = insert_track(&conn, other_album, kept, "/music/b/1.flac");
+        link_artist(&conn, other_track, shared, 0).unwrap();
+        let alice = insert_user(&conn, "alice");
+        let playlist = insert_playlist(&conn, alice, "Mixed").unwrap();
+        add_entry(&conn, playlist, 0, track).unwrap();
+        add_entry(&conn, playlist, 1, other_track).unwrap();
+
+        MusicModule.removing_directory(&conn, removed).unwrap();
+
+        assert_eq!(ids(&conn, "music_tracks"), [other_track]);
+        assert_eq!(ids(&conn, "music_albums"), [other_album]);
+        assert_eq!(ids(&conn, "music_artists"), [shared]);
+        assert_eq!(entries(&conn, playlist), [other_track]);
+        conn.execute("DELETE FROM directories WHERE id = ?1", [removed])
+            .unwrap();
+    }
+
+    #[test]
+    fn removing_a_directory_without_music_changes_nothing() {
+        let (conn, tracks) = with_tracks(1);
+        let empty = insert_directory(&conn, "/elsewhere");
+        insert_artist(&conn, "Unnamed");
+
+        MusicModule.removing_directory(&conn, empty).unwrap();
+
+        assert_eq!(ids(&conn, "music_tracks"), tracks);
+        assert_eq!(count(&conn, "music_albums"), 1);
+        assert_eq!(
+            count(&conn, "music_artists"),
+            1,
+            "only an artist it named would go"
+        );
+    }
+
+    /// A database with one album of `count` tracks, and their ids.
+    fn with_tracks(count: usize) -> (Connection, Vec<i64>) {
+        let conn = music_database();
+        let directory = insert_directory(&conn, "/music");
+        let album = insert_album(&conn, directory, "mezzanine", None).unwrap();
+        let tracks = (1..=count)
+            .map(|n| insert_track(&conn, album, directory, &format!("/music/{n}.flac")))
+            .collect();
+        (conn, tracks)
+    }
+
+    #[test]
+    fn deleting_a_user_deletes_their_playlists_with_their_entries_and_keeps_anothers() {
+        let (conn, tracks) = with_tracks(1);
+        let alice = insert_user(&conn, "alice");
+        let bob = insert_user(&conn, "bob");
+        let alices = insert_playlist(&conn, alice, "Late night").unwrap();
+        let bobs = insert_playlist(&conn, bob, "Late night").unwrap();
+        add_entry(&conn, alices, 0, tracks[0]).unwrap();
+        add_entry(&conn, bobs, 0, tracks[0]).unwrap();
+
+        conn.execute("DELETE FROM users WHERE id = ?1", [alice])
+            .unwrap();
+
+        let left: Vec<i64> = conn
+            .prepare("SELECT id FROM music_playlists")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, [bobs]);
+        assert!(entries(&conn, alices).is_empty());
+        assert_eq!(entries(&conn, bobs), [tracks[0]]);
+        assert_eq!(count(&conn, "music_tracks"), 1, "the track stays");
+    }
+
+    #[test]
+    fn deleting_a_playlist_deletes_its_entries_and_a_track_its_entries_in_every_playlist() {
+        let (conn, tracks) = with_tracks(2);
+        let alice = insert_user(&conn, "alice");
+        let first = insert_playlist(&conn, alice, "One").unwrap();
+        let second = insert_playlist(&conn, alice, "Two").unwrap();
+        for playlist in [first, second] {
+            add_entry(&conn, playlist, 0, tracks[0]).unwrap();
+            add_entry(&conn, playlist, 1, tracks[1]).unwrap();
+        }
+
+        conn.execute("DELETE FROM music_tracks WHERE id = ?1", [tracks[0]])
+            .unwrap();
+
+        assert_eq!(entries(&conn, first), [tracks[1]]);
+        assert_eq!(entries(&conn, second), [tracks[1]]);
+
+        conn.execute("DELETE FROM music_playlists WHERE id = ?1", [first])
+            .unwrap();
+
+        assert!(entries(&conn, first).is_empty());
+        assert_eq!(entries(&conn, second), [tracks[1]]);
+    }
+
+    #[test]
+    fn a_playlists_entries_come_in_their_order_one_to_a_place_a_track_more_than_once() {
+        let (conn, tracks) = with_tracks(2);
+        let alice = insert_user(&conn, "alice");
+        let playlist = insert_playlist(&conn, alice, "Workout").unwrap();
+        add_entry(&conn, playlist, 2, tracks[0]).unwrap();
+        add_entry(&conn, playlist, 0, tracks[1]).unwrap();
+        add_entry(&conn, playlist, 1, tracks[0]).unwrap();
+
+        assert!(
+            add_entry(&conn, playlist, 1, tracks[1]).is_err(),
+            "place taken"
+        );
+        assert!(add_entry(&conn, playlist, -1, tracks[1]).is_err());
+        assert_eq!(entries(&conn, playlist), [tracks[1], tracks[0], tracks[0]]);
+    }
+
+    #[test]
+    fn a_users_playlists_may_share_a_name() {
+        let conn = music_database();
+        let alice = insert_user(&conn, "alice");
+
+        insert_playlist(&conn, alice, "Mix").unwrap();
+        insert_playlist(&conn, alice, "Mix").unwrap();
+
+        assert_eq!(count(&conn, "music_playlists"), 2);
+    }
+
+    #[test]
+    fn a_playlist_needs_a_known_user_and_an_entry_a_known_playlist_and_track() {
+        let (conn, tracks) = with_tracks(1);
+        let alice = insert_user(&conn, "alice");
+        let playlist = insert_playlist(&conn, alice, "Mix").unwrap();
+
+        assert!(
+            insert_playlist(&conn, alice + 1, "Mix").is_err(),
+            "no such user"
+        );
+        assert!(
+            add_entry(&conn, playlist + 1, 0, tracks[0]).is_err(),
+            "no such playlist"
+        );
+        assert!(
+            add_entry(&conn, playlist, 0, tracks[0] + 1).is_err(),
+            "no such track"
+        );
+        assert!(entries(&conn, playlist).is_empty());
     }
 }

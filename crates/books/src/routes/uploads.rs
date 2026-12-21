@@ -39,7 +39,7 @@ use crate::{
     database_related_scripts::db_upload_staging,
     scanner::{
         comic_info,
-        folder_scanner::{self, match_key, parsed_name_at, series_by_title},
+        folder_scanner::{self, parsed_name_at, series_by_title},
     },
 };
 use bookserver_core::{
@@ -50,7 +50,8 @@ use bookserver_core::{
     models::{Directory, LibraryMetadata, QuerySeparator},
     scanner::{
         folder_watch::{within, Call, FolderWatch, CALL_LIMIT},
-        lock, scan,
+        lock,
+        scan::{self, match_key},
         scan_jobs::ScanJobs,
     },
 };
@@ -622,7 +623,7 @@ fn book_of(folder: &Folder, name: &str, kind: &UploadKind) -> ParsedName {
                 && folder
                     .names
                     .last()
-                    .is_some_and(|name| audio_tracks::is_disc_name(name));
+                    .is_some_and(|name| bookserver_audio::is_disc_name(name));
             let book = match path.parent() {
                 Some(parent) if on_disc => parent.to_path_buf(),
                 _ => path,

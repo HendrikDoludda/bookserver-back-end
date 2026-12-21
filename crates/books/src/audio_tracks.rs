@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::book_pages::{natural_order, page_media_type};
+use bookserver_audio::is_disc_name;
 use bookserver_core::scanner::scan::is_hidden;
 
 /// The extensions of a track, in any case. An `.m4b` is never a track: it is a book of its own.
@@ -94,20 +95,6 @@ fn discs(folder: &Path) -> io::Result<Vec<PathBuf>> {
     }
     discs.sort_by(|a, b| natural_order(file_name(a), file_name(b)));
     Ok(discs)
-}
-
-/// Whether `name` is a disc folder's: `cd`, `disc` or `disk` in any case, a space, `_`, `-` or `.`
-/// or nothing, then one to three digits — `CD1`, `Disc 2`, `disk_03` — and nothing more.
-pub(crate) fn is_disc_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let Some(rest) = ["cd", "disc", "disk"]
-        .iter()
-        .find_map(|word| lower.strip_prefix(word))
-    else {
-        return false;
-    };
-    let digits = rest.strip_prefix([' ', '_', '-', '.']).unwrap_or(rest);
-    (1..=3).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The files directly in `folder` whose name `keeps`, in natural order.
@@ -261,32 +248,6 @@ mod tests {
         std::os::unix::fs::symlink(&outside, book.join("cover.jpg")).unwrap();
 
         assert_eq!(folder_cover(&book).unwrap(), None);
-    }
-
-    #[test]
-    fn a_disc_name_is_cd_disc_or_disk_and_up_to_three_digits() {
-        for name in [
-            "CD1", "cd 2", "Disc 3", "DISC_04", "disk-5", "Disk.6", "cd100", "CD 001",
-        ] {
-            assert!(is_disc_name(name), "{name}");
-        }
-        for name in [
-            "CD",
-            "Disc",
-            "CD 1000",
-            "CD1 Extras",
-            "CD A",
-            "CD  1",
-            "CD_-1",
-            "Bonus CD1",
-            "1",
-            "Disco 1",
-            "CDs 1",
-            "CD 1.5",
-            "CD１",
-        ] {
-            assert!(!is_disc_name(name), "{name}");
-        }
     }
 
     #[test]

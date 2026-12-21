@@ -3,14 +3,12 @@
 //! reported.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeSet,
     ffi::OsString,
-    fs::{self, File},
-    io::{self, Read},
-    mem,
+    fs, mem,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use blake3::Hasher;
@@ -19,7 +17,6 @@ use pdfium_render::prelude::Pdfium;
 use regex::Regex;
 use rusqlite::{Connection, ToSql};
 use tracing::{info, warn};
-use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
 use crate::audio_tracks;
@@ -32,7 +29,6 @@ use crate::database_related_scripts::db_books;
 use crate::database_related_scripts::db_checkpoints;
 use crate::scanner::comic_info;
 use crate::scanner::file_details::{self, FileDetails, Wanted};
-use crate::scanner::measure::Measure;
 use bookserver_core::data_models::models::{Directory, QuerySeparator, WithId};
 use bookserver_core::data_models::scan_model::{
     ScanFailure, ScanProblem, ScanProgress, ScanReport,
@@ -40,12 +36,12 @@ use bookserver_core::data_models::scan_model::{
 use bookserver_core::db::{checked_unix_time, Database};
 use bookserver_core::error_types::{AppErrors, DatabaseError};
 use bookserver_core::scanner::cover_image_retriever::Covers;
+use bookserver_core::scanner::found_files::{
+    file_fingerprint, hash_files, root_problem, Contents, ScanContext,
+};
 use bookserver_core::scanner::heartbeat::Heartbeat;
-use bookserver_core::scanner::scan::{self, holds_anything, is_hidden, ScanTarget};
-
-/// How much of a file is read between two signs of life: a read crawling at 5 KB/s still beats
-/// well within the 2 minutes after which a scan counts as stalled.
-pub(crate) const HASH_CHUNK: usize = 256 * 1024;
+use bookserver_core::scanner::measure::Measure;
+use bookserver_core::scanner::scan::{self, is_hidden, match_key, ScanTarget};
 
 /// Which details the scan reads from a book's file: 1 its title, author and description, 2 also
 /// its length and reading direction, and its cover tried once, 3 an EPUB's length without what
@@ -119,7 +115,11 @@ pub fn scan(
         found,
         ..ScanProgress::default()
     });
-    let context = ScanContext::new(&targets, &walks);
+    let mut context = ScanContext::default();
+    for (target, walk) in targets.iter().zip(&walks) {
+        let found = walk.books.iter().map(|book| book.path.as_path());
+        context.add(target, found, &walk.problems);
+    }
     let mut report = ScanReport::default();
     // The series that moved books left: those left without books go at the end.
     let mut left = BTreeSet::new();
@@ -151,7 +151,7 @@ pub fn scan(
                     directory_id,
                     &target.root,
                     &book.path,
-                    &book.format,
+                    book.format.as_str(),
                     reading.elapsed(),
                 );
                 if let Ok(Stored::Moved(Some(series)) | Stored::Updated(Some(series))) = stored {
@@ -208,75 +208,6 @@ fn log_ended(report: &ScanReport, found: usize, took: Duration) {
     );
 }
 
-/// What the walks of one scan met: what tells the row of a book moved or deleted apart from one
-/// still in place.
-#[derive(Debug, Default)]
-struct ScanContext {
-    /// Every book path the walks met, as it is stored.
-    seen: HashSet<String>,
-    /// The folders a walk couldn't read; the rows under them stay.
-    unreadable: Vec<PathBuf>,
-    /// The folders the scan read, each with its directory and whether it was available: its root
-    /// read, and — for the whole directory — a book found in it. An unplugged drive's empty mount
-    /// point is not.
-    read: Vec<(i64, PathBuf, bool)>,
-}
-
-impl ScanContext {
-    fn new(targets: &[ScanTarget], walks: &[Walk]) -> ScanContext {
-        let mut context = ScanContext::default();
-        for (target, walk) in targets.iter().zip(walks) {
-            let root_read = !walk.problems.iter().any(|(_, problem)| {
-                matches!(
-                    problem,
-                    ScanProblem::DirectoryMissing | ScanProblem::DirectoryUnreadable
-                )
-            });
-            // A folder inside the directory was there when the scan began, so the drive is too.
-            let available = root_read && (!target.whole() || !walk.books.is_empty());
-            context
-                .read
-                .push((target.directory_id, target.folder.clone(), available));
-            context.seen.extend(
-                walk.books
-                    .iter()
-                    .map(|book| book.path.to_string_lossy().into_owned()),
-            );
-            context.unreadable.extend(
-                walk.problems
-                    .iter()
-                    .filter(|(_, problem)| *problem == ScanProblem::FolderUnreadable)
-                    .map(|(path, _)| path.clone()),
-            );
-        }
-        context
-    }
-
-    /// Whether the book stored at `path` in `directory_id` is gone from where this scan looked: it
-    /// lies in a folder read and available, no walk met it, and no folder above it went unread.
-    fn lost(&self, directory_id: Option<i64>, path: &str) -> bool {
-        let book = Path::new(path);
-        directory_id.is_some_and(|id| {
-            self.read.iter().any(|(read_id, folder, available)| {
-                *read_id == id && *available && book.starts_with(folder)
-            })
-        }) && !self.seen.contains(path)
-            && !self
-                .unreadable
-                .iter()
-                .any(|folder| book.starts_with(folder))
-    }
-
-    /// Whether the book stored at `path` in `directory_id` lies in a folder this scan read.
-    fn covers(&self, directory_id: Option<i64>, path: &str) -> bool {
-        directory_id.is_some_and(|id| {
-            self.read
-                .iter()
-                .any(|(read_id, folder, _)| *read_id == id && Path::new(path).starts_with(folder))
-        })
-    }
-}
-
 /// `targets`, each disc folder replaced by the book it is a disc of.
 fn book_targets(targets: &[ScanTarget]) -> Vec<ScanTarget> {
     let mut books: Vec<ScanTarget> = Vec::new();
@@ -299,7 +230,7 @@ fn book_targets(targets: &[ScanTarget]) -> Vec<ScanTarget> {
 fn book_of_disc(root: &Path, folder: &Path) -> Option<PathBuf> {
     let name = folder.file_name()?.to_str()?;
     let book = folder.parent()?;
-    let is_disc = audio_tracks::is_disc_name(name)
+    let is_disc = bookserver_audio::is_disc_name(name)
         && book != root
         && book.starts_with(root)
         && audio_tracks::holds_discs(book);
@@ -313,14 +244,8 @@ fn remove_lost(
     context: &ScanContext,
     left: &mut BTreeSet<i64>,
 ) -> Result<usize, DatabaseError> {
-    let available: BTreeSet<i64> = context
-        .read
-        .iter()
-        .filter(|(_, _, available)| *available)
-        .map(|(directory_id, _, _)| *directory_id)
-        .collect();
     let mut removed = 0;
-    for directory_id in available {
+    for directory_id in context.available_directories() {
         for (id, path, series) in db_books::books_placed_in(conn, Some(directory_id))? {
             if context.lost(Some(directory_id), &path) {
                 Database::remove_entry_with_connection::<BookMetadata>(conn, id)?;
@@ -402,14 +327,7 @@ struct Walk {
 /// book, while a folder inside it can be one.
 fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
     let mut walk = Walk::default();
-    // `walkdir` would report this as its first error, without telling a missing folder apart
-    // from one the system keeps it out of.
-    if let Err(error) = fs::read_dir(root) {
-        warn!("the directory {root:?} can't be read: {error}");
-        let problem = match error.kind() {
-            io::ErrorKind::NotFound => ScanProblem::DirectoryMissing,
-            _ => ScanProblem::DirectoryUnreadable,
-        };
+    if let Some(problem) = root_problem(root) {
         walk.problems.push((root.to_path_buf(), problem));
         return walk;
     }
@@ -693,32 +611,11 @@ fn moved_from(
 ) -> Result<Option<(i64, String)>, AppErrors> {
     let rows = db.read_now(|conn| Ok(db_books::books_with_hash(conn, hash)?))?;
     for (id, path, directory_id) in rows {
-        let moved = if context.covers(directory_id, &path) {
-            context.lost(directory_id, &path)
-        } else {
-            !Path::new(&path).exists()
-                && match directory_id {
-                    Some(directory_id) => root_present(db, directory_id)?,
-                    None => true,
-                }
-        };
-        if moved {
+        if context.gone(db, directory_id, &path)? {
             return Ok(Some((id, path)));
         }
     }
     Ok(None)
-}
-
-/// Whether the directory's folder is there and holds something: a drive unplugged leaves its
-/// mount point missing or empty.
-fn root_present(db: &Database, directory_id: i64) -> Result<bool, AppErrors> {
-    let directory = db.read_now(|conn| {
-        Ok(Database::get_entry_with_connection::<Directory>(
-            conn,
-            directory_id,
-        )?)
-    })?;
-    Ok(holds_anything(Path::new(&directory.path)))
 }
 
 /// Where a found book lies: its directory, its file, and the file's fingerprint.
@@ -1079,14 +976,7 @@ impl Changes {
 
 /// What a book's file holds: its BLAKE3 hash, its size and when it last changed. An image
 /// folder's hash covers its pages in page order, its size is theirs summed, and its time the
-/// newest page's.
-struct Contents {
-    hash: String,
-    size: Option<u64>,
-    modified: Option<SystemTime>,
-}
-
-/// Also tells `measure` the bytes it hashed and the book's size.
+/// newest page's. Also tells `measure` the bytes it hashed and the book's size.
 fn read_contents(
     found: &Found,
     heartbeat: &Heartbeat,
@@ -1106,35 +996,9 @@ fn read_contents(
     if files.is_empty() {
         return Err(unreadable(&found.path, &"its pages or tracks are gone"));
     }
-    let mut hasher = Hasher::new();
-    let mut size = Some(0);
-    let mut modified = None;
-    let mut chunk = vec![0; HASH_CHUNK];
-    for path in &files {
-        let mut file = File::open(path).map_err(|error| unreadable(path, &error))?;
-        let metadata = file.metadata().ok();
-        size = size
-            .zip(metadata.as_ref().map(|metadata| metadata.len()))
-            .map(|(sum, len)| sum + len);
-        modified = modified.max(metadata.and_then(|metadata| metadata.modified().ok()));
-        loop {
-            let read = match file.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(unreadable(path, &error)),
-            };
-            hasher.update(&chunk[..read]);
-            measure.hashed(read);
-            heartbeat.beat();
-        }
-    }
-    measure.sized(size);
-    Ok(Contents {
-        hash: hasher.finalize().to_hex().to_string(),
-        size,
-        modified,
-    })
+    let contents = hash_files(&files, heartbeat, &mut |read| measure.hashed(read))?;
+    measure.sized(contents.size);
+    Ok(contents)
 }
 
 /// What `found` looks like on disk, told without opening it: a file's size and modification time
@@ -1163,11 +1027,6 @@ fn fingerprint(found: &Found) -> Option<String> {
         }
         _ => file_fingerprint(&fs::metadata(&found.path).ok()?),
     }
-}
-
-fn file_fingerprint(metadata: &fs::Metadata) -> Option<String> {
-    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(format!("{}:{}", metadata.len(), modified.as_nanos()))
 }
 
 fn counts_in_image_folder(name: &str) -> bool {
@@ -1202,14 +1061,6 @@ fn folder_fingerprint(mut entries: Vec<(OsString, String)>) -> String {
         hasher.update(b"\n");
     }
     hasher.finalize().to_hex().to_string()
-}
-
-/// The key a series is found by: `title` lowercased, then composed — every letter with an accent
-/// as one character.
-pub(crate) fn match_key(title: &str) -> String {
-    // Lowercased in Rust, which knows every alphabet: "ÄRGER v02" finds "Ärger". Composed because
-    // older macOS disks store "ä" as "a" and an accent mark — last, as lowercasing may undo it.
-    title.to_lowercase().nfc().collect()
 }
 
 /// The series a book titled `title` in the directory `directory_id` joins, an audio book when
@@ -1386,6 +1237,7 @@ mod tests {
     use bookserver_core::error_types::ScanError;
     use bookserver_core::modules::{ModuleId, ModuleSwitches, Modules};
     use bookserver_core::scanner::cover_image_retriever::DEFAULT_IMAGE;
+    use bookserver_core::scanner::found_files::HASH_CHUNK;
     use bookserver_core::test_support::reader;
     use bookserver_core::test_support::{TempDatabase, TempDir};
     use lofty::{picture::PictureType, tag::ItemKey};
@@ -2008,20 +1860,6 @@ mod tests {
             series_of(&temp.db, &books[0]),
             series_of(&temp.db, &books[1])
         );
-    }
-
-    #[test]
-    fn a_match_key_is_lowercase_and_composed() {
-        for title in [
-            "\u{c4}rger",
-            "A\u{308}rger",
-            "a\u{308}rger",
-            "\u{c4}RGER",
-            "A\u{308}RGER",
-        ] {
-            assert_eq!(match_key(title), "\u{e4}rger", "{title:?}");
-        }
-        assert_eq!(match_key("Berserk"), "berserk");
     }
 
     #[test]
@@ -4069,7 +3907,7 @@ mod tests {
             1,
             dir.path(),
             &dir.path().join("Big v01.pdf"),
-            &BookFormat::Pdf,
+            BookFormat::Pdf.as_str(),
             Duration::ZERO,
         );
         let measures = measure.finish();

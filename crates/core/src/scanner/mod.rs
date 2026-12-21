@@ -1,6 +1,8 @@
 pub mod cover_image_retriever;
 pub mod folder_watch;
+pub mod found_files;
 pub mod heartbeat;
+pub mod measure;
 pub mod scan;
 pub mod scan_jobs;
 
