@@ -21,7 +21,7 @@ use lofty::{
     ogg::{tag::VorbisComments, OpusFile, SpeexFile, VorbisFile},
     picture::{Picture, PictureType},
     probe::Probe,
-    tag::{ItemKey, Tag},
+    tag::{Accessor, ItemKey, Tag},
 };
 
 use thiserror::Error;
@@ -72,6 +72,14 @@ pub struct AudioTags {
     pub title: Option<String>,
     /// Its album artists, else its artists.
     pub artists: Vec<String>,
+    pub album_artists: Vec<String>,
+    /// Its list of artists, as MusicBrainz Picard writes one, else its artists.
+    pub track_artists: Vec<String>,
+    /// Its disc's number, and its own number on that disc.
+    pub disc: Option<u32>,
+    pub track: Option<u32>,
+    pub year: Option<u16>,
+    pub genres: Vec<String>,
     pub comment: Option<String>,
     pub narrators: Vec<String>,
     /// Its front cover, else its first picture.
@@ -130,14 +138,26 @@ pub fn read<R: Read + Seek>(reader: R, reading: Reading) -> Result<AudioTags, Au
         _ => own.chapters,
     };
     let tag = file.primary_tag().or_else(|| file.first_tag());
-    let mut artists = all(tag, ItemKey::AlbumArtist);
-    if artists.is_empty() {
-        artists = all(tag, ItemKey::TrackArtist);
+    let album_artists = all(tag, ItemKey::AlbumArtist);
+    let artists = if album_artists.is_empty() {
+        all(tag, ItemKey::TrackArtist)
+    } else {
+        album_artists.clone()
+    };
+    let mut track_artists = all(tag, ItemKey::TrackArtists);
+    if track_artists.is_empty() {
+        track_artists = all(tag, ItemKey::TrackArtist);
     }
     Ok(AudioTags {
         album: first(tag, ItemKey::AlbumTitle),
         title: first(tag, ItemKey::TrackTitle),
         artists,
+        album_artists,
+        track_artists,
+        disc: number(tag, ItemKey::DiscNumber),
+        track: number(tag, ItemKey::TrackNumber),
+        year: year(tag),
+        genres: all(tag, ItemKey::Genre),
         comment: first(tag, ItemKey::Comment),
         narrators: own.narrators,
         picture: tag.and_then(|tag| cover(tag.pictures())),
@@ -188,6 +208,18 @@ fn first(tag: Option<&Tag>, key: ItemKey) -> Option<String> {
 fn all(tag: Option<&Tag>, key: ItemKey) -> Vec<String> {
     tag.map(|tag| tag.get_strings(key).map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+/// The number `key` holds, a total after a `/` left out; none for 0 or what isn't a number.
+fn number(tag: Option<&Tag>, key: ItemKey) -> Option<u32> {
+    // lofty splits "3/12" off an ID3v2 frame, but leaves a Vorbis comment as written.
+    let text = tag?.get_string(key)?.split('/').next()?.trim();
+    text.parse().ok().filter(|number| *number > 0)
+}
+
+/// The year of its recording date, else of its year tag; none for 0 or what isn't a date.
+fn year(tag: Option<&Tag>) -> Option<u16> {
+    tag?.date().map(|date| date.year).filter(|year| *year > 0)
 }
 
 /// The front cover among `pictures`, else the first of them.
@@ -283,6 +315,7 @@ mod tests {
     use lofty::{
         id3::v2::{ChapterFrame, ExtendedTextFrame, FrameId, FrameList, TextInformationFrame},
         mp4::Atom,
+        tag::TagType,
         TextEncoding,
     };
 
@@ -371,6 +404,12 @@ mod tests {
                 album: Some("Dune".to_string()),
                 title: Some("Part One".to_string()),
                 artists: vec!["Frank Herbert".to_string()],
+                album_artists: vec!["Frank Herbert".to_string()],
+                track_artists: vec!["Not the author".to_string()],
+                disc: None,
+                track: None,
+                year: None,
+                genres: Vec::new(),
                 comment: Some("Spice.".to_string()),
                 narrators: vec!["Scott Brick".to_string(), "Simon Vance".to_string()],
                 picture: Some(front),
@@ -463,6 +502,154 @@ mod tests {
         let length = tags.length.expect("a length").as_millis();
         // A lossy codec's length runs to its last whole frame, past the second of sound.
         assert!((1000..=1200).contains(&length), "{length} ms");
+    }
+
+    #[test]
+    fn a_flac_an_mp3_and_an_m4b_state_album_artist_and_artist_apart_disc_track_year_and_genre() {
+        let dir = TempDir::new();
+        for silence in [Silence::Flac, Silence::Mp3, Silence::M4b] {
+            let file = write_audio(
+                dir.path(),
+                &format!("{silence:?}"),
+                silence,
+                &Tagging {
+                    items: &[
+                        (ItemKey::AlbumArtist, "Massive Attack"),
+                        (ItemKey::TrackArtist, "Elizabeth Fraser"),
+                        (ItemKey::DiscNumber, "2"),
+                        (ItemKey::TrackNumber, "3"),
+                        (ItemKey::RecordingDate, "1998-04-20"),
+                        (ItemKey::Genre, "Trip hop"),
+                    ],
+                    ..Tagging::default()
+                },
+            );
+
+            let tags = read_at(&file, EVERYTHING).unwrap();
+
+            assert_eq!(tags.album_artists, ["Massive Attack"], "{silence:?}");
+            assert_eq!(tags.track_artists, ["Elizabeth Fraser"], "{silence:?}");
+            assert_eq!(tags.artists, ["Massive Attack"], "{silence:?}: books' rule");
+            assert_eq!((tags.disc, tags.track), (Some(2), Some(3)), "{silence:?}");
+            assert_eq!(tags.year, Some(1998), "{silence:?}");
+            assert_eq!(tags.genres, ["Trip hop"], "{silence:?}");
+        }
+    }
+
+    #[test]
+    fn picards_list_of_artists_comes_before_the_artist_tag_and_every_genre_is_read() {
+        let dir = TempDir::new();
+        for silence in [Silence::Flac, Silence::Mp3] {
+            let file = write_audio(
+                dir.path(),
+                &format!("{silence:?}"),
+                silence,
+                &Tagging {
+                    items: &[
+                        (
+                            ItemKey::TrackArtist,
+                            "Massive Attack feat. Elizabeth Fraser",
+                        ),
+                        (ItemKey::TrackArtists, "Massive Attack"),
+                        (ItemKey::TrackArtists, "Elizabeth Fraser"),
+                        (ItemKey::Genre, "Trip hop"),
+                        (ItemKey::Genre, "Electronic"),
+                    ],
+                    ..Tagging::default()
+                },
+            );
+
+            let tags = read_at(&file, EVERYTHING).unwrap();
+
+            assert_eq!(
+                tags.track_artists,
+                ["Massive Attack", "Elizabeth Fraser"],
+                "{silence:?}"
+            );
+            assert_eq!(
+                tags.artists,
+                ["Massive Attack feat. Elizabeth Fraser"],
+                "{silence:?}: books' rule, without an album artist"
+            );
+            assert!(tags.album_artists.is_empty(), "{silence:?}");
+            assert_eq!(tags.genres, ["Trip hop", "Electronic"], "{silence:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_stated_with_its_total_counts_as_the_number() {
+        let dir = TempDir::new();
+        let flac = write_audio(
+            dir.path(),
+            "1.flac",
+            Silence::Flac,
+            &Tagging {
+                items: &[(ItemKey::TrackNumber, "3/12"), (ItemKey::DiscNumber, "1/2")],
+                ..Tagging::default()
+            },
+        );
+        // lofty writes an ID3v2 number and its total as one frame, "3/12".
+        let mp3 = write_audio(
+            dir.path(),
+            "1.mp3",
+            Silence::Mp3,
+            &Tagging {
+                items: &[
+                    (ItemKey::TrackNumber, "3"),
+                    (ItemKey::TrackTotal, "12"),
+                    (ItemKey::DiscNumber, "1"),
+                    (ItemKey::DiscTotal, "2"),
+                ],
+                ..Tagging::default()
+            },
+        );
+
+        for file in [flac, mp3] {
+            let tags = read_at(&file, EVERYTHING).unwrap();
+
+            assert_eq!((tags.disc, tags.track), (Some(1), Some(3)), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_none_when_it_is_zero_blank_or_no_number() {
+        let number_of = |text: &str| {
+            let mut tag = Tag::new(TagType::VorbisComments);
+            tag.insert_text(ItemKey::TrackNumber, text.to_string());
+            number(Some(&tag), ItemKey::TrackNumber)
+        };
+
+        assert_eq!(number_of("3"), Some(3));
+        assert_eq!(number_of(" 07 / 12 "), Some(7));
+        for text in ["0", "", " ", "/12", "A1", "-1", "three"] {
+            assert_eq!(number_of(text), None, "{text:?}");
+        }
+        assert_eq!(number(None, ItemKey::TrackNumber), None);
+    }
+
+    #[test]
+    fn a_year_is_its_recording_dates_else_its_year_tags_and_none_when_no_date() {
+        let year_of = |items: &[(ItemKey, &str)]| {
+            let mut tag = Tag::new(TagType::VorbisComments);
+            for (key, text) in items {
+                tag.insert_text(*key, text.to_string());
+            }
+            year(Some(&tag))
+        };
+
+        assert_eq!(
+            year_of(&[(ItemKey::RecordingDate, "2003-05-01")]),
+            Some(2003)
+        );
+        assert_eq!(year_of(&[(ItemKey::Year, "2003")]), Some(2003));
+        assert_eq!(
+            year_of(&[(ItemKey::RecordingDate, "1998"), (ItemKey::Year, "2003")]),
+            Some(1998)
+        );
+        for text in ["unknown", "0000", ""] {
+            assert_eq!(year_of(&[(ItemKey::RecordingDate, text)]), None, "{text:?}");
+        }
+        assert_eq!(year(None), None);
     }
 
     #[test]

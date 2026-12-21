@@ -44,7 +44,8 @@
 - `crates/books/src/test_support.rs` — books' test fixtures, for its own tests and, through the `test-support` feature, the server's.
 
 ### Music: `crates/music` (`bookserver_music`)
-- `crates/music/src/music_module.rs` — music's `Module`: the `music` library type, without tables, routes or a scanner yet.
+- `crates/music/src/music_module.rs` — music's `Module`: the `music` library type and its migrations, without routes or a scanner yet.
+- `crates/music/migrations/` — music's numbered SQL files, embedded at compile time.
 
 ### Video: `crates/video` (`bookserver_video`)
 - `crates/video/src/video_module.rs` — video's `Module`: `VideoState` (the `CoreState` and `WatchRooms`) and video's routes.

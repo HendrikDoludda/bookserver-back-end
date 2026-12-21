@@ -1,0 +1,1 @@
+- [ ] Start the server on your real data folder: its log says "Applied music migration 0001 library", `backups/` holds a new `app_data-before-music-1-<time>.sqlite`, and the app still lists your libraries and books

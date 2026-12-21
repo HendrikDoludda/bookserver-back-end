@@ -435,6 +435,7 @@ name = "bookserver_music"
 version = "0.1.15"
 dependencies = [
  "bookserver_core",
+ "rusqlite",
 ]
 
 [[package]]

@@ -112,12 +112,12 @@ pub trait Module: Send + Sync {
         &[]
     }
 
-    /// Removes this module's rows of the directory `directory_id` as the core removes it: in the
-    /// core's transaction, before the directory's row goes, so an error keeps the directory.
     /// An admin switched this module off, its directories no longer watched: it ends what it holds
     /// open.
     fn switched_off(&self) {}
 
+    /// Removes this module's rows of the directory `directory_id` as the core removes it: in the
+    /// core's transaction, before the directory's row goes, so an error keeps the directory.
     fn removing_directory(&self, _conn: &Connection, _directory_id: i64) -> Result<(), AppErrors> {
         Ok(())
     }
