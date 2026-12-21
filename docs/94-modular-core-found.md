@@ -1,1 +1,0 @@
-- `../bookserver-front-end/lib/ui/manage/library_form_screen.dart` · a music library's form shows its type as Others and offers books' Search adult entries switch, whose change the server refuses with 400 `invalid_request` · an admin editing a music library sees books' settings and an error

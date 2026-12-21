@@ -2,7 +2,7 @@
 
 State: blocked
 
-**Blocked:** needs the modular core ([94](94-modular-core.md)) — photos are a module with tables of its own, scanned through 94's split along the library type — and per-library permissions ([92](92-per-library-permissions.md)), so a photo library reaches only the users it is assigned to.
+**Blocked:** needs per-library permissions ([92](92-per-library-permissions.md)), so a photo library reaches only the users it is assigned to.
 
 A photo library on the server: each image is a photo and each folder an album, shown as a timeline
 by the date taken, with thumbnails written at scan time. A folder of images is an image-folder book

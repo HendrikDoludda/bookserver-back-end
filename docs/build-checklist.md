@@ -8,7 +8,7 @@
 | Packaging & deployment | Phase 2 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
-| Collaborative documents | Phase 2 | blocked | [21-documents](features/21-documents.md) |
+| Collaborative documents | Phase 2 | not started | [21-documents](features/21-documents.md) |
 | PDF annotations | Phase 2 | not started | [22-pdf-annotations](features/22-pdf-annotations.md) |
 | OPDS catalog feed | Phase 2 | not started | [23-opds-feed](features/23-opds-feed.md) |
 | Download permission | Phase 2 | not started | [24-download-permissions](features/24-download-permissions.md) |
@@ -17,7 +17,7 @@
 | Loan window | Phase 2 | blocked | [75-loan-window](features/75-loan-window.md) |
 | Release pipeline | Phase 2 | blocked | [76-release-pipeline](features/76-release-pipeline.md) |
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |
-| Modular core & media modules | Phase 2 | in progress | [94-modular-core](features/94-modular-core.md) |
+| Modular core & media modules | Phase 2 | completed | [94-modular-core](features/94-modular-core.md) |
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
 | Desktop installers | Phase 2 | not started | [112-desktop-installers](features/112-desktop-installers.md) |
 | Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |
@@ -26,7 +26,7 @@
 | Reading statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | Per-library permissions | Phase 2 | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
-| Music | Phase 2 | blocked | [117-music](features/117-music.md) |
+| Music | Phase 2 | not started | [117-music](features/117-music.md) |
 | Photo library | Phase 2 | blocked | [118-photo-library](features/118-photo-library.md) |
 | Music, audiobooks and photos from media servers | Phase 2 | blocked | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |

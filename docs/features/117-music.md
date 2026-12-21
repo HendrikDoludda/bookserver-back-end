@@ -1,8 +1,6 @@
 # Music
 
-State: blocked
-
-**Blocked:** needs the modular core ([94](94-modular-core.md)) — music is a module with tables of its own, scanned through 94's split along the library type.
+State: not started
 
 A music library on the server: its audio files become tracks, grouped into albums and artists by
 their tags, streamed as they are and played in the audiobook player, with a queue and each user's
@@ -18,7 +16,8 @@ playlists.
 - [ ] 2 h · Search finds artists, albums and tracks, under the FTS5 rule (`search.rs`) [BE]
 - [ ] 3 h · Playlists: `GET` and `POST /music/playlists`, `PATCH` and `DELETE /music/playlists/{id}`, `PUT /music/playlists/{id}/tracks` with the whole order — the caller's own only, `user_id` from the session [BE]
 - [ ] 0.5 h · Texts for the music screens, the queue and playlists, English and German [BE]
-- [ ] 1 h · `LibraryType.music` in the app and a client for the music routes [FE]
+- [ ] 1 h · `LibraryType.music` in the app — a music library's form names its type Music, not Others — and a client for the music routes [FE]
+- [ ] 0.5 h · The library form offers Search adult entries only for a library of a type books reads (`library_form_screen.dart`): the server refuses a change of it for a music library with 400 `invalid_request` [FE]
 - [ ] 5 h · Browse: artists, an artist's albums, every album as a cover grid, an album's tracks; a music library in the sidebar opens them [FE]
 - [ ] 4 h · The audiobook player takes a queue: an album, a playlist or one track; Up next, shuffle, repeat one or all [FE]
 - [ ] 3 h · Playlists: create, rename and delete; add from a track's or an album's menu; reorder and remove inside one [FE]

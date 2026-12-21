@@ -1,6 +1,6 @@
 # Modular core & media modules
 
-State: in progress
+State: completed
 
 Split the server into a core — users, auth, settings, email, libraries, directories, scan jobs,
 watching, covers, migrations — and modules attached to it, each owning its tables, migrations,
