@@ -1,13 +1,10 @@
 # 126 Music metadata — hand checks
 
-- [ ] An album tagged by Picard (its files carry a MusicBrainz release id): Manage › Online sources › Fetch album details matches it by that id; the album screen shows its type and genres, with "Details from MusicBrainz" and the licence line under them
-- [ ] An untagged album that has exactly one release of its title, artist and number of tracks is matched by the same pass; a popular album with many pressings stays unmatched
-- [ ] Online sources shows the pass's progress while it runs, and how it ended once done
-- [ ] An album's menu › Find details on MusicBrainz: the search starts with its title and artist, the found releases show their covers, and other words search again
-- [ ] Choosing a release for an album without a cover of its own gives it the release's cover. If it gets none and the server's log says a redirect was refused, the Cover Art Archive redirects over plain http: report it
-- [ ] An album with its own cover keeps it after a match
-- [ ] Forget MusicBrainz details: the album shows only what its files state again
-- [ ] Without a contact — none at the server's start, none set in the app — Fetch album details and Find details say a contact is needed
-- [ ] With books switched off, Online sources shows the contact and MusicBrainz, and the contact can be set
-- [ ] An album of a library marked sensitive: Find details says the library is sensitive, and the pass skips it
-- [ ] A member sees the genres, but no MusicBrainz choices in the album's menu
+- [ ] A popular album with several pressings, untagged and never matched: Manage › Online sources › Fetch album details matches it; the album screen shows its type and genres
+- [ ] Two albums sharing a title, an artist and a track count but released as different albums (a studio and a live one, say) stay unmatched by the pass
+- [ ] On a music library's Albums, right-click an album's card (desktop) and long-press one (phone): an admin's menu offers Find details on MusicBrainz; choosing a release brings you back to the grid, showing the release's cover where the album had none
+- [ ] The same card's menu then offers Forget MusicBrainz details; after you confirm, the card shows only what its files state
+- [ ] On an artist's albums and in Search's albums, the card's menu does the same, and the list shows the change
+- [ ] A member's album card menu has no MusicBrainz choices
+- [ ] Match an album to a release with a cover, forget it, then match it to another release with a different cover: the album screen and its card show the new cover without restarting the app
+- [ ] Download an album, then match it to a release with another cover from its card's menu: its card and album screen show the new cover; switch on airplane mode and open it from Downloads: it shows the new cover and the release's genres

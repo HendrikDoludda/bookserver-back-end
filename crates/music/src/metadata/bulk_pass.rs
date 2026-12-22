@@ -1,7 +1,7 @@
 //! Music's bulk pass: looks up each album of its scope never matched to a MusicBrainz release, in
 //! no sensitive library, and stores a match only where it is certain — the release the album's
-//! tags name, else the single release a search finds with the album's title, its artist and its
-//! track count.
+//! tags name, else the best-scored of the releases a search finds with the album's title, its
+//! artist and its track count, when all of them are pressings of one release group.
 
 use std::{future::Future, sync::Arc, time::SystemTime};
 
@@ -169,7 +169,7 @@ where
     }
 }
 
-/// Looks the album `album_id` up — the release its tags name, else its [`single_match`] — and
+/// Looks the album `album_id` up — the release its tags name, else its [`best_match`] — and
 /// stores what it finds as an automatic match, with the release's front cover for an album without
 /// one of its own; logged. An album an admin matched meanwhile keeps their match.
 async fn look_up(
@@ -206,7 +206,7 @@ async fn look_up(
     let (release, score) = match tagged {
         Some(release) => (release, 100),
         None => {
-            let Some(hit) = single_match(db, musicbrainz, &album, now).await? else {
+            let Some(hit) = best_match(db, musicbrainz, &album, now).await? else {
                 return Ok(AlbumOutcome::Unmatched);
             };
             let release = once_more_if_limited(|| {
@@ -258,10 +258,10 @@ async fn look_up(
     Ok(AlbumOutcome::Matched)
 }
 
-/// The one release a search for `album` finds with its title — as a match key folds it — its
-/// credited artist and its track count; `None` for none or several, and for an album that credits
-/// no artist.
-async fn single_match(
+/// The best-scored release — the first of a tie — a search for `album` finds with its title — as
+/// a match key folds it — its credited artist and its track count; `None` for none, for several of
+/// more than one release group or of an unknown one, and for an album that credits no artist.
+async fn best_match(
     db: &Arc<Database>,
     musicbrainz: &MusicBrainz,
     album: &ClearedAlbum,
@@ -275,16 +275,32 @@ async fn single_match(
     })
     .await?;
     let (title, artist) = (match_key(&album.title), loose_key(artist));
-    let mut matching = found.into_iter().filter(|release| {
-        match_key(&release.title) == title
-            && release.artist.as_deref().map(loose_key).as_ref() == Some(&artist)
-            && release.track_count == Some(album.track_count)
-    });
-    let first = matching.next();
-    Ok(match matching.next() {
-        Some(_) => None,
-        None => first,
-    })
+    let matching: Vec<Release> = found
+        .into_iter()
+        .filter(|release| {
+            match_key(&release.title) == title
+                && release.artist.as_deref().map(loose_key).as_ref() == Some(&artist)
+                && release.track_count == Some(album.track_count)
+        })
+        .collect();
+    let Some(first) = matching.first() else {
+        return Ok(None);
+    };
+    // A studio and a live album may share title, artist and track count; only one release group
+    // makes them pressings of one album.
+    let one_group = matching.len() == 1
+        || (first.release_group_id.is_some()
+            && matching
+                .iter()
+                .all(|release| release.release_group_id == first.release_group_id));
+    if !one_group {
+        return Ok(None);
+    }
+    // `max_by_key` keeps the last of a tie; reversed, that is the first of the search's order.
+    Ok(matching
+        .into_iter()
+        .rev()
+        .max_by_key(|release| release.score.unwrap_or(0)))
 }
 
 /// `name`'s letters and digits alone, as its match key folds them: tags join several album
@@ -310,8 +326,8 @@ mod tests {
     use super::*;
     use crate::{
         metadata::musicbrainz::tests::{
-            contact, covered_at, found, json_answer, looked_up, musicbrainz_at, parameter, refusal,
-            HOMOGENIC, POST,
+            contact, covered_at, found, in_group, json_answer, looked_up, musicbrainz_at,
+            parameter, refusal, HOMOGENIC, POST,
         },
         music_models::MusicAlbumMetadata,
         test_support::{
@@ -324,6 +340,7 @@ mod tests {
     };
 
     const DEBUT: &str = "11111111-2222-4333-8444-555555555555";
+    const TELEGRAM: &str = "66666666-7777-4888-9999-aaaaaaaaaaaa";
 
     fn write<T>(temp: &TempDatabase, operation: impl FnOnce(&Connection) -> T) -> T {
         temp.db
@@ -502,18 +519,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn several_hits_another_artist_or_another_track_count_leave_the_album_unmatched() {
+    async fn hits_of_several_or_unknown_release_groups_another_artist_or_another_track_count_leave_the_album_unmatched(
+    ) {
         let temp = music_database();
         let albums = write(&temp, |conn| {
             let (_, directory) = library_with_directory(conn, "Music", "music", "/music");
             let bjork = artist(conn, "Björk");
-            ["Twice", "Elsewhere", "Longer", "Nothing"]
+            ["Twice", "Ungrouped", "Elsewhere", "Longer", "Nothing"]
                 .map(|title| album_of(conn, directory, title, bjork, 10, None))
         });
         let stub = musicbrainz_stub(|query| match query {
             q if q.contains("Twice") => vec![
-                found(HOMOGENIC, "Twice", "Björk", 10, 100),
-                found(POST, "Twice", "Björk", 10, 100),
+                in_group(found(HOMOGENIC, "Twice", "Björk", 10, 100), Some("studio")),
+                in_group(found(POST, "Twice", "Björk", 10, 90), Some("live")),
+            ],
+            q if q.contains("Ungrouped") => vec![
+                in_group(found(HOMOGENIC, "Ungrouped", "Björk", 10, 100), None),
+                in_group(found(POST, "Ungrouped", "Björk", 10, 90), None),
             ],
             q if q.contains("Elsewhere") => {
                 vec![found(HOMOGENIC, "Elsewhere", "Bjork Tribute", 10, 100)]
@@ -525,11 +547,62 @@ mod tests {
 
         let status = pass(&temp, musicbrainz_at(&stub, contact()), AlbumPassScope::All).await;
 
-        assert_eq!(status.last.unwrap().progress, progress(4, 0, 4, 0));
+        assert_eq!(status.last.unwrap().progress, progress(5, 0, 5, 0));
         for album_id in albums {
             assert_eq!(stored(&temp, album_id), None);
         }
         assert!(lookups(&stub).is_empty());
+    }
+
+    #[tokio::test]
+    async fn of_several_pressings_of_one_release_group_the_best_scored_is_stored_the_first_of_a_tie(
+    ) {
+        let temp = music_database();
+        let (pressed, tied, half_known) = write(&temp, |conn| {
+            let (_, directory) = library_with_directory(conn, "Music", "music", "/music");
+            let bjork = artist(conn, "Björk");
+            (
+                album_of(conn, directory, "Pressed", bjork, 10, None),
+                album_of(conn, directory, "Tied", bjork, 10, None),
+                album_of(conn, directory, "Half known", bjork, 10, None),
+            )
+        });
+        let stub = musicbrainz_stub(|query| match query {
+            q if q.contains("Pressed") => vec![
+                in_group(found(HOMOGENIC, "Pressed", "Björk", 10, 80), Some("one")),
+                in_group(found(POST, "Pressed", "Björk", 10, 95), Some("one")),
+                in_group(found(DEBUT, "Pressed", "Björk", 10, 90), Some("one")),
+                in_group(found(TELEGRAM, "Pressed", "Björk", 12, 100), Some("other")),
+            ],
+            q if q.contains("Tied") => vec![
+                in_group(found(DEBUT, "Tied", "Björk", 10, 90), Some("one")),
+                in_group(found(TELEGRAM, "Tied", "Björk", 10, 90), Some("one")),
+            ],
+            _ => vec![
+                in_group(found(HOMOGENIC, "Half known", "Björk", 10, 90), Some("one")),
+                in_group(found(POST, "Half known", "Björk", 10, 80), None),
+            ],
+        })
+        .await;
+
+        let status = pass(&temp, musicbrainz_at(&stub, contact()), AlbumPassScope::All).await;
+
+        assert_eq!(status.last.unwrap().progress, progress(3, 2, 1, 0));
+        assert_eq!(
+            stored(&temp, pressed),
+            Some((POST.to_string(), 95, MatchedBy::Auto)),
+            "a hit with another track count is no pressing, whatever its group"
+        );
+        assert_eq!(
+            stored(&temp, tied),
+            Some((DEBUT.to_string(), 90, MatchedBy::Auto))
+        );
+        assert_eq!(
+            stored(&temp, half_known),
+            None,
+            "a hit without a group may be another album"
+        );
+        assert_eq!(lookups(&stub), [POST, DEBUT]);
     }
 
     #[tokio::test]

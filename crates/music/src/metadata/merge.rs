@@ -164,6 +164,7 @@ mod tests {
             format: Some("CD".to_string()),
             track_count: Some(10),
             release_type: Some("Album".to_string()),
+            release_group_id: Some("g".to_string()),
             genres: vec!["electronic".to_string(), "trip hop".to_string()],
             score: Some(90),
         }

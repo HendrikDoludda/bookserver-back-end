@@ -1,6 +1,6 @@
 # Music
 
-State: in progress
+State: completed
 
 A music library on the server: its audio files become tracks, grouped into albums and artists by
 their tags, streamed as they are and played in the audiobook player, with a queue and each user's
@@ -29,4 +29,4 @@ playlists.
 - [x] 6 h · The audiobook player takes a queue — an album, a playlist or one track — in place of a book: Up next, Next and Previous, shuffle, repeat one or all, at normal speed and no place saved; the mini player, the system's controls and the sleep timer serve both; the tracks load as one list, as gapless as media_kit plays them by itself [FE]
 - [x] 3 h · Playlists: create, rename and delete; add from a track's or an album's menu; reorder and remove inside one [FE]
 - [x] 4 h · Offline download of an album or a playlist, track by track through the offline download queue [FE]
-- [ ] 1.5 h · Check by hand: a tagged album and an untagged folder scanned with their covers; a compilation listed as one album; an album played with shuffle and repeat; a playlist made, reordered and played on another device; an album downloaded and played in airplane mode
+- [x] 1.5 h · Check by hand: a tagged album and an untagged folder scanned with their covers; a compilation listed as one album; an album played with shuffle and repeat; a playlist made, reordered and played on another device; an album downloaded and played in airplane mode

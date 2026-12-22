@@ -116,6 +116,8 @@ pub struct Release {
     pub track_count: Option<i64>,
     /// Its release group's primary type: `Album`, `Single`, `EP`, …
     pub release_type: Option<String>,
+    /// Its release group's id, which every pressing of one album shares.
+    pub release_group_id: Option<String>,
     /// The most voted first; a lookup alone tells them.
     pub genres: Vec<String>,
     /// How well it matches the search, 0 to 100; a search alone tells it.
@@ -308,6 +310,7 @@ impl Release {
             format: formats(&answer.media),
             track_count: track_count.filter(|count| *count >= 0),
             release_type: group.primary_type.as_deref().and_then(text),
+            release_group_id: group.id.as_deref().and_then(text),
             genres: genre_names(genres),
             score: answer.score.map(|score| score.clamp(0, 100)),
         })
@@ -405,6 +408,7 @@ struct CreditAnswer {
 
 #[derive(Debug, Default, Deserialize)]
 struct GroupAnswer {
+    id: Option<String>,
     #[serde(rename = "primary-type")]
     primary_type: Option<String>,
     #[serde(rename = "first-release-date")]
@@ -492,6 +496,20 @@ pub(crate) mod tests {
         })
     }
 
+    /// `release` as MusicBrainz answers it in the release group `group`, or in none.
+    pub fn in_group(mut release: Value, group: Option<&str>) -> Value {
+        match group {
+            Some(group) => release["release-group"]["id"] = json!(group),
+            None => {
+                release["release-group"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("id");
+            }
+        }
+        release
+    }
+
     /// A release as MusicBrainz's lookup answers one.
     pub fn looked_up(id: &str, title: &str) -> Value {
         json!({
@@ -577,7 +595,7 @@ pub(crate) mod tests {
                 "releases": [
                     found(HOMOGENIC, "Homogenic", "Björk", 10, 100),
                     found("not-an-id", "Broken", "Björk", 10, 90),
-                    found(POST, "Post", "Björk", 11, 80),
+                    in_group(found(POST, "Post", "Björk", 11, 80), None),
                 ],
             }))
         })
@@ -612,6 +630,7 @@ pub(crate) mod tests {
                 format: Some("CD".to_string()),
                 track_count: Some(10),
                 release_type: Some("Album".to_string()),
+                release_group_id: Some("g".to_string()),
                 genres: Vec::new(),
                 score: Some(100),
             }
@@ -623,6 +642,10 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             ["Homogenic", "Post"],
             "a release without an id in MusicBrainz's form is left out"
+        );
+        assert_eq!(
+            releases[1].release_group_id, None,
+            "a release group without an id"
         );
         let [request] = &stub.seen()[..] else {
             panic!("one request")
@@ -668,6 +691,7 @@ pub(crate) mod tests {
                 format: Some("2×CD, DVD".to_string()),
                 track_count: Some(13),
                 release_type: Some("Album".to_string()),
+                release_group_id: Some("g".to_string()),
                 genres: vec!["electronic".to_string(), "trip hop".to_string()],
                 score: None,
             }
