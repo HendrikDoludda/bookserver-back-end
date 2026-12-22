@@ -16,14 +16,18 @@ use crate::{
         ReleaseCandidates, ReleaseChoice, SearchQuery, SearchResults, TrackEntry,
     },
     metadata::MusicMetadata,
-    routes::{browse, metadata, playlists, search, served_files},
+    routes::{
+        browse, metadata, playlists,
+        readers::{AlbumReader, TrackReader},
+        search, served_files,
+    },
 };
 use bookserver_core::{
     db::Database,
     error_types::AppErrors,
     models::WithId,
     routes::api_caller::extractors::{
-        AdminSession, AuthSession, JsonBody, PathParams, QueryParams,
+        AdminSession, AuthSession, JsonBody, LibraryReader, PathParams, QueryParams,
     },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
@@ -34,9 +38,8 @@ use bookserver_core::{
 /// initial — by name unless `sort` is `albums`, `direction` `asc` or `desc`, every one unless
 /// `limit` asks for a page; 404 `not_found` for a library that holds no music.
 pub async fn get_library_artists(
-    _session: AuthSession,
+    LibraryReader { id: library_id, .. }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
     QueryParams(query): QueryParams<ArtistListQuery>,
 ) -> Result<Json<Vec<WithId<ArtistEntry>>>, AppErrors> {
     browse::music_library(Arc::clone(&db), library_id).await?;
@@ -49,20 +52,23 @@ pub async fn get_library_artists(
 /// albums — by title unless `sort` is `artist`, `year` or `added`, `direction` `asc` or `desc`,
 /// every one unless `limit` asks for a page; 404 `not_found` for a library that holds no music.
 pub async fn get_library_albums(
-    session: AuthSession,
+    LibraryReader {
+        user_id,
+        id: library_id,
+    }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
     QueryParams(query): QueryParams<AlbumListQuery>,
 ) -> Result<Json<Vec<WithId<AlbumEntry>>>, AppErrors> {
     browse::music_library(Arc::clone(&db), library_id).await?;
     Ok(Json(
-        browse::albums_of_library(db, session.0.user_id, library_id, query).await?,
+        browse::albums_of_library(db, user_id, library_id, query).await?,
     ))
 }
 
 /// `GET /api/v1/music/artists/{id}/albums?library=`: the albums the artist is a main artist of,
 /// of the library `library` alone when given, the oldest first; 404 `not_found` for an unknown
-/// artist, or a library that holds no music.
+/// artist, one with no album the caller may see, or a library that holds no music or is hidden
+/// from them.
 pub async fn get_artist_albums(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -77,9 +83,8 @@ pub async fn get_artist_albums(
 /// `GET /api/v1/music/albums/{id}/tracks`: the album's tracks by disc, number, then title; 404
 /// `not_found` for an unknown album.
 pub async fn get_album_tracks(
-    _session: AuthSession,
+    AlbumReader { id: album_id }: AlbumReader,
     State(db): State<Arc<Database>>,
-    PathParams(album_id): PathParams<i64>,
 ) -> Result<Json<Vec<WithId<TrackEntry>>>, AppErrors> {
     Ok(Json(browse::tracks_of_album(db, album_id).await?))
 }
@@ -87,10 +92,9 @@ pub async fn get_album_tracks(
 /// `GET /api/v1/music/albums/{id}/cover`: the album's cover — its files', else MusicBrainz's —
 /// with HTTP range support; 404 `not_found` for an album without one.
 pub async fn get_album_cover(
-    _session: AuthSession,
+    AlbumReader { id: album_id }: AlbumReader,
     State(db): State<Arc<Database>>,
     State(covers): State<Covers>,
-    PathParams(album_id): PathParams<i64>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let path = served_files::cover_file(db, &covers, album_id).await?;
@@ -100,9 +104,8 @@ pub async fn get_album_cover(
 /// `GET /api/v1/music/tracks/{id}/file`: the track's file as its audio media type, with HTTP
 /// range support.
 pub async fn get_track_file(
-    _session: AuthSession,
+    TrackReader { id: track_id }: TrackReader,
     State(db): State<Arc<Database>>,
-    PathParams(track_id): PathParams<i64>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let path = served_files::track_file(db, track_id).await?;
@@ -167,7 +170,8 @@ pub async fn delete_playlist(
 }
 
 /// `GET /api/v1/music/playlists/{id}/tracks`: the playlist's tracks in its order, a track as often
-/// as it is there; 404 `not_found` for a playlist that isn't the caller's.
+/// as it is there, without those hidden from the caller; 404 `not_found` for a playlist that isn't
+/// the caller's.
 pub async fn get_playlist_tracks(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -177,7 +181,7 @@ pub async fn get_playlist_tracks(
 }
 
 /// `PUT /api/v1/music/playlists/{id}/tracks` with `{"tracks": [id, …]}`: the playlist's whole new
-/// order, answered as the GET; 404 `not_found` for a playlist that isn't the caller's, 400
+/// order, answered as the GET, tracks hidden from the caller staying at its end; 404 `not_found` for a playlist that isn't the caller's, 400
 /// `invalid_request` for more than 10 000 tracks or an unknown one.
 pub async fn set_playlist_tracks(
     session: AuthSession,

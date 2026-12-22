@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     data_models::library_model::{LibraryAnswer, LibraryChanges, NewLibrary},
+    database_related_scripts::db_library_access,
     db::Database,
     error_types::{AppErrors, LibraryError},
     models::{
@@ -44,7 +45,8 @@ pub fn checked_description(description: Option<&str>) -> Result<(), LibraryError
     }
 }
 
-/// Every library but those of a module switched off, each answered as `user_id` sees it.
+/// The libraries `user_id` may see, but those of a module switched off, each answered as they see
+/// it.
 pub async fn list_libraries(
     db: Arc<Database>,
     modules: Modules,
@@ -55,6 +57,8 @@ pub async fn list_libraries(
         let mut libraries = Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?;
         libraries
             .retain(|library| !switches.reader_is_off(&modules, Some(library.data.library_type)));
+        let visible = db_library_access::visible_libraries(conn, user_id)?;
+        libraries.retain(|library| visible.contains(&library.id));
         let mut fields = module_fields(conn, &modules, user_id, &libraries)?;
         Ok(libraries
             .iter()
@@ -284,6 +288,18 @@ mod tests {
 
     /// The caller every answer here is for.
     const CALLER: i64 = 7;
+
+    /// The account of [`CALLER`], a member.
+    fn add_caller(temp: &TempDatabase) {
+        temp.db
+            .setup_new_transaction(|conn| {
+                let id = crate::test_support::insert_user(conn, "caller");
+                conn.execute("UPDATE users SET id = ?1 WHERE id = ?2", [CALLER, id])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
 
     fn new_library(name: &str) -> NewLibrary {
         NewLibrary {
@@ -663,6 +679,7 @@ mod tests {
     #[tokio::test]
     async fn a_modules_fields_join_the_answers_of_its_types_libraries_and_no_others() {
         let temp = TempDatabase::open();
+        add_caller(&temp);
         let (_, modules) = with_stub();
         let comics = create_with(&temp, &modules, new_library("Comics")).await;
         let books = create_with(
@@ -892,6 +909,7 @@ mod tests {
     #[tokio::test]
     async fn a_library_of_a_module_switched_off_is_left_out_and_neither_created_nor_retyped_into() {
         let temp = TempDatabase::open();
+        add_caller(&temp);
         let (_, modules) = with_stub();
         let comics = id(&create_with(&temp, &modules, new_library("Comics")).await);
         let shelf = id(&create_with(

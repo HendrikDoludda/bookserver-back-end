@@ -37,11 +37,12 @@ pub fn remove(conn: &Connection, user_id: i64, series_id: i64) -> Result<(), Dat
     Ok(())
 }
 
-/// The ids of the series on the user's plan that are in a library, the last added first.
+/// The ids of the series on the user's plan that are in a library they see, the last added first.
 pub fn planned_in_libraries(conn: &Connection, user_id: i64) -> Result<Vec<i64>, DatabaseError> {
     conn.prepare_cached(
         "SELECT series_id FROM plan_to_read \
-         WHERE user_id = ?1 AND series_id IN (SELECT series_id FROM library_elements) \
+         WHERE user_id = ?1 AND series_id IN (SELECT series_id FROM library_elements \
+         WHERE library_id IN (SELECT library_id FROM visible_libraries WHERE user_id = ?1)) \
          ORDER BY added_at DESC, series_id DESC",
     )
     .and_then(|mut statement| statement.query_map([user_id], |row| row.get(0))?.collect())

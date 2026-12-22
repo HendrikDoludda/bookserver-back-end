@@ -4,6 +4,7 @@ pub mod db_email_codes;
 pub mod db_email_settings;
 pub mod db_from_row;
 pub mod db_invites;
+pub mod db_library_access;
 pub mod db_login_challenges;
 pub mod db_login_throttle;
 pub mod db_modules;

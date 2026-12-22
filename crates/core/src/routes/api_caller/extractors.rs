@@ -19,14 +19,16 @@ use axum::{
     http::{header::AUTHORIZATION, request::Parts, HeaderMap},
     Json,
 };
-use serde::de::DeserializeOwned;
+use rusqlite::Connection;
+use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::{
-    database_related_scripts::db_login_challenges,
+    database_related_scripts::{db_library_access, db_login_challenges},
     db::Database,
     error_types::{
         AppErrors,
         AuthenticationError::{ExpiredSession, Forbidden, UnauthorizedSession},
+        DatabaseError,
     },
     models::{
         LoginChallenge, QuerySeparator, Role, Sessions, SessionsDatabaseColumns, UserMetadata,
@@ -226,6 +228,60 @@ where
             Err(AppErrors::Authentication(UnauthorizedSession | ExpiredSession)) => Ok(None),
             Err(other) => Err(other),
         }
+    }
+}
+
+/// The caller's user id and what the request's path names, once `sees` says they may see it: 404
+/// `not_found` otherwise, as for what doesn't exist. What the extractors of what a member may
+/// read — a library, a book, an album — are made of.
+pub async fn caller_seeing<S, T>(
+    parts: &mut Parts,
+    state: &S,
+    sees: fn(&Connection, i64, &T) -> Result<bool, DatabaseError>,
+) -> Result<(i64, T), AppErrors>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Send + 'static,
+    Arc<Database>: FromRef<S>,
+{
+    let AuthSession(session) = AuthSession::from_request_parts(parts, state).await?;
+    let PathParams(named) = PathParams::<T>::from_request_parts(parts, state).await?;
+    let user_id = session.user_id;
+    let (seen, named) = Arc::<Database>::from_ref(state)
+        .read(move |conn| Ok((sees(conn, user_id, &named)?, named)))
+        .await?;
+    if !seen {
+        return Err(DatabaseError::EntryNotFound.into());
+    }
+    Ok((user_id, named))
+}
+
+/// The `{id}` of a path, whatever else it names.
+#[derive(Deserialize)]
+pub struct PathId {
+    pub id: i64,
+}
+
+/// A valid session of a user who sees the library `{id}` of the path.
+pub struct LibraryReader {
+    pub user_id: i64,
+    pub id: i64,
+}
+
+impl<S> FromRequestParts<S> for LibraryReader
+where
+    S: Send + Sync,
+    Arc<Database>: FromRef<S>,
+{
+    type Rejection = AppErrors;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let (user_id, PathId { id }) =
+            caller_seeing(parts, state, |conn, user_id, path: &PathId| {
+                db_library_access::sees_library(conn, user_id, path.id)
+            })
+            .await?;
+        Ok(LibraryReader { user_id, id })
     }
 }
 

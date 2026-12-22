@@ -1,14 +1,17 @@
 # Per-library permissions
 
-State: not started
+State: in progress
 
-Control which users see which libraries — a kids' library, for example. Optional; it builds on
-the admin and member roles (`Role`).
+An admin decides which libraries a member sees: all of them, as every account starts, or only the
+ones ticked — a kids' library, for example. A library added later stays hidden from a restricted
+member; admins see everything. What a user may not see answers 404, as if it didn't exist.
 
 ## Build
-- [ ] ? h · User↔library access table with the composite key `(user_id, library_id)` and no `id` — dedicated `Database` methods instead of `Extract`, like `library_elements` [DB]
-- [ ] ? h · Library, series, book, search and file endpoints return only what the calling user may see, with `user_id` from the session [BE]
-- [ ] ? h · Assign libraries to users in the admin view [FE]
-
-## Open decisions
-- [ ] One access model, or several? Sensitive content controls (per-user visibility) and [download permissions](24-download-permissions.md) (who may keep the original file) want the same user↔library axis — blocks: the access table. Suggested: one table with a column per capability, decided when the role model lands — one visibility check is easier to reason about than two that can disagree.
+- [x] ? h · Migration: `users.all_libraries`, on for every account; `library_access` — `user_id` and `library_id`, both cascading, its key the pair —, the one user↔library table, which [download permissions](24-download-permissions.md) and [sensitive items](68-sensitive-per-user-visibility.md) build on; the view `visible_libraries`, the rule in one place [DB]
+- [x] ? h · `GET` and `PUT /users/{id}/library_access` with `{"all", "library_ids"}`, admin only; an unknown library answers 400; a change is written to the security log [BE]
+- [x] ? h · Books' member routes check through extractors — a library, a series, a book, a cover —; a series in several libraries shows through any of them, one in no library only to who sees everything [BE]
+- [x] ? h · The libraries, books' search, the started books and the plan to read list only what the caller may see, filtered in SQL before any limit [BE]
+- [x] ? h · Music's member routes and lists the same; a playlist leaves out hidden tracks, and saving its order keeps them at its end [BE]
+- [x] ? h · "Libraries" in a member's menu under Manage → Users: a switch for all libraries, and a checklist [FE]
+- [x] ? h · Texts for the screen, English and German [BE]
+- [ ] ? h · [Checks by hand](../92-per-library-permissions-checks.md)

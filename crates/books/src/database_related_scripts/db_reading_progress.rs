@@ -135,8 +135,8 @@ pub fn of_series(
     ))
 }
 
-/// The books the user started and hasn't finished — with a place, unfinished — each with their
-/// progress in it, the most recently read first.
+/// The books the user started and hasn't finished — with a place, unfinished — of those they may
+/// see ([`super::db_visibility`]), each with their progress in it, the most recently read first.
 pub fn started(
     conn: &Connection,
     user_id: i64,
@@ -145,6 +145,12 @@ pub fn started(
         .prepare(
             "SELECT book_id, position, total, finished FROM reading_progress \
              WHERE user_id = ?1 AND finished = 0 AND position IS NOT NULL \
+             AND (EXISTS (SELECT 1 FROM unrestricted_users WHERE user_id = ?1) \
+             OR EXISTS (SELECT 1 FROM books \
+             JOIN library_elements ON library_elements.series_id = books.series \
+             JOIN visible_libraries \
+             ON visible_libraries.library_id = library_elements.library_id \
+             WHERE books.id = reading_progress.book_id AND visible_libraries.user_id = ?1)) \
              ORDER BY last_read_at DESC, book_id",
         )
         .map_err(logged(

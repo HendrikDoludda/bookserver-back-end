@@ -2,17 +2,22 @@
 //! verified, disabling and deleting an account, handing over a password reset code, and turning
 //! two-factor authentication off — the last four never on the admin's own account.
 
-use std::{collections::HashSet, sync::Arc, time::SystemTime};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+    time::SystemTime,
+};
 
 use rusqlite::Connection;
 
 use crate::{
-    data_models::users_model::{HandedResetCode, UserChanges, UserSummary},
+    data_models::users_model::{HandedResetCode, LibraryAccess, UserChanges, UserSummary},
+    database_related_scripts::db_library_access,
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, AuthenticationError, DatabaseError},
     models::{
-        CodePurpose, QuerySeparator, Role, TOTPDatabaseColumns, UserDatabaseColumns, UserMetadata,
-        WithId, TOTP,
+        CodePurpose, LibraryMetadata, QuerySeparator, Role, TOTPDatabaseColumns,
+        UserDatabaseColumns, UserMetadata, WithId, TOTP,
     },
     routes::{
         auth::{end_all_sessions, hash_secret},
@@ -177,6 +182,37 @@ pub async fn remove_two_factor(
         delete_recovery_codes(conn, user_id)?;
         end_all_sessions(conn, user_id)?;
         Ok((summary_of(conn, user_id)?, was_on))
+    })
+    .await
+}
+
+/// Which libraries the account `user_id` sees, as an admin set it; 404 for an unknown account.
+pub async fn library_access(db: Arc<Database>, user_id: i64) -> Result<LibraryAccess, AppErrors> {
+    db.read(move |conn| Ok(db_library_access::find(conn, user_id)?))
+        .await
+}
+
+/// Replaces which libraries the account `user_id` sees and answers it as stored: the ones named are
+/// kept while `all` is on, for when it goes off again. 400 `invalid_request` for an unknown
+/// library, 404 for an unknown account.
+pub async fn replace_library_access(
+    db: Arc<Database>,
+    user_id: i64,
+    access: LibraryAccess,
+) -> Result<LibraryAccess, AppErrors> {
+    db.transact(move |conn| {
+        Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
+        let named: BTreeSet<i64> = access.library_ids.into_iter().collect();
+        let known: HashSet<i64> =
+            Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?
+                .into_iter()
+                .map(|library| library.id)
+                .collect();
+        if !named.iter().all(|id| known.contains(id)) {
+            return Err(AppErrors::InvalidRequest);
+        }
+        db_library_access::replace(conn, user_id, access.all, &named)?;
+        Ok(db_library_access::find(conn, user_id)?)
     })
     .await
 }
@@ -800,6 +836,7 @@ mod tests {
                         "INSERT INTO reading_modes (user_id, series_id, mode) VALUES (?1, ?2, 'rtl')",
                         "INSERT INTO library_reading_modes (user_id, library_id, mode) \
                          VALUES (?1, ?2, 'rtl')",
+                        "INSERT INTO library_access (user_id, library_id) VALUES (?1, ?2)",
                         "INSERT INTO plan_to_read (user_id, series_id, added_at) VALUES (?1, ?2, 0)",
                         "INSERT INTO series_scores (user_id, series_id, score) VALUES (?1, ?2, 7)",
                     ] {
@@ -836,6 +873,7 @@ mod tests {
             "reading_progress",
             "reading_modes",
             "library_reading_modes",
+            "library_access",
             "plan_to_read",
             "series_scores",
         ];

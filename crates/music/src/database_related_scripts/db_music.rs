@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
+use super::db_visibility::directories_seen_by;
 use bookserver_core::{database_related_scripts::db::logged, error_types::DatabaseError};
 
 /// The artists of the track `track_id`, in their order.
@@ -199,30 +200,35 @@ pub fn main_artists_in_library(
     Ok(counts.into_iter().collect())
 }
 
-/// How many albums each of `artist_ids` is a main artist of, across the server; an artist of none
-/// is left out.
+/// How many albums the user `user_id` sees each of `artist_ids` is a main artist of, across the
+/// server; an artist of none is left out.
 pub fn main_album_counts(
     conn: &Connection,
+    user_id: i64,
     artist_ids: &[i64],
 ) -> Result<HashMap<i64, i64>, DatabaseError> {
     if artist_ids.is_empty() {
         return Ok(HashMap::new());
     }
     let statement = format!(
-        "{MAIN_ARTISTS}SELECT artist_id, COUNT(*) FROM main_artists \
-         WHERE artist_id IN ({}) GROUP BY artist_id",
-        placeholders(artist_ids.len())
+        "{MAIN_ARTISTS}SELECT main.artist_id, COUNT(*) FROM main_artists AS main \
+         JOIN music_albums AS albums ON albums.id = main.album_id \
+         WHERE main.artist_id IN ({}) AND albums.directory_id IN {} GROUP BY main.artist_id",
+        placeholders(artist_ids.len()),
+        directories_seen_by(&format!("?{}", artist_ids.len() + 1))
     );
-    let counts = rows(conn, &statement, params_from_iter(artist_ids), |row| {
+    let values = artist_ids.iter().chain([&user_id]);
+    let counts = rows(conn, &statement, params_from_iter(values), |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?;
     Ok(counts.into_iter().collect())
 }
 
-/// The albums the artist `artist_id` is a main artist of — of the library `library_id` alone,
-/// when one is given.
+/// The albums the user `user_id` sees that the artist `artist_id` is a main artist of — of the
+/// library `library_id` alone, when one is given.
 pub fn albums_of_artist(
     conn: &Connection,
+    user_id: i64,
     artist_id: i64,
     library_id: Option<i64>,
 ) -> Result<Vec<i64>, DatabaseError> {
@@ -230,11 +236,16 @@ pub fn albums_of_artist(
         "{MAIN_ARTISTS}SELECT main.album_id FROM main_artists AS main \
          JOIN music_albums AS albums ON albums.id = main.album_id \
          JOIN directories ON directories.id = albums.directory_id \
-         WHERE main.artist_id = ?1 AND (?2 IS NULL OR directories.library_id = ?2)"
+         WHERE main.artist_id = ?1 AND (?2 IS NULL OR directories.library_id = ?2) \
+         AND directories.id IN {}",
+        directories_seen_by("?3")
     );
-    rows(conn, &statement, params![artist_id, library_id], |row| {
-        row.get(0)
-    })
+    rows(
+        conn,
+        &statement,
+        params![artist_id, library_id, user_id],
+        |row| row.get(0),
+    )
 }
 
 /// The main artists of each of `album_ids` that has any.
@@ -356,27 +367,27 @@ pub fn set_playlist_tracks(
 }
 
 /// How many tracks each of the user `user_id`'s playlists that holds any has, a track there twice
-/// counted twice, and their lengths together.
+/// counted twice and one hidden from them left out, and their lengths together.
 pub fn playlist_tallies(
     conn: &Connection,
     user_id: i64,
 ) -> Result<HashMap<i64, Tally>, DatabaseError> {
-    let tallies = rows(
-        conn,
+    let statement = format!(
         "SELECT entries.playlist_id, COUNT(*), COALESCE(SUM(tracks.duration_ms), 0) \
          FROM music_playlist_entries AS entries \
          JOIN music_playlists AS playlists ON playlists.id = entries.playlist_id \
          JOIN music_tracks AS tracks ON tracks.id = entries.track_id \
-         WHERE playlists.user_id = ?1 GROUP BY entries.playlist_id",
-        [user_id],
-        |row| {
-            let tally = Tally {
-                track_count: row.get(1)?,
-                duration_ms: row.get(2)?,
-            };
-            Ok((row.get(0)?, tally))
-        },
-    )?;
+         WHERE playlists.user_id = ?1 AND tracks.directory_id IN {} \
+         GROUP BY entries.playlist_id",
+        directories_seen_by("?1")
+    );
+    let tallies = rows(conn, &statement, [user_id], |row| {
+        let tally = Tally {
+            track_count: row.get(1)?,
+            duration_ms: row.get(2)?,
+        };
+        Ok((row.get(0)?, tally))
+    })?;
     Ok(tallies.into_iter().collect())
 }
 

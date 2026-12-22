@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use crate::{
     api_models::{PlaylistEntry, TrackEntry},
-    database_related_scripts::db_music,
+    database_related_scripts::{db_music, db_visibility},
     music_models::{MusicPlaylist, MusicPlaylistColumns, MusicTrack},
     routes::browse,
 };
@@ -100,14 +100,14 @@ pub async fn tracks_of(
 ) -> Result<Vec<WithId<TrackEntry>>, AppErrors> {
     db.read(move |conn| {
         owned(conn, user_id, id)?;
-        tracks(conn, id)
+        tracks(conn, user_id, id)
     })
     .await
 }
 
 /// Makes `track_ids`, in this order, the tracks of the playlist `id` of the user `user_id`, and
 /// answers them as [`tracks_of`] does; 404 `not_found` for a playlist that isn't theirs, 400
-/// `invalid_request` for more than [`MAX_TRACKS`] or an unknown track.
+/// `invalid_request` for more than [`MAX_TRACKS`], or a track unknown or hidden from them.
 pub async fn set_tracks(
     db: Arc<Database>,
     user_id: i64,
@@ -122,12 +122,20 @@ pub async fn set_tracks(
         let mut unique = track_ids.clone();
         unique.sort_unstable();
         unique.dedup();
-        let known = Database::get_entries_batch_with_connection::<MusicTrack>(conn, &unique)?;
-        if known.len() != unique.len() {
+        let visible = db_visibility::visible_directories(conn, user_id)?;
+        let known = Database::get_entries_batch_with_connection::<MusicTrack>(conn, &unique)?
+            .into_iter()
+            .filter(|track| visible.contains(&track.data.directory_id))
+            .count();
+        if known != unique.len() {
             return Err(AppErrors::InvalidRequest);
         }
-        db_music::set_playlist_tracks(conn, id, &track_ids)?;
-        tracks(conn, id)
+        // The caller's order can't name the tracks hidden from them: they stay, for when the
+        // caller sees them again.
+        let (_, hidden) = entries_by_sight(conn, user_id, id)?;
+        let order: Vec<i64> = track_ids.into_iter().chain(hidden).collect();
+        db_music::set_playlist_tracks(conn, id, &order)?;
+        tracks(conn, user_id, id)
     })
     .await
 }
@@ -172,17 +180,36 @@ fn entries(
         .collect())
 }
 
-/// The tracks of the playlist `id`, in its order.
-fn tracks(conn: &Connection, id: i64) -> Result<Vec<WithId<TrackEntry>>, AppErrors> {
+/// The tracks of the playlist `id` the user `user_id` sees, in its order.
+fn tracks(conn: &Connection, user_id: i64, id: i64) -> Result<Vec<WithId<TrackEntry>>, AppErrors> {
+    let (seen, _) = entries_by_sight(conn, user_id, id)?;
+    Ok(browse::track_entries(conn, seen)?)
+}
+
+/// The playlist `id`'s tracks in its order: those the user `user_id` sees, and the ids of those
+/// hidden from them.
+fn entries_by_sight(
+    conn: &Connection,
+    user_id: i64,
+    id: i64,
+) -> Result<(Vec<WithId<MusicTrack>>, Vec<i64>), DatabaseError> {
     let order = db_music::playlist_tracks(conn, id)?;
     let rows: HashMap<i64, MusicTrack> =
         Database::get_entries_batch_with_connection::<MusicTrack>(conn, &order)?
             .into_iter()
             .map(|track| (track.id, track.data))
             .collect();
-    let in_order = order
-        .into_iter()
-        .filter_map(|id| rows.get(&id).cloned().map(|data| WithId { id, data }))
-        .collect();
-    Ok(browse::track_entries(conn, in_order)?)
+    let visible = db_visibility::visible_directories(conn, user_id)?;
+    let (mut seen, mut hidden) = (Vec::new(), Vec::new());
+    for id in order {
+        match rows.get(&id) {
+            Some(track) if visible.contains(&track.directory_id) => seen.push(WithId {
+                id,
+                data: track.clone(),
+            }),
+            Some(_) => hidden.push(id),
+            None => {}
+        }
+    }
+    Ok((seen, hidden))
 }

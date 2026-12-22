@@ -27,7 +27,7 @@ use crate::{
     app_state::CoreState,
     database_related_scripts::{
         db::{configure, Database},
-        migrations, translation_seed,
+        db_library_access, migrations, translation_seed,
     },
     error_types::{AppErrors, ModuleError, INTERNAL},
     models::{EmailConfig, LibraryType, SmtpTls},
@@ -691,6 +691,18 @@ pub fn bare(method: &str, uri: &str) -> Request<Body> {
         .uri(uri)
         .body(Body::empty())
         .unwrap()
+}
+
+/// Lets the user `username` see the libraries `library_ids` alone.
+pub fn restrict(temp: &TempDatabase, username: &str, library_ids: &[i64]) {
+    let user = id_of(temp, username);
+    let named = library_ids.iter().copied().collect();
+    temp.db
+        .setup_new_transaction(|conn| {
+            db_library_access::replace(conn, user, false, &named)?;
+            Ok(())
+        })
+        .unwrap();
 }
 
 /// A new user with this role (`"admin"` or `"member"`) and a live session; answers the

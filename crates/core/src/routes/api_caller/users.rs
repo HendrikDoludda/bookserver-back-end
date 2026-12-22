@@ -10,7 +10,7 @@ use axum::{
 };
 
 use crate::{
-    data_models::users_model::{UserChanges, UserSummary},
+    data_models::users_model::{LibraryAccess, UserChanges, UserSummary},
     db::Database,
     error_types::AppErrors,
     models::WithId,
@@ -19,8 +19,8 @@ use crate::{
         audit,
         email_helper::Mailer,
         user_management::{
-            all_users, change_user, delete_user, hand_out_reset_code, remove_two_factor,
-            set_disabled,
+            all_users, change_user, delete_user, hand_out_reset_code, library_access,
+            remove_two_factor, replace_library_access, set_disabled,
         },
     },
 };
@@ -115,6 +115,35 @@ pub async fn turn_off_two_factor(
         ));
     }
     Ok(Json(user))
+}
+
+/// `GET /api/v1/users/{id}/library_access`: which libraries the account sees.
+pub async fn get_library_access(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(user_id): PathParams<i64>,
+) -> Result<Json<LibraryAccess>, AppErrors> {
+    Ok(Json(library_access(db, user_id).await?))
+}
+
+/// `PUT /api/v1/users/{id}/library_access` with `{"all", "library_ids"}`: which libraries the
+/// account sees from its next request on; answers it as stored.
+pub async fn set_library_access(
+    AdminSession(admin): AdminSession,
+    State(db): State<Arc<Database>>,
+    client: ClientAddress,
+    PathParams(user_id): PathParams<i64>,
+    JsonBody(access): JsonBody<LibraryAccess>,
+) -> Result<Json<LibraryAccess>, AppErrors> {
+    let stored = replace_library_access(db, user_id, access).await?;
+    audit::library_access_changed(
+        admin.user_id,
+        user_id,
+        stored.all,
+        stored.library_ids.len(),
+        &client,
+    );
+    Ok(Json(stored))
 }
 
 #[cfg(test)]
@@ -496,6 +525,108 @@ mod tests {
         ] {
             let (status, _, _) = call(&app, patch(id, change.clone())).await;
             assert_eq!(status, expected, "{id} {change}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admin_sets_which_libraries_an_account_sees_from_its_next_request_on() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let member = logged_in(&temp, "bob", "member");
+        let bob = crate::test_support::id_of(&temp, "bob");
+        let [kids, adults] = ["Kids", "Adults"].map(|name| {
+            temp.db
+                .setup_new_transaction(|conn| {
+                    conn.execute(
+                        "INSERT INTO library (library_name, library_type) VALUES (?1, 'books')",
+                        [name],
+                    )
+                    .unwrap();
+                    Ok(conn.last_insert_rowid())
+                })
+                .unwrap()
+        });
+        let app = core_app(temp.core_state(Mailer::Disabled));
+        let uri = format!("/api/v1/users/{bob}/library_access");
+        let put = |body| authorized("PUT", &uri, &admin, Some(body));
+
+        let (status, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let start = serde_json::json!({ "all": true, "library_ids": [] });
+        assert_eq!(json(&body), start);
+
+        let (status, _, _) = call(
+            &app,
+            put(serde_json::json!({ "all": false, "library_ids": [kids, 999] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "an unknown library");
+        let (_, _, body) = call(&app, authorized("GET", &uri, &admin, None)).await;
+        assert_eq!(json(&body), start, "a refused change changes nothing");
+
+        let (status, _, body) = call(
+            &app,
+            put(serde_json::json!({ "all": false, "library_ids": [kids, kids] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "all": false, "library_ids": [kids] })
+        );
+        let listed = |token: String| {
+            let app = &app;
+            async move {
+                let request = authorized("GET", "/api/v1/libraries", &token, None);
+                let (_, _, body) = call(app, request).await;
+                let ids: Vec<i64> = json(&body)
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|library| library["id"].as_i64().unwrap())
+                    .collect();
+                ids
+            }
+        };
+        assert_eq!(listed(member.clone()).await, [kids]);
+        assert_eq!(listed(admin.clone()).await, [kids, adults]);
+
+        let request = authorized("GET", &uri, &member, None);
+        let (status, _, _) = call(&app, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "not theirs to read");
+        let body = serde_json::json!({ "all": true, "library_ids": [] });
+        let request = authorized("PUT", &uri, &member, Some(body.clone()));
+        let (status, _, _) = call(&app, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "nor to change");
+        let unknown = "/api/v1/users/999/library_access";
+        for request in [
+            authorized("GET", unknown, &admin, None),
+            authorized("PUT", unknown, &admin, Some(body)),
+        ] {
+            assert_eq!(call(&app, request).await.0, StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_an_accounts_libraries_is_logged() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        logged_in(&temp, "bob", "member");
+        let bob = crate::test_support::id_of(&temp, "bob");
+        let app = core_app(temp.core_state(Mailer::Disabled));
+        let request = authorized(
+            "PUT",
+            &format!("/api/v1/users/{bob}/library_access"),
+            &admin,
+            Some(serde_json::json!({ "all": false, "library_ids": [] })),
+        );
+        let (_, logged) = crate::test_support::capture_logs_of(call(&app, request)).await;
+        for part in [
+            r#"event="library_access_changed""#.to_string(),
+            format!("user_id={bob}"),
+            "all=false".to_string(),
+        ] {
+            assert!(logged.contains(&part), "{part} in {logged}");
         }
     }
 }

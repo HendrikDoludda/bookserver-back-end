@@ -30,11 +30,11 @@ pub async fn search(
         });
     };
     db.read(move |conn| {
-        let artist_ids = db_music_search::artist_hits(conn, &expression, MOST_HITS)?;
-        let album_counts = db_music::main_album_counts(conn, &artist_ids)?;
-        let album_ids = db_music_search::album_hits(conn, &expression, MOST_HITS)?;
+        let artist_ids = db_music_search::artist_hits(conn, user_id, &expression, MOST_HITS)?;
+        let album_counts = db_music::main_album_counts(conn, user_id, &artist_ids)?;
+        let album_ids = db_music_search::album_hits(conn, user_id, &expression, MOST_HITS)?;
         let albums = Database::get_entries_batch_with_connection::<MusicAlbum>(conn, &album_ids)?;
-        let track_ids = db_music_search::track_hits(conn, &expression, MOST_HITS)?;
+        let track_ids = db_music_search::track_hits(conn, user_id, &expression, MOST_HITS)?;
         let tracks = Database::get_entries_batch_with_connection::<MusicTrack>(conn, &track_ids)?;
         Ok(SearchResults {
             artists: browse::artist_entries(conn, &artist_ids, &album_counts)?,
@@ -56,7 +56,7 @@ mod tests {
             album, artist, library_with_directory, music_database, track, AlbumRow, TrackRow,
         },
     };
-    use bookserver_core::test_support::TempDatabase;
+    use bookserver_core::test_support::{insert_user, TempDatabase};
 
     /// Each id `results` holds: artists, albums, tracks.
     fn ids(results: &SearchResults) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
@@ -67,11 +67,11 @@ mod tests {
         )
     }
 
-    /// A user who isn't there: answered as a member is.
-    const NOBODY: i64 = 0;
+    /// The one user of [`catalog`], a member.
+    const MEMBER: i64 = 1;
 
     async fn found(temp: &TempDatabase, query: &str) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
-        ids(&search(Arc::clone(&temp.db), NOBODY, query).await.unwrap())
+        ids(&search(Arc::clone(&temp.db), MEMBER, query).await.unwrap())
     }
 
     fn write<T>(temp: &TempDatabase, operation: impl FnOnce(&Connection) -> T) -> T {
@@ -93,6 +93,7 @@ mod tests {
     /// Björk's album Homogenic: Hunter by Björk and Mark Bell, Jóga by Björk.
     fn catalog(temp: &TempDatabase) -> Ids {
         write(temp, |conn| {
+            insert_user(conn, "alice");
             let (_, directory) = library_with_directory(conn, "Music", "music", "/m");
             let [bjork, mark_bell] = ["Björk", "Mark Bell"].map(|name| artist(conn, name));
             let homogenic = album(
@@ -170,7 +171,7 @@ mod tests {
         let temp = music_database();
         let c = catalog(&temp);
 
-        let results = search(Arc::clone(&temp.db), NOBODY, "bjork").await.unwrap();
+        let results = search(Arc::clone(&temp.db), MEMBER, "bjork").await.unwrap();
 
         assert_eq!(results.artists[0].data.name, "Björk");
         assert_eq!(results.artists[0].data.album_count, 1);
@@ -181,7 +182,7 @@ mod tests {
         );
         let names: Vec<&str> = hunter.artists.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Björk", "Mark Bell"]);
-        let albums = search(Arc::clone(&temp.db), NOBODY, "homogenic")
+        let albums = search(Arc::clone(&temp.db), MEMBER, "homogenic")
             .await
             .unwrap()
             .albums;
@@ -273,7 +274,7 @@ mod tests {
         for query in ["", "   ", &"x".repeat(201)] {
             assert!(
                 matches!(
-                    search(Arc::clone(&temp.db), NOBODY, query).await,
+                    search(Arc::clone(&temp.db), MEMBER, query).await,
                     Err(AppErrors::InvalidRequest)
                 ),
                 "{query:?}"

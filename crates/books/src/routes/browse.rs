@@ -22,6 +22,7 @@ use crate::{
     routes::{reading_modes, series_scores},
 };
 use bookserver_core::{
+    database_related_scripts::db_library_access,
     db::Database,
     error_types::{AppErrors, DatabaseError},
     listing::{folded, initial, initial_of_folded, name_order, Directed, Page},
@@ -171,7 +172,7 @@ pub(crate) fn library_series(
 
 /// `series`, in their order, as a search finds them and the plan to read lists them: each as a
 /// library's series list sends it to `user_id`, counting its books in every library, with the
-/// libraries it is in.
+/// libraries it is in that they see.
 pub(crate) fn found_series(
     conn: &Connection,
     user_id: i64,
@@ -181,7 +182,11 @@ pub(crate) fn found_series(
     let finished_counts = db_reading_progress::finished_per_series(conn, user_id)?;
     let scores = db_metadata::scores(conn)?;
     let planned = db_plan_to_read::planned(conn, user_id)?;
+    let visible = db_library_access::visible_libraries(conn, user_id)?;
     let mut libraries = db_books::libraries_per_series(conn)?;
+    for ids in libraries.values_mut() {
+        ids.retain(|id| visible.contains(id));
+    }
     Ok(series
         .into_iter()
         .map(|one| WithId {

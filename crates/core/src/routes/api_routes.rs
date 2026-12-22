@@ -48,8 +48,8 @@ use crate::{
             sign_in_totp_with_recovery_code, totp_start_set_up, totp_status,
         },
         users::{
-            create_reset_code, disable_user, enable_user, list_users, remove_user,
-            turn_off_two_factor, update_user,
+            create_reset_code, disable_user, enable_user, get_library_access, list_users,
+            remove_user, set_library_access, turn_off_two_factor, update_user,
         },
     },
 };
@@ -212,6 +212,10 @@ fn core_routes() -> Router<CoreState> {
         )
         .route("/users/{id}/password_reset_code", post(create_reset_code))
         .route("/users/{id}/two_factor", delete(turn_off_two_factor))
+        .route(
+            "/users/{id}/library_access",
+            get(get_library_access).put(set_library_access),
+        )
         .route("/invites", get(list_invites).post(add_invite))
         .route("/invites/{id}", delete(remove_invite))
         .route(

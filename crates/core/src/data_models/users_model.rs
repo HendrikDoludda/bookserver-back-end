@@ -51,6 +51,14 @@ pub struct SignUpSettings {
     pub open: bool,
 }
 
+/// `GET` and `PUT /api/v1/users/{id}/library_access`: whether the account sees every library, and
+/// the ones it sees while it doesn't.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct LibraryAccess {
+    pub all: bool,
+    pub library_ids: Vec<i64>,
+}
+
 /// `PATCH /api/v1/users/{id}`: a field that is left out stays as it is.
 #[derive(Debug, Deserialize)]
 pub struct UserChanges {

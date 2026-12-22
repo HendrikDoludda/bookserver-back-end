@@ -27,8 +27,8 @@ use crate::{
     },
     database_related_scripts::db_reading_progress,
     routes::{
-        book_chapters, book_management, browse, checkpoints, covers::CoverKind, library_management,
-        plan_to_read, reading_modes, reading_progress, search, series_scores, served_files,
+        book_chapters, book_management, browse, checkpoints, library_management, plan_to_read,
+        reading_modes, reading_progress, search, series_scores, served_files,
     },
 };
 use bookserver_core::{
@@ -39,8 +39,9 @@ use bookserver_core::{
     stream_reader::serve_file,
 };
 
+use super::readers::{BookReader, CoverReader, SeriesReader};
 use bookserver_core::routes::api_caller::extractors::{
-    AdminSession, AuthSession, JsonBody, PathParams, QueryParams,
+    AdminSession, AuthSession, JsonBody, LibraryReader, PathParams, QueryParams,
 };
 
 // === Library, series & book handlers =========================================
@@ -50,14 +51,16 @@ use bookserver_core::routes::api_caller::extractors::{
 /// and its initial, each with its row id — by name unless `sort` is `added`, `year`, `books` or
 /// `score`, `direction` `asc` or `desc`, every one unless `limit` asks for a page.
 pub async fn get_series_in_library(
-    session: AuthSession,
+    LibraryReader {
+        user_id,
+        id: library_id,
+    }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
     QueryParams(query): QueryParams<SeriesListQuery>,
 ) -> Result<Json<Vec<WithId<LibrarySeries>>>, AppErrors> {
     library_management::books_library(Arc::clone(&db), library_id).await?;
     Ok(Json(
-        browse::series_of_library(db, session.0.user_id, library_id, query).await?,
+        browse::series_of_library(db, user_id, library_id, query).await?,
     ))
 }
 
@@ -65,11 +68,13 @@ pub async fn get_series_in_library(
 /// matched entry's score, its books' authors and tags, and the initial and folded name a library's
 /// series list files and sorts it by; 404 `not_found` for an unknown id.
 pub async fn get_series(
-    session: AuthSession,
+    SeriesReader {
+        user_id,
+        id: series_id,
+    }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(series_id): PathParams<i64>,
 ) -> Result<Json<WithId<SeriesDetails>>, AppErrors> {
-    let details = browse::series_details(db, session.0.user_id, series_id).await?;
+    let details = browse::series_details(db, user_id, series_id).await?;
     Ok(Json(WithId {
         id: series_id,
         data: details,
@@ -79,9 +84,8 @@ pub async fn get_series(
 /// `GET /api/v1/libraries/{id}/tags`: the tags of the library's books, each once whatever its case,
 /// for filtering its series by.
 pub async fn get_library_tags(
-    _session: AuthSession,
+    LibraryReader { id: library_id, .. }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
 ) -> Result<Json<Vec<String>>, AppErrors> {
     library_management::books_library(Arc::clone(&db), library_id).await?;
     Ok(Json(browse::tags_of_library(db, library_id).await?))
@@ -90,9 +94,8 @@ pub async fn get_library_tags(
 /// `GET /api/v1/libraries/{id}/authors`: the authors of the library's books, one name each and
 /// once whatever its case, for filtering its series by.
 pub async fn get_library_authors(
-    _session: AuthSession,
+    LibraryReader { id: library_id, .. }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
 ) -> Result<Json<Vec<String>>, AppErrors> {
     library_management::books_library(Arc::clone(&db), library_id).await?;
     Ok(Json(browse::authors_of_library(db, library_id).await?))
@@ -102,13 +105,15 @@ pub async fn get_library_authors(
 /// calling user's progress in each, each with its row id — in reading order unless `sort` is
 /// `title` or `added`, `direction` `asc` or `desc`, every one unless `limit` asks for a page.
 pub async fn get_series_children(
-    session: AuthSession,
+    SeriesReader {
+        user_id,
+        id: series_id,
+    }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(series_id): PathParams<i64>,
     QueryParams(query): QueryParams<BookListQuery>,
 ) -> Result<Json<Vec<WithId<SeriesBook>>>, AppErrors> {
     Ok(Json(
-        browse::books_of_series(db, session.0.user_id, series_id, query).await?,
+        browse::books_of_series(db, user_id, series_id, query).await?,
     ))
 }
 
@@ -116,33 +121,32 @@ pub async fn get_series_children(
 /// `GET /api/v1/series/{id}/books` lists it with the calling user's progress — `null` for a
 /// series' last book and for a book in no series.
 pub async fn get_next_book(
-    session: AuthSession,
+    BookReader {
+        user_id,
+        id: book_id,
+    }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(book_id): PathParams<i64>,
 ) -> Result<Json<Option<WithId<SeriesBook>>>, AppErrors> {
-    Ok(Json(
-        browse::next_book(db, session.0.user_id, book_id).await?,
-    ))
+    Ok(Json(browse::next_book(db, user_id, book_id).await?))
 }
 
 /// `GET /api/v1/series/{id}/current_book`: the book of the series the calling user is on, as
 /// `GET /api/v1/series/{id}/books` lists it with their progress — `null` for a series without
 /// books.
 pub async fn get_current_book(
-    session: AuthSession,
+    SeriesReader {
+        user_id,
+        id: series_id,
+    }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(series_id): PathParams<i64>,
 ) -> Result<Json<Option<WithId<SeriesBook>>>, AppErrors> {
-    Ok(Json(
-        browse::current_book(db, session.0.user_id, series_id).await?,
-    ))
+    Ok(Json(browse::current_book(db, user_id, series_id).await?))
 }
 
 /// Stream a book's file, with HTTP range support.
 pub async fn request_file(
-    _session: AuthSession,
+    BookReader { id, .. }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     // TODO: also serve partial books.
@@ -157,9 +161,8 @@ pub async fn request_file(
 
 /// List the pages of an image-folder or CBZ book, numbered from 1, each with its size.
 pub async fn get_pages(
-    _session: AuthSession,
+    BookReader { id, .. }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<Vec<PageSummary>>, AppErrors> {
     let book = served_files::book_file(db, id).await?;
     let sizes = blocking(PageError::TaskFailed, move || {
@@ -181,9 +184,9 @@ pub async fn get_pages(
 
 /// Serve one page of an image-folder or CBZ book; pages are numbered from 1.
 pub async fn get_page(
-    _session: AuthSession,
+    BookReader { id, .. }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams((id, number)): PathParams<(i64, usize)>,
+    PathParams((_, number)): PathParams<(i64, usize)>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let book = served_files::book_file(db, id).await?;
@@ -201,9 +204,8 @@ pub async fn get_page(
 
 /// List an audio book's tracks, numbered from 1, each with its length, and the chapters they mark.
 pub async fn get_tracks(
-    _session: AuthSession,
+    BookReader { id, .. }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<BookTracks>, AppErrors> {
     let book = served_files::book_file(db, id).await?;
     Ok(Json(
@@ -216,9 +218,9 @@ pub async fn get_tracks(
 
 /// Serve one track of an audio book, as its audio media type; tracks are numbered from 1.
 pub async fn get_track(
-    _session: AuthSession,
+    BookReader { id, .. }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams((id, number)): PathParams<(i64, usize)>,
+    PathParams((_, number)): PathParams<(i64, usize)>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let book = served_files::book_file(db, id).await?;
@@ -232,12 +234,10 @@ pub async fn get_track(
 /// Return a single book's metadata, and the mode the calling user opens it in, without streaming
 /// the file itself.
 pub async fn retrieve_metadata(
-    session: AuthSession,
+    BookReader { user_id, id }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<BookDetails>, AppErrors> {
     // TODO: return metadata for every metadata type, not just books.
-    let user_id = session.0.user_id;
     let details = db
         .read(move |conn| browse::book_details(conn, user_id, id))
         .await?;
@@ -260,9 +260,8 @@ pub async fn update_book(
 /// `GET /api/v1/books/{id}/chapters`: the chapters added to the book by hand, by page, each with
 /// its id. 404 for an unknown book.
 pub async fn list_chapters(
-    _session: AuthSession,
+    BookReader { id, .. }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<Vec<WithId<BookChapter>>>, AppErrors> {
     Ok(Json(book_chapters::chapters_of(db, id).await?))
 }
@@ -305,12 +304,11 @@ pub async fn delete_chapter(
 /// `GET /api/v1/series/{id}/books` lists the volumes, each volume's by place, each with its id and
 /// its arc's. 404 for an unknown series.
 pub async fn list_checkpoints(
-    session: AuthSession,
+    SeriesReader { user_id, id }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<Vec<WithId<Checkpoint>>>, AppErrors> {
     Ok(Json(
-        checkpoints::checkpoints_of_series(db, session.0.user_id, id).await?,
+        checkpoints::checkpoints_of_series(db, user_id, id).await?,
     ))
 }
 
@@ -413,64 +411,65 @@ pub async fn started_books(
 
 /// `GET /api/v1/books/{id}/progress`: the calling user's progress in the book.
 pub async fn get_progress(
-    session: AuthSession,
+    BookReader { user_id, id }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<ReadingProgress>, AppErrors> {
-    Ok(Json(
-        reading_progress::progress_of(db, session.0.user_id, id).await?,
-    ))
+    Ok(Json(reading_progress::progress_of(db, user_id, id).await?))
 }
 
 /// `PATCH /api/v1/books/{id}/progress` with `{"position"?, "total"?, "finished"?, "read_at"?}`:
 /// changes the calling user's progress in the book and answers it as stored.
 pub async fn save_progress(
-    session: AuthSession,
+    BookReader { user_id, id }: BookReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
     JsonBody(change): JsonBody<ProgressChange>,
 ) -> Result<Json<ReadingProgress>, AppErrors> {
     let now = convert_system_time_to_unix_time(SystemTime::now());
     Ok(Json(
-        reading_progress::save_progress(db, session.0.user_id, id, change, now).await?,
+        reading_progress::save_progress(db, user_id, id, change, now).await?,
     ))
 }
 
 /// `PUT /api/v1/series/{id}/reading_mode`: the calling user's mode for every book of the series;
 /// answers it as stored.
 pub async fn set_reading_mode(
-    session: AuthSession,
+    SeriesReader {
+        user_id,
+        id: series_id,
+    }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(series_id): PathParams<i64>,
     JsonBody(change): JsonBody<ReadingModeChange>,
 ) -> Result<Json<ReadingModeSetting>, AppErrors> {
-    let mode = reading_modes::set_mode(db, session.0.user_id, series_id, &change.mode).await?;
+    let mode = reading_modes::set_mode(db, user_id, series_id, &change.mode).await?;
     Ok(Json(ReadingModeSetting { mode }))
 }
 
 /// `PUT /api/v1/libraries/{id}/reading_mode`: the calling user's mode for every series of the
 /// library they chose none for; answers it as stored.
 pub async fn set_library_reading_mode(
-    session: AuthSession,
+    LibraryReader {
+        user_id,
+        id: library_id,
+    }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
     JsonBody(change): JsonBody<ReadingModeChange>,
 ) -> Result<Json<ReadingModeSetting>, AppErrors> {
     library_management::books_library(Arc::clone(&db), library_id).await?;
-    let mode =
-        reading_modes::set_library_mode(db, session.0.user_id, library_id, &change.mode).await?;
+    let mode = reading_modes::set_library_mode(db, user_id, library_id, &change.mode).await?;
     Ok(Json(ReadingModeSetting { mode }))
 }
 
 /// `DELETE /api/v1/libraries/{id}/reading_mode`: the calling user's mode for the library is gone,
 /// also when they had none.
 pub async fn clear_library_reading_mode(
-    session: AuthSession,
+    LibraryReader {
+        user_id,
+        id: library_id,
+    }: LibraryReader,
     State(db): State<Arc<Database>>,
-    PathParams(library_id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     library_management::books_library(Arc::clone(&db), library_id).await?;
-    reading_modes::clear_library_mode(db, session.0.user_id, library_id).await?;
+    reading_modes::clear_library_mode(db, user_id, library_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -487,56 +486,49 @@ pub async fn planned_series(
 
 /// `PUT /api/v1/series/{id}/planned`: the series is on the calling user's plan to read.
 pub async fn plan_series(
-    session: AuthSession,
+    SeriesReader { user_id, id }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     let now = convert_system_time_to_unix_time(SystemTime::now());
-    plan_to_read::plan(db, session.0.user_id, id, now).await?;
+    plan_to_read::plan(db, user_id, id, now).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /api/v1/series/{id}/planned`: the series is off the calling user's plan to read.
 pub async fn unplan_series(
-    session: AuthSession,
+    SeriesReader { user_id, id }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
-    plan_to_read::unplan(db, session.0.user_id, id).await?;
+    plan_to_read::unplan(db, user_id, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PUT /api/v1/series/{id}/my_score` with `{"score"}`, 1 to 10: the calling user's own score for
 /// the series; answers its scores as `GET /api/v1/series/{id}` does.
 pub async fn set_series_score(
-    session: AuthSession,
+    SeriesReader { user_id, id }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
     JsonBody(change): JsonBody<ScoreChange>,
 ) -> Result<Json<SeriesScores>, AppErrors> {
     Ok(Json(
-        series_scores::set_score(db, session.0.user_id, id, change.score).await?,
+        series_scores::set_score(db, user_id, id, change.score).await?,
     ))
 }
 
 /// `DELETE /api/v1/series/{id}/my_score`: the calling user's score is off the series; answers its
 /// scores as `GET /api/v1/series/{id}` does.
 pub async fn remove_series_score(
-    session: AuthSession,
+    SeriesReader { user_id, id }: SeriesReader,
     State(db): State<Arc<Database>>,
-    PathParams(id): PathParams<i64>,
 ) -> Result<Json<SeriesScores>, AppErrors> {
-    Ok(Json(
-        series_scores::remove_score(db, session.0.user_id, id).await?,
-    ))
+    Ok(Json(series_scores::remove_score(db, user_id, id).await?))
 }
 
 /// Serve the cover a book, a series or a library shows: `kind` is `book`, `series` or `library`.
 pub async fn get_cover(
-    _session: AuthSession,
+    CoverReader { kind, id }: CoverReader,
     State(db): State<Arc<Database>>,
     State(cover_files): State<Covers>,
-    PathParams((kind, id)): PathParams<(CoverKind, i64)>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let path = served_files::cover_file(db, &cover_files, kind, id).await?;

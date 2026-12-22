@@ -18,6 +18,7 @@ use crate::{
     music_models::{MusicAlbum, MusicAlbumMetadata, MusicArtist, MusicTrack, MusicTrackColumns},
 };
 use bookserver_core::{
+    database_related_scripts::db_library_access::{self, sees_everything},
     db::Database,
     error_types::{AppErrors, DatabaseError},
     listing::{initial, name_order, Directed, Page, SortDirection},
@@ -244,8 +245,8 @@ fn artist_names(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, ArtistNam
 
 /// The albums the artist `artist_id` is a main artist of — of the library `library` alone, when
 /// given — as the user `user_id` is answered them, the oldest first, those without a year last,
-/// equal ones by title; 404 `not_found` for an unknown artist, or for a library that holds no
-/// music.
+/// equal ones by title; 404 `not_found` for an unknown artist or one with no album the user may
+/// see, or for a library that holds no music or is hidden from them.
 pub async fn albums_of_artist(
     db: Arc<Database>,
     user_id: i64,
@@ -258,7 +259,15 @@ pub async fn albums_of_artist(
     let mut albums = db
         .read(move |conn| {
             Database::get_entry_with_connection::<MusicArtist>(conn, artist_id)?;
-            let ids = db_music::albums_of_artist(conn, artist_id, library)?;
+            if let Some(library_id) = library {
+                if !db_library_access::sees_library(conn, user_id, library_id)? {
+                    return Err(DatabaseError::EntryNotFound.into());
+                }
+            }
+            let ids = db_music::albums_of_artist(conn, user_id, artist_id, library)?;
+            if ids.is_empty() && library.is_none() && !sees_everything(conn, user_id)? {
+                return Err(DatabaseError::EntryNotFound.into());
+            }
             let albums = Database::get_entries_batch_with_connection::<MusicAlbum>(conn, &ids)?;
             Ok(album_entries(conn, albums, is_admin(conn, user_id)?)?)
         })

@@ -1,6 +1,6 @@
 # Music metadata from MusicBrainz
 
-State: in progress
+State: completed
 
 An album's year, genres, release type and cover from MusicBrainz and the Cover Art Archive, kept
 apart from what the files' tags say and shown only where the tags have none.
@@ -21,4 +21,4 @@ apart from what the files' tags say and shown only where the tags have none.
 - [x] 2 h · Find details on MusicBrainz and Forget MusicBrainz details in an album card's menu (long press or right-click) for admins, shared with the album screen; a match or a forget loads the card's list again [FE]
 - [x] 0.5 h · A match or a forget drops the album's cover from the app's image cache (`AlbumCover.forget`), as `Cover.forget` does a book's [FE]
 - [x] 1.5 h · A match or a forget of a downloaded album writes its details and cover again as a new copy of its download (`DownloadsController.refreshAlbum`), the old cover kept when the new one doesn't arrive, the latest refresh alone kept; a download on its way keeps the new details [FE]
-- [ ] 0.5 h · Check by hand: a popular album with several pressings matched by the pass; an album matched and forgotten from its card's menu
+- [x] 0.5 h · Check by hand: a popular album with several pressings matched by the pass; an album matched and forgotten from its card's menu

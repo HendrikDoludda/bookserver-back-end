@@ -3,5 +3,6 @@ pub mod api_caller;
 pub mod browse;
 pub mod metadata;
 pub mod playlists;
+pub mod readers;
 pub mod search;
 pub mod served_files;

@@ -100,6 +100,25 @@ pub fn two_factor_removed(admin_id: i64, user_id: i64, was_on: bool, client: &Cl
     );
 }
 
+/// `libraries`: how many the account sees while it doesn't see `all`.
+pub fn library_access_changed(
+    admin_id: i64,
+    user_id: i64,
+    all: bool,
+    libraries: usize,
+    client: &ClientAddress,
+) {
+    info!(
+        event = "library_access_changed",
+        admin_id,
+        user_id,
+        all,
+        libraries,
+        %client,
+        "An admin changed which libraries an account sees"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use axum::{

@@ -1,5 +1,6 @@
-//! What a search finds: the series in a library whose name holds its words, or one of whose books
-//! holds them in its title, authors or tags; and the other books of those libraries that hold them.
+//! What a search finds: the series in a library the caller sees whose name holds its words, or one
+//! of whose books holds them in its title, authors or tags; and the other books of those libraries
+//! that hold them.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -37,8 +38,9 @@ pub async fn search(
     };
     db.read(move |conn| {
         let series_ids =
-            db_search_index::series_hits(conn, &expression, BOOKS_CONSIDERED, MOST_HITS)?;
-        let book_ids = db_search_index::book_hits(conn, &expression, BOOKS_CONSIDERED, MOST_HITS)?;
+            db_search_index::series_hits(conn, user_id, &expression, BOOKS_CONSIDERED, MOST_HITS)?;
+        let book_ids =
+            db_search_index::book_hits(conn, user_id, &expression, BOOKS_CONSIDERED, MOST_HITS)?;
         let series =
             Database::get_entries_batch_with_connection::<BookSeriesMetadata>(conn, &series_ids)?;
         let books = Database::get_entries_batch_with_connection::<BookMetadata>(conn, &book_ids)?;
@@ -79,7 +81,7 @@ mod tests {
     use super::*;
     use bookserver_core::{
         search_words::MAX_QUERY_CHARS,
-        test_support::{insert_user, TempDatabase},
+        test_support::{id_of, insert_user, TempDatabase},
     };
 
     fn library(conn: &Connection, name: &str) -> i64 {
@@ -153,6 +155,7 @@ mod tests {
     fn catalog(temp: &TempDatabase) -> Catalog {
         temp.db
             .setup_new_transaction(|conn| {
+                insert_user(conn, "alice");
                 let manga = library(conn, "Manga");
                 let books = library(conn, "Books");
                 let berserk = series(conn, "Berserk", Some(manga));
@@ -400,10 +403,10 @@ mod tests {
     async fn a_series_and_a_book_are_sent_as_their_lists_send_them_for_the_caller() {
         let temp = TempDatabase::open();
         let catalog = catalog(&temp);
-        let (alice, bob) = temp
+        let alice = id_of(&temp, "alice");
+        let bob = temp
             .db
             .setup_new_transaction(|conn| {
-                let alice = insert_user(conn, "alice");
                 let bob = insert_user(conn, "bob");
                 conn.execute(
                     "INSERT INTO reading_progress (user_id, book_id, position, total, finished, \
@@ -417,7 +420,7 @@ mod tests {
                     [catalog.berserk],
                 )
                 .unwrap();
-                Ok((alice, bob))
+                Ok(bob)
             })
             .unwrap();
 
@@ -454,6 +457,7 @@ mod tests {
         let temp = TempDatabase::open();
         temp.db
             .setup_new_transaction(|conn| {
+                insert_user(conn, "alice");
                 let shelf = library(conn, "Shelf");
                 for number in 1..=60 {
                     series(conn, &format!("Saga {number}"), Some(shelf));
@@ -490,6 +494,7 @@ mod tests {
         let (crowded, far, far_book) = temp
             .db
             .setup_new_transaction(|conn| {
+                insert_user(conn, "alice");
                 let shelf = library(conn, "Shelf");
                 let crowded = series(conn, "Crowded", Some(shelf));
                 for volume in 1..=BOOKS_CONSIDERED as i64 {

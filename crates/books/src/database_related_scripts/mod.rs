@@ -8,3 +8,4 @@ pub mod db_reading_progress;
 pub mod db_search_index;
 pub mod db_series_scores;
 pub mod db_upload_staging;
+pub mod db_visibility;

@@ -6,11 +6,14 @@ use rusqlite::{params, Connection};
 
 use bookserver_core::{database_related_scripts::db::logged, error_types::DatabaseError};
 
-/// The series in a library that `?1`, an FTS5 expression, finds: those whose name matches, as
+/// The series in a library the user `?5` sees that `?1`, an FTS5 expression, finds: those whose name matches, as
 /// `by_name`; then those not among them that one of the `?3` best books matching `?2` belongs to,
 /// as `by_books`, each with its best book's rank — every hit in `hits`.
 const SERIES_HITS: &str = "
-    WITH in_library AS (SELECT series_id FROM library_elements),
+    WITH in_library AS (
+        SELECT series_id FROM library_elements
+        WHERE library_id IN (SELECT library_id FROM visible_libraries WHERE user_id = ?5)
+    ),
     by_name AS (
         SELECT rowid AS series_id, rank FROM series_fts
         WHERE series_fts MATCH ?1 AND rowid IN in_library
@@ -32,11 +35,12 @@ const SERIES_HITS: &str = "
         WHERE series_id NOT IN (SELECT series_id FROM by_name)
     )";
 
-/// The ids of at most `limit` series in a library that `expression`, an FTS5 expression, finds,
+/// The ids of at most `limit` series in a library `user_id` sees that `expression`, an FTS5 expression, finds,
 /// best first: those whose name matches, then those a book of matches on its title, authors or
 /// tags — of the `books_considered` best such books —, by their best book.
 pub fn series_hits(
     conn: &Connection,
+    user_id: i64,
     expression: &str,
     books_considered: usize,
     limit: usize,
@@ -47,6 +51,7 @@ pub fn series_hits(
             "{SERIES_HITS} SELECT series_id FROM hits \
              ORDER BY through_books, rank, series_id LIMIT ?4"
         ),
+        user_id,
         expression,
         books_considered,
         limit,
@@ -55,10 +60,11 @@ pub fn series_hits(
 }
 
 /// The ids of at most `limit` books whose words match `expression`, an FTS5 expression, best first:
-/// only those of a series in a library, and of none [`series_hits`] finds — all of them, not only
+/// only those of a series in a library `user_id` sees, and of none [`series_hits`] finds — all of them, not only
 /// those it sends.
 pub fn book_hits(
     conn: &Connection,
+    user_id: i64,
     expression: &str,
     books_considered: usize,
     limit: usize,
@@ -74,6 +80,7 @@ pub fn book_hits(
             AND books.series NOT IN (SELECT series_id FROM hits)
             ORDER BY found.rank, found.id LIMIT ?4"
         ),
+        user_id,
         expression,
         books_considered,
         limit,
@@ -86,6 +93,7 @@ pub fn book_hits(
 fn ids(
     conn: &Connection,
     sql: &str,
+    user_id: i64,
     expression: &str,
     books_considered: usize,
     limit: usize,
@@ -98,7 +106,7 @@ fn ids(
         .and_then(|mut statement| {
             statement
                 .query_map(
-                    params![expression, through_books, books_considered, limit],
+                    params![expression, through_books, books_considered, limit, user_id],
                     |row| row.get(0),
                 )?
                 .collect()
