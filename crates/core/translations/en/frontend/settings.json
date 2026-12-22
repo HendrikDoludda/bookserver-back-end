@@ -4,9 +4,9 @@
   "change_public": "Sign out and change",
   "@change_public": "Saves a new server address in Settings; the user is signed out first.",
   "change_public_downloads": {
-    "one": "Changing it signs you out and deletes the {count} book downloaded from this server, as the app can't read it at another address.",
-    "other": "Changing it signs you out and deletes the {count} books downloaded from this server, as the app can't read them at another address.",
-    "@other": "Above the new server address in Settings while books downloaded from the server are on this device; {count} is how many."
+    "one": "Changing it signs you out and deletes the {count} download from this server, as the app can't read it at another address.",
+    "other": "Changing it signs you out and deletes the {count} downloads from this server, as the app can't read them at another address.",
+    "@other": "Above the new server address in Settings while books, albums or playlists downloaded from the server are on this device; {count} is how many, an album or a playlist counting as one."
   },
   "change_public_explanation": "Changing it signs you out; then you sign in at the new address.",
   "@change_public_explanation": "Above the new server address in Settings.",

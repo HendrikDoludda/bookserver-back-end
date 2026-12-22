@@ -1,2 +1,0 @@
-- `../bookserver-front-end/lib/ui/user_menu.dart`, `login_screen.dart`, `lib/data/downloads.dart` `countOn` · Sign out, Change server and a new public address count only downloaded books before deleting: with only albums or playlists downloaded they delete them without asking · downloads lost without the question every other delete asks
-- `../bookserver-front-end/lib/ui/shortcuts.dart` `Shortcut.shownIn` · Continue reading and Plan to read still show while books is switched off · their screens ask the books routes, which a server with books off doesn't serve

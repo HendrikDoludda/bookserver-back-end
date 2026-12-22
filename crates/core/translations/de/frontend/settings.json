@@ -2,8 +2,8 @@
   "address_changed": "Die Serveradresse hat sich geändert. Melde dich unter der neuen an.",
   "change_public": "Abmelden und ändern",
   "change_public_downloads": {
-    "one": "Wenn du sie änderst, wirst du abgemeldet, und das {count} von diesem Server heruntergeladene Buch wird gelöscht: Unter einer anderen Adresse kann die App es nicht lesen.",
-    "other": "Wenn du sie änderst, wirst du abgemeldet, und die {count} von diesem Server heruntergeladenen Bücher werden gelöscht: Unter einer anderen Adresse kann die App sie nicht lesen."
+    "one": "Wenn du sie änderst, wirst du abgemeldet, und der {count} Download von diesem Server wird gelöscht: Unter einer anderen Adresse kann die App ihn nicht lesen.",
+    "other": "Wenn du sie änderst, wirst du abgemeldet, und die {count} Downloads von diesem Server werden gelöscht: Unter einer anderen Adresse kann die App sie nicht lesen."
   },
   "change_public_explanation": "Wenn du sie änderst, wirst du abgemeldet; dann meldest du dich unter der neuen Adresse an.",
   "change_public_media": {

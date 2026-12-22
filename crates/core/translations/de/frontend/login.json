@@ -1,8 +1,8 @@
 {
   "change_server": "Server wechseln",
   "change_server_downloads": {
-    "one": "{count} von diesem Server heruntergeladenes Buch wird von diesem Gerät gelöscht.",
-    "other": "{count} von diesem Server heruntergeladene Bücher werden von diesem Gerät gelöscht."
+    "one": "{count} Download von diesem Server wird von diesem Gerät gelöscht.",
+    "other": "{count} Downloads von diesem Server werden von diesem Gerät gelöscht."
   },
   "change_server_explanation": "Sie gehören zu diesem Server und seinen Konten, die die App nach dem Wechsel vergisst.",
   "change_server_media": {

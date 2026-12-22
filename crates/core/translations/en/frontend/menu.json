@@ -10,7 +10,7 @@
   "sign_out_downloads": {
     "one": "{count} download is deleted from this device.",
     "other": "{count} downloads are deleted from this device.",
-    "@other": "In the question before signing out, while books are downloaded; {count} is how many."
+    "@other": "In the question before signing out, while books, albums or playlists are downloaded; {count} is how many, an album or a playlist counting as one."
   },
   "sign_out_explanation": "They belong to the account signed in, not to the device.",
   "@sign_out_explanation": "Last line of the question before signing out, under what signing out deletes.",
@@ -20,7 +20,7 @@
     "@other": "In the question before signing out, while Plex, Jellyfin or Emby servers are added; {count} is how many."
   },
   "sign_out_title": "Sign out?",
-  "@sign_out_title": "Asked before signing out while books are downloaded or media servers added.",
+  "@sign_out_title": "Asked before signing out while books, albums or playlists are downloaded or media servers added.",
   "user": "Account",
   "@user": "The button at the top right of the browse screens that opens Settings, Manage for admins, and Sign out."
 }

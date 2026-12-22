@@ -1,9 +1,9 @@
 {
   "change_server": "Change server",
   "change_server_downloads": {
-    "one": "{count} book downloaded from this server is deleted from this device.",
-    "other": "{count} books downloaded from this server are deleted from this device.",
-    "@other": "In the question before changing the server, while books downloaded from it are on this device; {count} is how many."
+    "one": "{count} download from this server is deleted from this device.",
+    "other": "{count} downloads from this server are deleted from this device.",
+    "@other": "In the question before changing the server, while books, albums or playlists downloaded from it are on this device; {count} is how many, an album or a playlist counting as one."
   },
   "change_server_explanation": "They belong to this server and its accounts, which the app forgets once you change it.",
   "@change_server_explanation": "Last line of the question before changing the server, under what changing it deletes.",
@@ -13,7 +13,7 @@
     "@other": "In the question before changing the server, while Plex, Jellyfin or Emby servers added with an account on it are on this device; {count} is how many."
   },
   "change_server_title": "Change the server?",
-  "@change_server_title": "Asked before changing the server while books downloaded from it, or media servers added with an account on it, are on this device.",
+  "@change_server_title": "Asked before changing the server while books, albums or playlists downloaded from it, or media servers added with an account on it, are on this device.",
   "create_account": "Create an account",
   "forgot_password": "Forgot your password?",
   "password": "Password",
