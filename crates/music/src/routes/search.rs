@@ -14,10 +14,14 @@ use bookserver_core::{db::Database, error_types::AppErrors, search_words};
 /// The most artists, albums and tracks an answer holds, each.
 const MOST_HITS: usize = 50;
 
-/// The artists, albums and tracks `query` finds, best first; 400 `invalid_request` for a query of
-/// no or more than 200 characters once trimmed. A query without a word holding a letter or a
-/// digit finds nothing.
-pub async fn search(db: Arc<Database>, query: &str) -> Result<SearchResults, AppErrors> {
+/// The artists, albums and tracks `query` finds, best first, as the user `user_id` is answered
+/// them; 400 `invalid_request` for a query of no or more than 200 characters once trimmed. A query
+/// without a word holding a letter or a digit finds nothing.
+pub async fn search(
+    db: Arc<Database>,
+    user_id: i64,
+    query: &str,
+) -> Result<SearchResults, AppErrors> {
     let Some(expression) = search_words::expression(query)? else {
         return Ok(SearchResults {
             artists: Vec::new(),
@@ -34,7 +38,7 @@ pub async fn search(db: Arc<Database>, query: &str) -> Result<SearchResults, App
         let tracks = Database::get_entries_batch_with_connection::<MusicTrack>(conn, &track_ids)?;
         Ok(SearchResults {
             artists: browse::artist_entries(conn, &artist_ids, &album_counts)?,
-            albums: browse::album_entries(conn, albums)?,
+            albums: browse::album_entries(conn, albums, browse::is_admin(conn, user_id)?)?,
             tracks: browse::track_entries(conn, tracks)?,
         })
     })
@@ -63,8 +67,11 @@ mod tests {
         )
     }
 
+    /// A user who isn't there: answered as a member is.
+    const NOBODY: i64 = 0;
+
     async fn found(temp: &TempDatabase, query: &str) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
-        ids(&search(Arc::clone(&temp.db), query).await.unwrap())
+        ids(&search(Arc::clone(&temp.db), NOBODY, query).await.unwrap())
     }
 
     fn write<T>(temp: &TempDatabase, operation: impl FnOnce(&Connection) -> T) -> T {
@@ -163,7 +170,7 @@ mod tests {
         let temp = music_database();
         let c = catalog(&temp);
 
-        let results = search(Arc::clone(&temp.db), "bjork").await.unwrap();
+        let results = search(Arc::clone(&temp.db), NOBODY, "bjork").await.unwrap();
 
         assert_eq!(results.artists[0].data.name, "Björk");
         assert_eq!(results.artists[0].data.album_count, 1);
@@ -174,7 +181,7 @@ mod tests {
         );
         let names: Vec<&str> = hunter.artists.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Björk", "Mark Bell"]);
-        let albums = search(Arc::clone(&temp.db), "homogenic")
+        let albums = search(Arc::clone(&temp.db), NOBODY, "homogenic")
             .await
             .unwrap()
             .albums;
@@ -266,7 +273,7 @@ mod tests {
         for query in ["", "   ", &"x".repeat(201)] {
             assert!(
                 matches!(
-                    search(Arc::clone(&temp.db), query).await,
+                    search(Arc::clone(&temp.db), NOBODY, query).await,
                     Err(AppErrors::InvalidRequest)
                 ),
                 "{query:?}"

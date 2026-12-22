@@ -675,8 +675,32 @@ pub enum ApplicationSetUpErrors {
 /// Every error a client can get besides a 500, with its status and key.
 #[cfg(any(test, feature = "test-support"))]
 pub fn client_error_cases() -> Vec<(AppErrors, StatusCode, &'static str)> {
+    use crate::providers::{contact::ContactError, ProviderError};
     use AuthenticationError as Auth;
     vec![
+        (
+            ProviderError::RateLimited {
+                retry_after: Duration::from_secs(30),
+            }
+            .into(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_rate_limited",
+        ),
+        (
+            ProviderError::Unavailable.into(),
+            StatusCode::BAD_GATEWAY,
+            "provider_unavailable",
+        ),
+        (
+            ProviderError::KeyRefused.into(),
+            StatusCode::BAD_GATEWAY,
+            "provider_key_refused",
+        ),
+        (
+            ContactError::Invalid.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_metadata_contact",
+        ),
         (
             Auth::IncorrectCredentials(Some(1)).into(),
             StatusCode::UNAUTHORIZED,

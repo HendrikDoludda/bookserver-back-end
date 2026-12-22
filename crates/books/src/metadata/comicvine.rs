@@ -61,7 +61,7 @@ pub async fn search(
         ("limit", "10"),
     ];
     let (status, body) = endpoint
-        .get_json_with_key("/search/", &request, key, caller)
+        .get_json_with_key("/search/", &request, key.as_str(), caller)
         .await?;
     if status != StatusCode::OK {
         return Err(endpoint.unavailable(format_args!("it answered a search with {status}")));
@@ -87,7 +87,12 @@ pub async fn fetch(
     let id = volume_id(external_id).ok_or(MetadataError::InvalidExternalId)?;
     let request = [("format", "json"), ("field_list", VOLUME_FIELDS)];
     let (status, body) = endpoint
-        .get_json_with_key(&format!("/volume/4050-{id}/"), &request, key, caller)
+        .get_json_with_key(
+            &format!("/volume/4050-{id}/"),
+            &request,
+            key.as_str(),
+            caller,
+        )
         .await?;
     match status {
         StatusCode::OK => {}
@@ -135,7 +140,7 @@ pub async fn issues(
             ("offset", at.as_str()),
         ];
         let (status, body) = endpoint
-            .get_json_with_key("/issues/", &request, key, caller)
+            .get_json_with_key("/issues/", &request, key.as_str(), caller)
             .await?;
         if status != StatusCode::OK {
             return Err(
@@ -189,8 +194,10 @@ fn answered<T: DeserializeOwned>(
     body: &[u8],
     what: &str,
 ) -> Result<(T, Option<u64>), MetadataError> {
-    let unreadable =
-        |err| endpoint.unavailable(format_args!("its answer to {what} can't be read: {err}"));
+    let unreadable = |err| {
+        endpoint
+            .unavailable::<MetadataError>(format_args!("its answer to {what} can't be read: {err}"))
+    };
     let envelope: Envelope = serde_json::from_slice(body).map_err(unreadable)?;
     match envelope.status_code {
         Some(OK) => Ok((

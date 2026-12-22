@@ -39,6 +39,7 @@ use crate::{
             add_locale, delete_locale_text, get_translations, list_locale_texts, list_locales,
             list_managed_locales, save_locale_text, update_locale,
         },
+        metadata_contact::{get_metadata_contact, remove_metadata_contact, set_metadata_contact},
         modules::{list_modules, switch_module},
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -168,6 +169,12 @@ fn core_routes() -> Router<CoreState> {
                 .delete(remove_email_settings),
         )
         .route("/email/test_mails", post(send_test_mail))
+        .route(
+            "/metadata/contact",
+            get(get_metadata_contact)
+                .put(set_metadata_contact)
+                .delete(remove_metadata_contact),
+        )
         .route("/server", get(server_info))
         .route("/auth/register", post(sign_up))
         .route("/auth/verify_email", post(verify_email))

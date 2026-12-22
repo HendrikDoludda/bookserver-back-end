@@ -1,6 +1,7 @@
 use rusqlite::{params_from_iter, Connection, ToSql};
 
 use crate::{
+    data_models::provider_model::{CachedAnswer, CachedAnswerColumns},
     database_related_scripts::{
         db::{each_equal, logged, where_conditions},
         db_from_row::FromRow,
@@ -53,6 +54,10 @@ fn delete_rows(
     let query = format!("DELETE FROM {table} WHERE {filter}");
     conn.execute(&query, params_from_iter(values.iter()))
         .map_err(logged("deleting from", table, DatabaseError::QueryFailure))
+}
+
+impl Delete for CachedAnswer {
+    type Column = CachedAnswerColumns;
 }
 
 impl Delete for LibraryMetadata {

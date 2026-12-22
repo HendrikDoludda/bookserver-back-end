@@ -15,13 +15,13 @@ use crate::{
         ArtistOrder, TrackEntry,
     },
     database_related_scripts::db_music,
-    music_models::{MusicAlbum, MusicArtist, MusicTrack, MusicTrackColumns},
+    music_models::{MusicAlbum, MusicAlbumMetadata, MusicArtist, MusicTrack, MusicTrackColumns},
 };
 use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
     listing::{initial, name_order, Directed, Page, SortDirection},
-    models::{LibraryMetadata, LibraryType, QuerySeparator, WithId},
+    models::{LibraryMetadata, LibraryType, QuerySeparator, Role, UserMetadata, WithId},
 };
 
 /// 404 `not_found` for a library that holds no music: music's routes under a library serve music
@@ -96,10 +96,21 @@ pub fn artist_entries(
         .collect())
 }
 
-/// The library `library_id`'s albums in `query`'s order and page; 400 `invalid_request` for a
-/// limit of 0 or over `MAX_PAGE`.
+/// Whether the user `user_id` is an admin, who is answered an album's match; an unknown user is
+/// none.
+pub fn is_admin(conn: &Connection, user_id: i64) -> Result<bool, DatabaseError> {
+    match Database::get_entry_with_connection::<UserMetadata>(conn, user_id) {
+        Ok(user) => Ok(user.role == Role::Admin),
+        Err(DatabaseError::EntryNotFound) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// The library `library_id`'s albums in `query`'s order and page, as the user `user_id` is
+/// answered them; 400 `invalid_request` for a limit of 0 or over `MAX_PAGE`.
 pub async fn albums_of_library(
     db: Arc<Database>,
+    user_id: i64,
     library_id: i64,
     query: AlbumListQuery,
 ) -> Result<Vec<WithId<AlbumEntry>>, AppErrors> {
@@ -108,7 +119,7 @@ pub async fn albums_of_library(
         .read(move |conn| {
             let ids = db_music::albums_in_library(conn, library_id)?;
             let albums = Database::get_entries_batch_with_connection::<MusicAlbum>(conn, &ids)?;
-            Ok(album_entries(conn, albums)?)
+            Ok(album_entries(conn, albums, is_admin(conn, user_id)?)?)
         })
         .await?;
     let direction = query
@@ -160,13 +171,20 @@ fn order_albums(albums: &mut [WithId<AlbumEntry>], order: AlbumOrder, direction:
 }
 
 /// `albums` as lists show them, in their order: each with its one main artist or the mark of
-/// several, its tracks' count and length, and whether it has a cover.
+/// several, its tracks' count and length, whether it has a cover, and what MusicBrainz states of
+/// it — with its match when `admin` asks.
 pub fn album_entries(
     conn: &Connection,
     albums: Vec<WithId<MusicAlbum>>,
+    admin: bool,
 ) -> Result<Vec<WithId<AlbumEntry>>, DatabaseError> {
     let ids: Vec<i64> = albums.iter().map(|album| album.id).collect();
     let tallies = db_music::album_tallies(conn, &ids)?;
+    let mut matches: HashMap<i64, MusicAlbumMetadata> =
+        Database::get_entries_batch_with_connection::<MusicAlbumMetadata>(conn, &ids)?
+            .into_iter()
+            .map(|row| (row.id, row.data))
+            .collect();
     let main_artists = db_music::main_artists_of_albums(conn, &ids)?;
     let named: BTreeSet<i64> = main_artists
         .values()
@@ -184,6 +202,9 @@ pub fn album_entries(
                 .and_then(|artists| artists.first())
                 .and_then(|id| names.get(id).cloned());
             let tally = tallies.get(&album.id).copied().unwrap_or_default();
+            let found = matches.remove(&album.id);
+            let found = found.as_ref();
+            let shown = found.filter(|_| admin);
             WithId {
                 id: album.id,
                 data: AlbumEntry {
@@ -191,10 +212,15 @@ pub fn album_entries(
                     title: album.data.title,
                     artist,
                     various_artists: main.is_some_and(|artists| artists.len() > 1),
-                    year: album.data.year,
+                    year: album.data.year.or(found.and_then(|row| row.year)),
+                    genres: found.and_then(|row| row.genres.clone()),
+                    release_type: found.and_then(|row| row.release_type.clone()),
                     track_count: tally.track_count,
                     duration_ms: tally.duration_ms,
-                    has_cover: album.data.cover_image.is_some(),
+                    has_cover: album.data.cover_image.is_some()
+                        || found.is_some_and(|row| row.cover_image.is_some()),
+                    matched: shown.map(|row| row.matched_by),
+                    score: shown.map(|row| row.score),
                 },
             }
         })
@@ -217,10 +243,12 @@ fn artist_names(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, ArtistNam
 }
 
 /// The albums the artist `artist_id` is a main artist of — of the library `library` alone, when
-/// given — the oldest first, those without a year last, equal ones by title; 404 `not_found` for
-/// an unknown artist, or for a library that holds no music.
+/// given — as the user `user_id` is answered them, the oldest first, those without a year last,
+/// equal ones by title; 404 `not_found` for an unknown artist, or for a library that holds no
+/// music.
 pub async fn albums_of_artist(
     db: Arc<Database>,
+    user_id: i64,
     artist_id: i64,
     library: Option<i64>,
 ) -> Result<Vec<WithId<AlbumEntry>>, AppErrors> {
@@ -232,7 +260,7 @@ pub async fn albums_of_artist(
             Database::get_entry_with_connection::<MusicArtist>(conn, artist_id)?;
             let ids = db_music::albums_of_artist(conn, artist_id, library)?;
             let albums = Database::get_entries_batch_with_connection::<MusicAlbum>(conn, &ids)?;
-            Ok(album_entries(conn, albums)?)
+            Ok(album_entries(conn, albums, is_admin(conn, user_id)?)?)
         })
         .await?;
     order_albums(&mut albums, AlbumOrder::Year, SortDirection::Asc);

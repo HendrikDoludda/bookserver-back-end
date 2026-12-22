@@ -107,6 +107,7 @@ opt-level = 3
 [dev-dependencies]
 bookserver_core = { workspace = true, features = ["test-support"] }
 bookserver_books = { workspace = true, features = ["test-support"] }
+bookserver_music = { workspace = true, features = ["test-support"] }
 bookserver_video = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true

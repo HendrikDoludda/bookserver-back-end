@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::music_models::MatchedBy;
 use bookserver_core::{listing::SortDirection, models::WithId};
 
 /// How `GET /music/libraries/{id}/artists` orders a library's artists, as its `sort` names it.
@@ -47,7 +48,7 @@ pub enum AlbumOrder {
     Title,
     /// By its one main artist's name; the albums of several or none last.
     Artist,
-    /// By its year; the albums without one last.
+    /// By its year — its files', else MusicBrainz's; the albums without one last.
     Year,
     /// By when its first track was found.
     Added,
@@ -98,7 +99,8 @@ pub struct ArtistName {
     pub name: String,
 }
 
-/// An album as a list shows it; its id is beside it.
+/// An album as a list shows it; its id is beside it. What its files state wins over what
+/// MusicBrainz states of it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AlbumEntry {
     pub title: String,
@@ -108,11 +110,23 @@ pub struct AlbumEntry {
     pub artist: Option<ArtistName>,
     /// No album artist, and its tracks' first artists are several.
     pub various_artists: bool,
+    /// Its files', else MusicBrainz's.
     pub year: Option<i64>,
+    /// MusicBrainz's, joined by ", ".
+    pub genres: Option<String>,
+    /// MusicBrainz's: `Album`, `Single`, `EP`, …
+    pub release_type: Option<String>,
     pub track_count: i64,
     /// Its tracks' lengths together; a track of no known length counts as none.
     pub duration_ms: i64,
+    /// Its files' cover, or MusicBrainz's.
     pub has_cover: bool,
+    /// Who matched it to a MusicBrainz release: answered to an admin alone, once it is matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched: Option<MatchedBy>,
+    /// How sure that match is, 0 to 100: answered as `matched` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<i64>,
 }
 
 /// A track as a list shows it; its id is beside it.
@@ -160,4 +174,111 @@ pub struct PlaylistName {
 #[derive(Debug, Deserialize)]
 pub struct PlaylistTracks {
     pub tracks: Vec<i64>,
+}
+
+/// `GET /music/albums/{id}/metadata/candidates?query=`' query string: without `query`, the
+/// album's title and artist are searched for.
+#[derive(Debug, Default, Deserialize)]
+pub struct CandidatesQuery {
+    pub query: Option<String>,
+}
+
+/// A MusicBrainz release an admin may match an album to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReleaseCandidate {
+    pub release_id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<i64>,
+    pub country: Option<String>,
+    pub format: Option<String>,
+    pub track_count: Option<i64>,
+    pub release_type: Option<String>,
+    /// How well it matches the search, 0 to 100.
+    pub score: Option<i64>,
+    /// It holds as many tracks as the album.
+    pub same_track_count: bool,
+    /// The Cover Art Archive's address of its small front cover, which may answer 404.
+    pub cover_url: String,
+}
+
+/// What `GET /music/albums/{id}/metadata/candidates` answers: what was searched for, and the
+/// releases found, best first.
+#[derive(Debug, Serialize)]
+pub struct ReleaseCandidates {
+    pub query: String,
+    pub candidates: Vec<ReleaseCandidate>,
+}
+
+/// `PUT /music/albums/{id}/metadata_source`'s body.
+#[derive(Debug, Deserialize)]
+pub struct ReleaseChoice {
+    pub release_id: String,
+}
+
+/// The albums a bulk pass looks up: those of every library, or of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumPassScope {
+    All,
+    Library(i64),
+}
+
+/// How far a bulk pass got. An album deleted, or matched by an admin, while it ran is counted
+/// under none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct AlbumPassProgress {
+    /// The albums of its scope never matched, in libraries that aren't sensitive.
+    pub albums: usize,
+    /// Matched to the release its tags name, or to the one release a search found that has its
+    /// title, its artist and its track count.
+    pub matched: usize,
+    /// No release, or more than one, has its title, its artist and its track count.
+    pub unmatched: usize,
+    /// MusicBrainz couldn't be asked, or the match couldn't be stored.
+    pub failed: usize,
+}
+
+/// The bulk pass that runs now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunningAlbumPass {
+    pub scope: AlbumPassScope,
+    /// Unix seconds.
+    pub started_at: i64,
+    #[serde(flatten)]
+    pub progress: AlbumPassProgress,
+}
+
+/// How a bulk pass ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumPassOutcome {
+    /// It looked up every album in its scope.
+    Completed,
+    /// MusicBrainz failed five lookups in a row, so the pass stopped; the albums left count as
+    /// failed.
+    ProviderUnavailable,
+    /// It stopped early: the database couldn't be read, or it panicked.
+    Failed,
+}
+
+/// The last bulk pass that ended.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FinishedAlbumPass {
+    pub scope: AlbumPassScope,
+    /// Unix seconds.
+    pub started_at: i64,
+    /// Unix seconds.
+    pub finished_at: i64,
+    pub outcome: AlbumPassOutcome,
+    #[serde(flatten)]
+    pub progress: AlbumPassProgress,
+}
+
+/// What `GET /music/metadata/scan/status` answers: the bulk pass that runs, and the last one that
+/// ended.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AlbumPassStatus {
+    pub current: Option<RunningAlbumPass>,
+    pub last: Option<FinishedAlbumPass>,
 }

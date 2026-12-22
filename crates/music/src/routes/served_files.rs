@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::music_models::{MusicAlbum, MusicTrack};
+use crate::music_models::{MusicAlbum, MusicAlbumMetadata, MusicTrack};
 use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
@@ -16,21 +16,28 @@ use bookserver_core::{
     stream_reader::inside,
 };
 
-/// The cover file of the album `album_id`, once it lies inside the cover folder. An unknown
-/// album, one without a cover, and one whose cover lies elsewhere or is gone answer `not_found`.
+/// The cover file of the album `album_id` — its files', else MusicBrainz's — once it lies inside
+/// the cover folder. An unknown album, one without a cover, and one whose cover lies elsewhere or
+/// is gone answer `not_found`.
 pub async fn cover_file(
     db: Arc<Database>,
     covers: &Covers,
     album_id: i64,
 ) -> Result<PathBuf, AppErrors> {
-    let album = db
+    let name = db
         .read(move |conn| {
-            Ok(Database::get_entry_with_connection::<MusicAlbum>(
-                conn, album_id,
-            )?)
+            let album = Database::get_entry_with_connection::<MusicAlbum>(conn, album_id)?;
+            if album.cover_image.is_some() {
+                return Ok(album.cover_image);
+            }
+            match Database::get_entry_with_connection::<MusicAlbumMetadata>(conn, album_id) {
+                Ok(found) => Ok(found.cover_image),
+                Err(DatabaseError::EntryNotFound) => Ok(None),
+                Err(err) => Err(err.into()),
+            }
         })
         .await?;
-    let name = album.cover_image.ok_or(DatabaseError::EntryNotFound)?;
+    let name = name.ok_or(DatabaseError::EntryNotFound)?;
     Ok(inside(&covers.path_of(&name), &covers.folder)
         .await
         .ok_or(DatabaseError::EntryNotFound)?)

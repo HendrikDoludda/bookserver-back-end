@@ -1,6 +1,6 @@
 //! Music's HTTP handlers, served under `/api/v1/music`.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::SystemTime};
 
 use axum::{
     body::Body,
@@ -11,16 +11,20 @@ use axum::{
 
 use crate::{
     api_models::{
-        AlbumEntry, AlbumListQuery, ArtistAlbumsQuery, ArtistEntry, ArtistListQuery, PlaylistEntry,
-        PlaylistName, PlaylistTracks, SearchQuery, SearchResults, TrackEntry,
+        AlbumEntry, AlbumListQuery, AlbumPassStatus, ArtistAlbumsQuery, ArtistEntry,
+        ArtistListQuery, CandidatesQuery, PlaylistEntry, PlaylistName, PlaylistTracks,
+        ReleaseCandidates, ReleaseChoice, SearchQuery, SearchResults, TrackEntry,
     },
-    routes::{browse, playlists, search, served_files},
+    metadata::MusicMetadata,
+    routes::{browse, metadata, playlists, search, served_files},
 };
 use bookserver_core::{
     db::Database,
     error_types::AppErrors,
     models::WithId,
-    routes::api_caller::extractors::{AuthSession, JsonBody, PathParams, QueryParams},
+    routes::api_caller::extractors::{
+        AdminSession, AuthSession, JsonBody, PathParams, QueryParams,
+    },
     scanner::cover_image_retriever::Covers,
     stream_reader::serve_file,
 };
@@ -45,14 +49,14 @@ pub async fn get_library_artists(
 /// albums — by title unless `sort` is `artist`, `year` or `added`, `direction` `asc` or `desc`,
 /// every one unless `limit` asks for a page; 404 `not_found` for a library that holds no music.
 pub async fn get_library_albums(
-    _session: AuthSession,
+    session: AuthSession,
     State(db): State<Arc<Database>>,
     PathParams(library_id): PathParams<i64>,
     QueryParams(query): QueryParams<AlbumListQuery>,
 ) -> Result<Json<Vec<WithId<AlbumEntry>>>, AppErrors> {
     browse::music_library(Arc::clone(&db), library_id).await?;
     Ok(Json(
-        browse::albums_of_library(db, library_id, query).await?,
+        browse::albums_of_library(db, session.0.user_id, library_id, query).await?,
     ))
 }
 
@@ -60,13 +64,13 @@ pub async fn get_library_albums(
 /// of the library `library` alone when given, the oldest first; 404 `not_found` for an unknown
 /// artist, or a library that holds no music.
 pub async fn get_artist_albums(
-    _session: AuthSession,
+    session: AuthSession,
     State(db): State<Arc<Database>>,
     PathParams(artist_id): PathParams<i64>,
     QueryParams(query): QueryParams<ArtistAlbumsQuery>,
 ) -> Result<Json<Vec<WithId<AlbumEntry>>>, AppErrors> {
     Ok(Json(
-        browse::albums_of_artist(db, artist_id, query.library).await?,
+        browse::albums_of_artist(db, session.0.user_id, artist_id, query.library).await?,
     ))
 }
 
@@ -80,8 +84,8 @@ pub async fn get_album_tracks(
     Ok(Json(browse::tracks_of_album(db, album_id).await?))
 }
 
-/// `GET /api/v1/music/albums/{id}/cover`: the album's cover, with HTTP range support; 404
-/// `not_found` for an album without one.
+/// `GET /api/v1/music/albums/{id}/cover`: the album's cover — its files', else MusicBrainz's —
+/// with HTTP range support; 404 `not_found` for an album without one.
 pub async fn get_album_cover(
     _session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -109,11 +113,13 @@ pub async fn get_track_file(
 /// find, at most 50 each, best first; 400 `invalid_request` for a query of no or more than 200
 /// characters once trimmed.
 pub async fn search_music(
-    _session: AuthSession,
+    session: AuthSession,
     State(db): State<Arc<Database>>,
     QueryParams(query): QueryParams<SearchQuery>,
 ) -> Result<Json<SearchResults>, AppErrors> {
-    Ok(Json(search::search(db, &query.query).await?))
+    Ok(Json(
+        search::search(db, session.0.user_id, &query.query).await?,
+    ))
 }
 
 /// `GET /api/v1/music/playlists`: the caller's playlists by name, each with its track count and
@@ -182,6 +188,86 @@ pub async fn set_playlist_tracks(
     Ok(Json(
         playlists::set_tracks(db, session.0.user_id, id, body.tracks).await?,
     ))
+}
+
+/// `GET /api/v1/music/albums/{id}/metadata/candidates?query=` (admin): up to 10 MusicBrainz
+/// releases for the words of `query`, else for the album's title and artist, best first; 409
+/// `metadata_contact_missing` without a contact, 404 `not_found` for an unknown album, 409
+/// `sensitive_library` for one in a sensitive library, 400 `invalid_query` for a query of no or
+/// more than 200 characters once trimmed.
+pub async fn get_album_candidates(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(music): State<MusicMetadata>,
+    PathParams(album_id): PathParams<i64>,
+    QueryParams(query): QueryParams<CandidatesQuery>,
+) -> Result<Json<ReleaseCandidates>, AppErrors> {
+    let found = metadata::candidates(db, &music, album_id, query.query, SystemTime::now()).await?;
+    Ok(Json(found))
+}
+
+/// `PUT /api/v1/music/albums/{id}/metadata_source` with `{"release_id"}` (admin): the album
+/// matched to that release, answered as an admin's list shows it; 400 `invalid_external_id` for
+/// an id not in MusicBrainz's form, 404 `candidate_not_found` for one MusicBrainz doesn't know,
+/// otherwise as the candidates refuse.
+pub async fn choose_album_release(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(covers): State<Covers>,
+    State(music): State<MusicMetadata>,
+    PathParams(album_id): PathParams<i64>,
+    JsonBody(choice): JsonBody<ReleaseChoice>,
+) -> Result<Json<WithId<AlbumEntry>>, AppErrors> {
+    let now = SystemTime::now();
+    let entry = metadata::choose(db, &music, &covers, album_id, &choice.release_id, now).await?;
+    Ok(Json(entry))
+}
+
+/// `DELETE /api/v1/music/albums/{id}/metadata_source` (admin): the album's MusicBrainz match
+/// forgotten, the album answered as an admin's list shows it now; 404 `not_found` for an unknown
+/// album.
+pub async fn forget_album_release(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    PathParams(album_id): PathParams<i64>,
+) -> Result<Json<WithId<AlbumEntry>>, AppErrors> {
+    Ok(Json(metadata::forget(db, album_id).await?))
+}
+
+/// `POST /api/v1/music/metadata/scan` (admin): 202 with the status of the bulk pass started over
+/// every library; 409 `metadata_contact_missing` without a contact, `metadata_scan_in_progress`
+/// while a pass runs.
+pub async fn scan_all_albums(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(covers): State<Covers>,
+    State(music): State<MusicMetadata>,
+) -> Result<(StatusCode, Json<AlbumPassStatus>), AppErrors> {
+    let status = metadata::scan(db, &music, covers, None).await?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// `POST /api/v1/music/libraries/{id}/metadata/scan` (admin): as the pass over every library, over
+/// this one; 404 `not_found` for a library that holds no music, 409 `sensitive_library` for a
+/// sensitive one.
+pub async fn scan_library_albums(
+    _admin: AdminSession,
+    State(db): State<Arc<Database>>,
+    State(covers): State<Covers>,
+    State(music): State<MusicMetadata>,
+    PathParams(library_id): PathParams<i64>,
+) -> Result<(StatusCode, Json<AlbumPassStatus>), AppErrors> {
+    let status = metadata::scan(db, &music, covers, Some(library_id)).await?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// `GET /api/v1/music/metadata/scan/status` (admin): the bulk pass that runs, with how far it got,
+/// and the last one that ended.
+pub async fn album_scan_status(
+    _admin: AdminSession,
+    State(music): State<MusicMetadata>,
+) -> Json<AlbumPassStatus> {
+    Json(music.jobs.status())
 }
 
 #[cfg(test)]
@@ -339,22 +425,24 @@ mod tests {
                 {
                     "id": c.homogenic, "title": "Homogenic", "initial": "H",
                     "artist": {"id": c.bjork, "name": "Björk"}, "various_artists": false,
-                    "year": 1997, "track_count": 2, "duration_ms": 3000, "has_cover": true
+                    "year": 1997, "genres": null, "release_type": null, "track_count": 2,
+                    "duration_ms": 3000, "has_cover": true
                 },
                 {
                     "id": c.mix, "title": "Mix", "initial": "M", "artist": null,
-                    "various_artists": true, "year": 2001, "track_count": 2, "duration_ms": 30,
-                    "has_cover": false
+                    "various_artists": true, "year": 2001, "genres": null, "release_type": null,
+                    "track_count": 2, "duration_ms": 30, "has_cover": false
                 },
                 {
                     "id": c.solo, "title": "Solo", "initial": "S",
                     "artist": {"id": c.alpha, "name": "Alpha"}, "various_artists": false,
-                    "year": null, "track_count": 2, "duration_ms": 10, "has_cover": false
+                    "year": null, "genres": null, "release_type": null, "track_count": 2,
+                    "duration_ms": 10, "has_cover": false
                 },
                 {
                     "id": c.noise, "title": "Untitled noise", "initial": "U", "artist": null,
-                    "various_artists": false, "year": 1990, "track_count": 1, "duration_ms": 0,
-                    "has_cover": false
+                    "various_artists": false, "year": 1990, "genres": null, "release_type": null,
+                    "track_count": 1, "duration_ms": 0, "has_cover": false
                 },
             ])
         );

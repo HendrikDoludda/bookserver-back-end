@@ -6,14 +6,28 @@ use rusqlite::{
     Row,
 };
 
-use crate::models::{
-    Directory, EmailCode, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes, Sessions,
-    UserMetadata, UserSettings, TOTP,
+use crate::{
+    data_models::provider_model::CachedAnswer,
+    models::{
+        Directory, EmailCode, LibraryMetadata, LibraryType, LoginChallenge, RecoveryCodes,
+        Sessions, UserMetadata, UserSettings, TOTP,
+    },
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub trait FromRow: Sized {
     fn from_row(row: &Row) -> rusqlite::Result<Self>;
+}
+
+impl FromRow for CachedAnswer {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            provider: row.get("provider")?,
+            request_key: row.get("request_key")?,
+            response: row.get("response")?,
+            fetched_at: read_time(row, "fetched_at")?,
+        })
+    }
 }
 
 impl FromRow for Directory {

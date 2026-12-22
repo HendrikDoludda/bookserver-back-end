@@ -4,8 +4,26 @@
 
 use std::sync::{Arc, RwLock};
 
-use bookserver_core::error_types::ApplicationSetUpErrors;
+use axum::http::StatusCode;
 use serde::Serialize;
+use thiserror::Error;
+
+use crate::error_types::{ApplicationSetUpErrors, ModuleError};
+
+/// An admin setting the contact in the app.
+#[derive(Error, Debug)]
+pub enum ContactError {
+    #[error("A metadata contact is 1 to 200 printable ASCII characters")]
+    Invalid,
+}
+
+impl ModuleError for ContactError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            ContactError::Invalid => (StatusCode::BAD_REQUEST, "invalid_metadata_contact"),
+        }
+    }
+}
 
 /// Where the contact requests name comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -162,7 +180,7 @@ mod tests {
     #[test]
     fn with_both_set_the_open_library_contact_is_left_unread_and_that_is_logged() {
         let mut contact = None;
-        let logs = bookserver_core::test_support::capture_logs(|| {
+        let logs = crate::test_support::capture_logs(|| {
             contact = Some(contacts(
                 Some("new@example.org"),
                 Some("old\nbroken@example.org"),

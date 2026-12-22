@@ -760,9 +760,9 @@ mod tests {
         let now = convert_system_time_to_unix_time(SystemTime::now());
         temp.db
             .setup_new_transaction(|conn| {
-                db_metadata::keep(
+                bookserver_core::database_related_scripts::db_providers::keep(
                     conn,
-                    MetadataProvider::Wikidata,
+                    MetadataProvider::Wikidata.as_str(),
                     &old_key,
                     r#"[{"number":1,"article":"Philosopher's Stone"}]"#,
                     now,

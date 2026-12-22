@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::metadata::ReleaseId;
 use bookserver_audio::{is_disc_name, tags::AudioTags};
 use bookserver_core::{data_models::scan_model::relative_path, scanner::scan::match_key};
 
@@ -28,6 +29,8 @@ pub struct Described {
     pub genres: Option<String>,
     pub duration_ms: Option<i64>,
     pub year: Option<i64>,
+    /// Its release's MusicBrainz id, when its tags name one in the form MusicBrainz uses.
+    pub release_id: Option<ReleaseId>,
     /// Each once, in the tags' order.
     pub artists: Vec<String>,
     pub album: AlbumNamed,
@@ -78,6 +81,7 @@ pub fn describe(root: &Path, path: &Path, tags: Option<&AudioTags>) -> Described
             .length
             .and_then(|length| i64::try_from(length.as_millis()).ok()),
         year: tags.year.map(i64::from),
+        release_id: tags.release_id.as_deref().and_then(ReleaseId::parse),
         artists: names(&tags.track_artists),
         album: AlbumNamed {
             title: album_title,
@@ -164,6 +168,7 @@ mod tests {
             year: Some(1997),
             genres: strings(&["Electronic", "electronic", "Trip hop"]),
             length: Some(Duration::from_millis(255_123)),
+            release_id: Some("C2B6E1A4-1B4F-4C1E-9D4B-7B2C1E0F3A5D".to_string()),
             ..AudioTags::default()
         };
 
@@ -182,6 +187,7 @@ mod tests {
                 genres: Some("Electronic, Trip hop".to_string()),
                 duration_ms: Some(255_123),
                 year: Some(1997),
+                release_id: ReleaseId::parse("c2b6e1a4-1b4f-4c1e-9d4b-7b2c1e0f3a5d"),
                 artists: strings(&["Björk", "Mark Bell"]),
                 album: AlbumNamed {
                     title: "Homogenic".to_string(),
@@ -228,6 +234,18 @@ mod tests {
         assert_eq!(first.album, second.album);
         assert_eq!(in_root.album.match_key, "folder\u{1f}\u{1f}music");
         assert_eq!(root_itself.album.title, "CD1");
+    }
+
+    #[test]
+    fn a_release_id_not_in_musicbrainzs_form_is_dropped() {
+        let tags = AudioTags {
+            release_id: Some("not an id".to_string()),
+            ..AudioTags::default()
+        };
+
+        let described = describe(Path::new("/m"), Path::new("/m/a/1.mp3"), Some(&tags));
+
+        assert_eq!(described.release_id, None);
     }
 
     #[test]

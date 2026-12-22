@@ -82,6 +82,8 @@ pub struct AudioTags {
     pub genres: Vec<String>,
     pub comment: Option<String>,
     pub narrators: Vec<String>,
+    /// Its release's MusicBrainz id, as Picard writes it (`MUSICBRAINZ_ALBUMID`); unchecked.
+    pub release_id: Option<String>,
     /// Its front cover, else its first picture.
     pub picture: Option<Vec<u8>>,
     pub length: Option<Duration>,
@@ -160,6 +162,7 @@ pub fn read<R: Read + Seek>(reader: R, reading: Reading) -> Result<AudioTags, Au
         genres: all(tag, ItemKey::Genre),
         comment: first(tag, ItemKey::Comment),
         narrators: own.narrators,
+        release_id: first(tag, ItemKey::MusicBrainzReleaseId),
         picture: tag.and_then(|tag| cover(tag.pictures())),
         // lofty answers a length of zero for a file whose length it can't tell.
         length: Some(file.properties().duration()).filter(|length| !length.is_zero()),
@@ -412,6 +415,7 @@ mod tests {
                 genres: Vec::new(),
                 comment: Some("Spice.".to_string()),
                 narrators: vec!["Scott Brick".to_string(), "Simon Vance".to_string()],
+                release_id: None,
                 picture: Some(front),
                 length: Some(Duration::from_secs(1)),
                 chapters: Vec::new(),
@@ -533,6 +537,30 @@ mod tests {
             assert_eq!((tags.disc, tags.track), (Some(2), Some(3)), "{silence:?}");
             assert_eq!(tags.year, Some(1998), "{silence:?}");
             assert_eq!(tags.genres, ["Trip hop"], "{silence:?}");
+        }
+    }
+
+    #[test]
+    fn a_flac_an_mp3_and_an_m4b_state_the_release_id_picard_writes() {
+        let dir = TempDir::new();
+        let id = "f4d4f2a5-0c7e-4f5e-9f5b-1a2b3c4d5e6f";
+        for silence in [Silence::Flac, Silence::Mp3, Silence::M4b] {
+            let file = write_audio(
+                dir.path(),
+                &format!("{silence:?}"),
+                silence,
+                &Tagging {
+                    items: &[
+                        (ItemKey::AlbumTitle, "Homogenic"),
+                        (ItemKey::MusicBrainzReleaseId, id),
+                    ],
+                    ..Tagging::default()
+                },
+            );
+
+            let tags = read_at(&file, EVERYTHING).unwrap();
+
+            assert_eq!(tags.release_id.as_deref(), Some(id), "{silence:?}");
         }
     }
 

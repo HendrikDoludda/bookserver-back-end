@@ -1,5 +1,8 @@
-use crate::data_models::models::{
-    Directory, LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
+use crate::data_models::{
+    models::{
+        Directory, LibraryMetadata, RecoveryCodes, Sessions, UserMetadata, UserSettings, TOTP,
+    },
+    provider_model::CachedAnswer,
 };
 
 /// The table a model's rows live in, named once for every operation trait.
@@ -14,6 +17,10 @@ pub trait Keyed: Table {
 
 impl Table for Directory {
     const TABLE: &'static str = "directories";
+}
+
+impl Table for CachedAnswer {
+    const TABLE: &'static str = "metadata_cache";
 }
 
 impl Keyed for Directory {
@@ -83,6 +90,7 @@ mod tests {
             keyed::<UserSettings>(),
             keyed::<RecoveryCodes>(),
             keyed::<Sessions>(),
+            (CachedAnswer::TABLE, None),
         ]);
     }
 }

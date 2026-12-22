@@ -105,7 +105,7 @@ async fn run(
     };
     let listed = Arc::clone(&db)
         .transact(move |conn| {
-            db_metadata::delete_expired(conn, started)?;
+            bookserver_core::database_related_scripts::db_providers::delete_expired(conn, started)?;
             Ok(match mode {
                 BulkPassMode::FillGaps => (
                     db_metadata::unmatched_series(conn, library_id)?,
@@ -1581,7 +1581,13 @@ mod tests {
         temp.db
             .setup_new_transaction(move |conn| {
                 for (key, fetched_at) in [("expired", 1), ("fresh", now)] {
-                    db_metadata::keep(conn, MetadataProvider::AniList, key, "[]", fetched_at)?;
+                    bookserver_core::database_related_scripts::db_providers::keep(
+                        conn,
+                        MetadataProvider::AniList.as_str(),
+                        key,
+                        "[]",
+                        fetched_at,
+                    )?;
                 }
                 Ok(())
             })

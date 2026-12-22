@@ -52,7 +52,7 @@ pub async fn search(
     caller: Caller,
 ) -> Result<Vec<Candidate>, MetadataError> {
     let (status, body) = endpoint
-        .get_json_with_key("/series/", &[("name", query)], key, caller)
+        .get_json_with_key("/series/", &[("name", query)], key.as_str(), caller)
         .await?;
     if status != StatusCode::OK {
         return Err(endpoint.unavailable(format_args!("it answered a search with {status}")));
@@ -79,7 +79,7 @@ pub async fn fetch(
     // Checked before anything is sent: it becomes part of the path.
     let id = series_id(external_id).ok_or(MetadataError::InvalidExternalId)?;
     let (status, body) = endpoint
-        .get_json_with_key(&format!("/series/{id}/"), &[], key, caller)
+        .get_json_with_key(&format!("/series/{id}/"), &[], key.as_str(), caller)
         .await?;
     match status {
         StatusCode::OK => {}
@@ -112,7 +112,7 @@ pub async fn issues(
         let page = page.to_string();
         // Asked by number: the answer's `next` is an address, and the key goes only to one built here.
         let (status, body) = endpoint
-            .get_json_with_key(&path, &[("page", &page)], key, caller)
+            .get_json_with_key(&path, &[("page", &page)], key.as_str(), caller)
             .await?;
         match status {
             StatusCode::OK => {}
@@ -154,7 +154,7 @@ pub async fn issue(
         return Err(MetadataError::InvalidExternalId);
     }
     let (status, body) = endpoint
-        .get_json_with_key(&format!("/issue/{issue_id}/"), &[], key, caller)
+        .get_json_with_key(&format!("/issue/{issue_id}/"), &[], key.as_str(), caller)
         .await?;
     match status {
         StatusCode::OK => {}

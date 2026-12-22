@@ -27,6 +27,7 @@
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | Per-library permissions | Phase 2 | not started | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Music | Phase 2 | in progress | [117-music](features/117-music.md) |
+| Music metadata from MusicBrainz | Phase 2 | in progress | [126-music-metadata](features/126-music-metadata.md) |
 | Photo library | Phase 2 | blocked | [118-photo-library](features/118-photo-library.md) |
 | Music, audiobooks and photos from media servers | Phase 2 | blocked | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |

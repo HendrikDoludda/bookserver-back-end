@@ -1,20 +1,11 @@
 //! Books' test fixtures: book files, the providers' stand-in, and books' state and app.
 
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{fs, io::Write, path::PathBuf, sync::Arc, time::Duration};
 
-use axum::{
-    http::{HeaderName, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-    Router,
-};
-use serde_json::Value;
+use axum::Router;
 use zip::{write::SimpleFileOptions, ZipWriter};
+
+pub use bookserver_core::test_support::{ProviderStub, StubRequest};
 
 use crate::{
     book_module::{BooksModule, BooksState},
@@ -39,20 +30,24 @@ pub fn test_provider_keys() -> ProviderKeyCipher {
 /// Books' part of [`TempDatabase`].
 pub trait BooksDatabase {
     /// Books' state: [`TempDatabase::core_state`], its scan worker reading through books' scanner,
-    /// and metadata providers at a port nothing listens on — a test that looks something up gives
-    /// its own.
+    /// and metadata providers at a port nothing listens on, naming the core state's contact — a
+    /// test that looks something up gives its own.
     fn state(&self, mailer: Mailer) -> BooksState;
 }
 
 impl BooksDatabase for TempDatabase {
     fn state(&self, mailer: Mailer) -> BooksState {
+        let core = self.core_state_scanned_by(mailer, books_modules());
+        let nowhere = format!("http://127.0.0.1:{}", unused_port());
         BooksState {
-            core: self.core_state_scanned_by(mailer, books_modules()),
-            provider_keys: test_provider_keys(),
-            metadata: MetadataProviders::at(
-                &format!("http://127.0.0.1:{}", unused_port()),
+            metadata: MetadataProviders::sharing(
+                &nowhere,
+                &nowhere,
+                core.contact.clone(),
                 Duration::from_secs(5),
             ),
+            core,
+            provider_keys: test_provider_keys(),
             metadata_jobs: MetadataJobs::new(),
         }
     }
@@ -285,122 +280,4 @@ pub fn scanned_book(temp: &TempDatabase, series: i64, file_path: &str) {
             Ok(())
         })
         .unwrap();
-}
-
-/// A metadata provider's stand-in on a local port: it answers each request as its reply makes of
-/// it, and keeps each one in order.
-pub struct ProviderStub {
-    pub url: String,
-    requests: Arc<Mutex<Vec<StubRequest>>>,
-}
-
-/// One request a stub got.
-#[derive(Debug, Clone)]
-pub struct StubRequest {
-    /// Its path and query, as sent: `/search.json?title=Berserk`.
-    pub uri: String,
-    pub user_agent: Option<String>,
-    pub authorization: Option<String>,
-    pub accept_encoding: Option<String>,
-    /// Its JSON body; `null` for none, or one that isn't JSON.
-    pub body: Value,
-}
-
-/// The answer to a request; `None` never answers.
-type StubReply = Arc<dyn Fn(&StubRequest) -> Option<Response> + Send + Sync>;
-
-impl ProviderStub {
-    /// Answers every request `status`, with `headers` (names in lowercase) and `body`.
-    pub async fn answering(
-        status: StatusCode,
-        headers: &[(&'static str, &str)],
-        body: impl AsRef<[u8]>,
-    ) -> Self {
-        let headers: Vec<(HeaderName, HeaderValue)> = headers
-            .iter()
-            .map(|(name, value)| {
-                (
-                    HeaderName::from_static(name),
-                    HeaderValue::from_str(value).expect("a header value"),
-                )
-            })
-            .collect();
-        let body = body.as_ref().to_vec();
-        Self::start(Arc::new(move |_| {
-            let mut response = (status, body.clone()).into_response();
-            response.headers_mut().extend(headers.clone());
-            Some(response)
-        }))
-        .await
-    }
-
-    /// Answers each request with what `reply` makes of its JSON body (`null` for one that isn't
-    /// JSON).
-    pub async fn replying(reply: impl Fn(&Value) -> Response + Send + Sync + 'static) -> Self {
-        Self::start(Arc::new(move |request| Some(reply(&request.body)))).await
-    }
-
-    /// Answers each request with what `reply` makes of its path and query.
-    pub async fn routing(reply: impl Fn(&str) -> Response + Send + Sync + 'static) -> Self {
-        Self::start(Arc::new(move |request| Some(reply(&request.uri)))).await
-    }
-
-    /// Never answers: a request waits until the client gives up.
-    pub async fn silent() -> Self {
-        Self::start(Arc::new(|_| None)).await
-    }
-
-    /// The JSON body of each request so far, in order; `null` for one that wasn't JSON.
-    pub fn requests(&self) -> Vec<Value> {
-        self.seen()
-            .into_iter()
-            .map(|request| request.body)
-            .collect()
-    }
-
-    /// Each request so far, in order.
-    pub fn seen(&self) -> Vec<StubRequest> {
-        self.requests.lock().unwrap().clone()
-    }
-
-    async fn start(reply: StubReply) -> Self {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&requests);
-        let app = Router::new().fallback(move |request: axum::extract::Request| {
-            let reply = Arc::clone(&reply);
-            let kept = Arc::clone(&kept);
-            async move {
-                let (parts, body) = request.into_parts();
-                let header = |name| {
-                    parts
-                        .headers
-                        .get(name)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_string)
-                };
-                let body = axum::body::to_bytes(body, usize::MAX)
-                    .await
-                    .unwrap_or_default();
-                let request = StubRequest {
-                    uri: parts.uri.to_string(),
-                    user_agent: header(axum::http::header::USER_AGENT),
-                    authorization: header(axum::http::header::AUTHORIZATION),
-                    accept_encoding: header(axum::http::header::ACCEPT_ENCODING),
-                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
-                };
-                let answer = reply(&request);
-                kept.lock().unwrap().push(request);
-                match answer {
-                    Some(response) => response,
-                    None => std::future::pending::<Response>().await,
-                }
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind a local port");
-        let url = format!("http://{}", listener.local_addr().expect("read the port"));
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        ProviderStub { url, requests }
-    }
 }

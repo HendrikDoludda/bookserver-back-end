@@ -1,0 +1,22 @@
+# Music metadata from MusicBrainz
+
+State: in progress
+
+An album's year, genres, release type and cover from MusicBrainz and the Cover Art Archive, kept
+apart from what the files' tags say and shown only where the tags have none.
+
+## Build
+- [x] 4 h · Books' provider code moves to the core (`crates/core/src/providers/`), books' behaviour unchanged: the client and `Endpoint` — a provider named by a `&'static str` and an optional `KeyPlacement`, its errors a core `ProviderError` books' `MetadataError` converts from —, `Caller`, `RateLimit`, `Contact` with `get_metadata_contact` and `checked_contact`, the `GET`/`PUT`/`DELETE /metadata/contact` routes — same path and answers, served with books switched off —, the `metadata_cache` reads and writes with `cached`, `CoverHost` and `FetchedCover`, and `ProviderStub` into the core's `test-support`; `Endpoint` can count a 503 as throttling [BE]
+- [x] 1 h · The shared audio code reads a track's MusicBrainz release id (`MUSICBRAINZ_ALBUMID` and its ID3 and MP4 forms); the scan stores it on the album — `music_albums.tagged_release_id` — while the album has none [BE]
+- [x] 1 h · Music's migration: `music_albums.tagged_release_id`, and `music_album_metadata` — album (deleted with it), release id, year, genres, release type, cover, score 0–100, matched by `admin` or `auto` (the pass), when — written only by matching [DB]
+- [x] 3 h · MusicBrainz client: release search — a constant Lucene query, the tags' title and artist only as quoted phrases with `"` and `\` escaped — and a release looked up by an id checked as a UUID, with its artists, release group, genres and media; requests 1.1 s apart, a 503 deferring the next by its `Retry-After`, else 60 s; the admin's contact in every User-Agent, a lookup without one refused with 409 `metadata_contact_missing`; answers kept 30 days through `cached` [BE]
+- [x] 1.5 h · A release's cover from `coverartarchive.org/release/{id}/front-500`, following at most 3 redirects, each HTTPS to `coverartarchive.org`, `archive.org` or a host under it, anything else refused and logged; up to 10 MB and read by `Picture::read`, written through `Covers`, kept by the full scan's clean-up; `GET /music/albums/{id}/cover` serves the files' cover, else this one [BE]
+- [x] 1 h · An album's answer: `year` the tags', else MusicBrainz's — the year sort with it —, `genres`, `release_type`, `has_cover` for either cover; for an admin also how it was matched and its score [BE]
+- [x] 3 h · An admin's lookup: `GET /music/albums/{id}/metadata/candidates?query=` — up to 10 releases with title, artist, year, country, format, track count and whether it is the album's, release type, score and a cover address the server builds —; `PUT /music/albums/{id}/metadata_source` `{release_id}` stores the release and its cover; `DELETE` forgets them; an album of a sensitive library answers 409 `sensitive_library` [BE]
+- [x] 3 h · Bulk pass, started by an admin for all music libraries or one, in the background and one at a time, its status readable: only albums never matched, of libraries that aren't sensitive; a release id from the tags looked up directly, else only a single search hit with the album's folded title, its main artist — "Various Artists" for a various-artists album — and its track count stored; five failures in a row end it `provider_unavailable`; 409 before it starts without a contact [BE]
+- [x] 0.5 h · Texts for the lookup, the pass, `metadata_contact_missing` and `sensitive_library`, English and German, and the contact's texts naming MusicBrainz; `ApiVersions::SERVED.current` raised [BE]
+- [x] 3 h · The app: Find details on MusicBrainz and Forget MusicBrainz details in the album screen's menu for admins, the candidates screen, MusicBrainz's type and genres on the album screen with its credit, music's pass started from Online sources with its progress, Online sources and the contact reachable with books switched off; `apiVersion` 16 [FE]
+- [ ] 1 h · Check by hand against MusicBrainz: a Picard-tagged album matched by its id, an untagged one by search, its cover from the archive, the pass over a real library, the 409 without a contact
+
+## Open decisions
+- [ ] The bulk pass stores none of several hits that share the album's title, artist and track count — common for a popular album's many pressings. Take the best-scored hit when all of them are one release group? — blocks: a follow-up task to the bulk pass

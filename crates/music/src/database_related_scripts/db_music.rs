@@ -1,7 +1,7 @@
 //! Music's queries the generic operations can't express: a track's artists in order, the albums
 //! and artists nothing names any more, the cover files albums name, what music's lists show — the
-//! albums of a library, each album's main artists and tallies, and an artist's albums — and a
-//! playlist's tracks in order.
+//! albums of a library, each album's main artists and tallies, and an artist's albums — a
+//! playlist's tracks in order, and which albums may be looked up on MusicBrainz.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -129,10 +129,13 @@ pub fn remove_emptied(
     Ok(())
 }
 
-/// Every cover file an album names.
+/// Every cover file an album names: its files' own, and MusicBrainz's.
 pub fn cover_names(conn: &Connection) -> Result<HashSet<String>, DatabaseError> {
     let mut statement = conn
-        .prepare("SELECT cover_image FROM music_albums WHERE cover_image IS NOT NULL")
+        .prepare(
+            "SELECT cover_image FROM music_albums WHERE cover_image IS NOT NULL \
+             UNION SELECT cover_image FROM music_album_metadata WHERE cover_image IS NOT NULL",
+        )
         .map_err(logged(
             "reading",
             "music_albums",
@@ -377,6 +380,42 @@ pub fn playlist_tallies(
     Ok(tallies.into_iter().collect())
 }
 
+/// Whether a library the album `album_id` lies in is sensitive.
+pub fn album_is_sensitive(conn: &Connection, album_id: i64) -> Result<bool, DatabaseError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM music_albums AS albums \
+         JOIN directories ON directories.id = albums.directory_id \
+         JOIN library ON library.id = directories.library_id \
+         WHERE albums.id = ?1 AND library.is_sensitive)",
+        [album_id],
+        |row| row.get(0),
+    )
+    .map_err(logged(
+        "reading",
+        "music_albums",
+        DatabaseError::QueryFailure,
+    ))
+}
+
+/// The albums never matched to a MusicBrainz release, of the library `library_id` — of every
+/// library when `None` — leaving out those in a sensitive library or in none, by id.
+pub fn unmatched_albums(
+    conn: &Connection,
+    library_id: Option<i64>,
+) -> Result<Vec<i64>, DatabaseError> {
+    rows(
+        conn,
+        "SELECT albums.id FROM music_albums AS albums \
+         JOIN directories ON directories.id = albums.directory_id \
+         JOIN library ON library.id = directories.library_id \
+         WHERE NOT library.is_sensitive AND (?1 IS NULL OR library.id = ?1) \
+         AND NOT EXISTS (SELECT 1 FROM music_album_metadata WHERE album_id = albums.id) \
+         ORDER BY albums.id",
+        [library_id],
+        |row| row.get(0),
+    )
+}
+
 /// One numbered placeholder per value: `?1, ?2, ?3`.
 pub(crate) fn placeholders(count: usize) -> String {
     (1..=count)
@@ -410,14 +449,11 @@ pub(crate) fn rows<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::music_module::MusicModule;
-    use bookserver_core::{modules::Modules, test_support::migrated_with};
+    use bookserver_core::test_support::migrated_with;
 
     fn music_database() -> Connection {
-        migrated_with(&Modules::new(vec![Arc::new(MusicModule)]).unwrap())
+        migrated_with(&crate::test_support::music_modules())
     }
 
     fn insert(conn: &Connection, statement: &str, values: impl rusqlite::Params) -> i64 {
@@ -539,6 +575,88 @@ mod tests {
             cover_names(&conn).unwrap(),
             HashSet::from(["1.jpg".to_string(), "2.png".to_string()])
         );
+    }
+
+    #[test]
+    fn musicbrainzs_covers_are_cover_names_too() {
+        let conn = music_database();
+        let music = directory(&conn, "/music");
+        let own = album(&conn, music, "own", None);
+        conn.execute(
+            "UPDATE music_albums SET cover_image = 'own.jpg' WHERE id = ?1",
+            [own],
+        )
+        .unwrap();
+        for (title, cover) in [("matched", Some("mb.jpg")), ("bare", None)] {
+            let id = album(&conn, music, title, None);
+            conn.execute(
+                "INSERT INTO music_album_metadata (album_id, release_id, cover_image, score, \
+                 matched_by, matched_at) VALUES (?1, 'r', ?2, 100, 'admin', 0)",
+                params![id, cover],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            cover_names(&conn).unwrap(),
+            HashSet::from(["own.jpg".to_string(), "mb.jpg".to_string()])
+        );
+    }
+
+    /// A library `name`, sensitive or not, holding a directory at `path`: answers the directory.
+    fn library_directory(conn: &Connection, path: &str, sensitive: bool) -> (i64, i64) {
+        let library = insert(
+            conn,
+            "INSERT INTO library (library_name, library_type, is_sensitive) \
+             VALUES (?1, 'music', ?2)",
+            params![path, sensitive],
+        );
+        let directory = insert(
+            conn,
+            "INSERT INTO directories (path, library_id) VALUES (?1, ?2)",
+            params![path, library],
+        );
+        (library, directory)
+    }
+
+    #[test]
+    fn an_album_is_sensitive_when_its_library_is() {
+        let conn = music_database();
+        let (_, open) = library_directory(&conn, "/open", false);
+        let (_, hidden) = library_directory(&conn, "/hidden", true);
+        let loose = directory(&conn, "/loose");
+        let [in_open, in_hidden, in_none] =
+            [open, hidden, loose].map(|directory_id| album(&conn, directory_id, "a", None));
+
+        assert!(!album_is_sensitive(&conn, in_open).unwrap());
+        assert!(album_is_sensitive(&conn, in_hidden).unwrap());
+        assert!(!album_is_sensitive(&conn, in_none).unwrap());
+        assert!(!album_is_sensitive(&conn, 404).unwrap());
+    }
+
+    #[test]
+    fn the_unmatched_albums_leave_out_matched_ones_and_those_of_a_sensitive_library_or_none() {
+        let conn = music_database();
+        let (first, first_directory) = library_directory(&conn, "/first", false);
+        let (second, second_directory) = library_directory(&conn, "/second", false);
+        let (hidden, hidden_directory) = library_directory(&conn, "/hidden", true);
+        let loose = directory(&conn, "/loose");
+        let a = album(&conn, first_directory, "a", None);
+        let matched = album(&conn, first_directory, "matched", None);
+        let b = album(&conn, second_directory, "b", None);
+        album(&conn, hidden_directory, "hidden", None);
+        album(&conn, loose, "loose", None);
+        conn.execute(
+            "INSERT INTO music_album_metadata (album_id, release_id, score, matched_by, \
+             matched_at) VALUES (?1, 'r', 100, 'auto', 0)",
+            [matched],
+        )
+        .unwrap();
+
+        assert_eq!(unmatched_albums(&conn, None).unwrap(), [a, b]);
+        assert_eq!(unmatched_albums(&conn, Some(first)).unwrap(), [a]);
+        assert_eq!(unmatched_albums(&conn, Some(second)).unwrap(), [b]);
+        assert!(unmatched_albums(&conn, Some(hidden)).unwrap().is_empty());
     }
 
     #[test]

@@ -1,21 +1,28 @@
 //! The music module: the libraries of music, their tracks, albums and artists read by its
-//! scanner, and the routes that list, find and stream them.
+//! scanner, the routes that list, find and stream them, and what MusicBrainz states of an album.
 
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use axum::{
-    routing::{get, patch},
+    extract::FromRef,
+    routing::{get, patch, post, put},
     Router,
 };
 use rusqlite::Connection;
 
 use crate::{
     database_related_scripts::db_music,
+    metadata::MusicMetadata,
     music_models::{MusicAlbum, MusicAlbumColumns, MusicTrack, MusicTrackColumns},
     routes::api_caller::{
-        create_playlist, delete_playlist, get_album_cover, get_album_tracks, get_artist_albums,
-        get_library_albums, get_library_artists, get_playlist_tracks, get_playlists,
-        get_track_file, rename_playlist, search_music, set_playlist_tracks,
+        album_scan_status, choose_album_release, create_playlist, delete_playlist,
+        forget_album_release, get_album_candidates, get_album_cover, get_album_tracks,
+        get_artist_albums, get_library_albums, get_library_artists, get_playlist_tracks,
+        get_playlists, get_track_file, rename_playlist, scan_all_albums, scan_library_albums,
+        search_music, set_playlist_tracks,
     },
     scanner::music_scanner,
 };
@@ -38,7 +45,40 @@ use bookserver_core::{
 };
 
 /// Music's part of the server.
-pub struct MusicModule;
+pub struct MusicModule {
+    metadata: MusicMetadata,
+}
+
+impl MusicModule {
+    pub fn new(metadata: MusicMetadata) -> Self {
+        MusicModule { metadata }
+    }
+}
+
+/// The state of music's routes: the core's parts and music's own.
+#[derive(Clone)]
+pub struct MusicState {
+    pub core: CoreState,
+    pub metadata: MusicMetadata,
+}
+
+impl FromRef<MusicState> for Arc<Database> {
+    fn from_ref(state: &MusicState) -> Self {
+        Arc::clone(&state.core.db)
+    }
+}
+
+impl FromRef<MusicState> for Covers {
+    fn from_ref(state: &MusicState) -> Self {
+        state.core.covers.clone()
+    }
+}
+
+impl FromRef<MusicState> for MusicMetadata {
+    fn from_ref(state: &MusicState) -> Self {
+        state.metadata.clone()
+    }
+}
 
 /// Music's migrations, numbered from 1; an applied one is never edited.
 const MIGRATIONS: &[Migration] = &[
@@ -60,16 +100,33 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0003_search.sql"),
         step: None,
     },
+    Migration {
+        version: 4,
+        name: "metadata",
+        sql: include_str!("../migrations/0004_metadata.sql"),
+        step: None,
+    },
 ];
 
 /// Music's routes, as the core nests them under `/api/v1/music`.
-fn music_routes() -> Router<CoreState> {
+fn music_routes() -> Router<MusicState> {
     Router::new()
         .route("/libraries/{id}/artists", get(get_library_artists))
         .route("/libraries/{id}/albums", get(get_library_albums))
+        .route("/libraries/{id}/metadata/scan", post(scan_library_albums))
         .route("/artists/{id}/albums", get(get_artist_albums))
         .route("/albums/{id}/tracks", get(get_album_tracks))
         .route("/albums/{id}/cover", get(get_album_cover))
+        .route(
+            "/albums/{id}/metadata/candidates",
+            get(get_album_candidates),
+        )
+        .route(
+            "/albums/{id}/metadata_source",
+            put(choose_album_release).delete(forget_album_release),
+        )
+        .route("/metadata/scan", post(scan_all_albums))
+        .route("/metadata/scan/status", get(album_scan_status))
         .route("/tracks/{id}/file", get(get_track_file))
         .route("/search", get(search_music))
         .route("/playlists", get(get_playlists).post(create_playlist))
@@ -93,7 +150,10 @@ impl Module for MusicModule {
     }
 
     fn router(&self, core: &CoreState) -> Router {
-        music_routes().with_state(core.clone())
+        music_routes().with_state(MusicState {
+            core: core.clone(),
+            metadata: self.metadata.clone(),
+        })
     }
 
     fn scanner(&self) -> Option<&dyn Scanner> {
@@ -144,33 +204,33 @@ impl Scanner for MusicModule {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use bookserver_core::{
-        modules::Modules,
-        test_support::{insert_user, migrated_with},
-    };
+    use bookserver_core::test_support::{insert_user, migrated_with};
     use rusqlite::{params, Connection};
 
     use super::*;
+    use crate::test_support::music_module;
 
     #[test]
     fn music_owns_music_libraries_alone_and_brings_migrations_and_a_scanner() {
-        let modules = Modules::new(vec![Arc::new(MusicModule)]).unwrap();
+        let modules = crate::test_support::music_modules();
 
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());
             let expected = (library_type == LibraryType::Music).then_some(ModuleId::Music);
             assert_eq!(owner, expected, "{library_type:?}");
         }
-        assert!(MusicModule.scanner().is_some());
-        let versions: Vec<i64> = MusicModule.migrations().iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3]);
+        assert!(music_module().scanner().is_some());
+        let versions: Vec<i64> = music_module()
+            .migrations()
+            .iter()
+            .map(|m| m.version)
+            .collect();
+        assert_eq!(versions, [1, 2, 3, 4]);
     }
 
     /// A database migrated with the core's and music's migrations, foreign keys on.
     fn music_database() -> Connection {
-        migrated_with(&Modules::new(vec![Arc::new(MusicModule)]).unwrap())
+        migrated_with(&crate::test_support::music_modules())
     }
 
     fn insert_directory(conn: &Connection, path: &str) -> i64 {
@@ -242,6 +302,7 @@ mod tests {
             "music_track_artists",
             "music_playlists",
             "music_playlist_entries",
+            "music_album_metadata",
             "music_artists_fts",
             "music_albums_fts",
             "music_tracks_fts",
@@ -260,7 +321,7 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         let music = |version| ("music".to_string(), version);
-        assert_eq!(recorded, [music(1), music(2), music(3)]);
+        assert_eq!(recorded, [music(1), music(2), music(3), music(4)]);
     }
 
     #[test]
@@ -499,7 +560,7 @@ mod tests {
         add_entry(&conn, playlist, 0, track).unwrap();
         add_entry(&conn, playlist, 1, other_track).unwrap();
 
-        MusicModule.removing_directory(&conn, removed).unwrap();
+        music_module().removing_directory(&conn, removed).unwrap();
 
         assert_eq!(ids(&conn, "music_tracks"), [other_track]);
         assert_eq!(ids(&conn, "music_albums"), [other_album]);
@@ -515,7 +576,7 @@ mod tests {
         let empty = insert_directory(&conn, "/elsewhere");
         insert_artist(&conn, "Unnamed");
 
-        MusicModule.removing_directory(&conn, empty).unwrap();
+        music_module().removing_directory(&conn, empty).unwrap();
 
         assert_eq!(ids(&conn, "music_tracks"), tracks);
         assert_eq!(count(&conn, "music_albums"), 1);

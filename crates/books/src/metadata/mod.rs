@@ -6,9 +6,6 @@ mod answer;
 mod authors;
 pub mod bulk_pass;
 mod comicvine;
-pub mod contact;
-mod cover;
-mod http;
 mod mangadex;
 mod mangaupdates;
 pub mod merge;
@@ -17,7 +14,6 @@ mod metron;
 mod openlibrary;
 pub(crate) mod plain_text;
 pub mod provider_keys;
-mod rate_limit;
 pub mod volumes;
 mod wikidata;
 
@@ -28,6 +24,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+pub use bookserver_core::providers::{
+    cache::Kept,
+    contact,
+    http::{self, Caller, KeyPlacement},
+};
+
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -36,20 +38,16 @@ use crate::{
     book_models::BookSeriesMetadata,
     database_related_scripts::{db_books, db_metadata},
 };
-use bookserver_core::scanner::scan::match_key;
-use bookserver_core::{
-    db::{convert_system_time_to_unix_time, Database},
-    error_types::AppErrors,
-    models::LibraryType,
+use bookserver_core::providers::{
+    cache,
+    cover::{CoverHost, FetchedCover},
+    http::Endpoint,
 };
+use bookserver_core::scanner::scan::match_key;
+use bookserver_core::{db::Database, error_types::AppErrors, models::LibraryType};
 use contact::Contact;
-use cover::{CoverHost, FetchedCover};
-use http::Endpoint;
 use provider_keys::{ProviderKey, ProviderKeyCipher, SealedKey};
 use volumes::{VolumeDetails, VolumesWanted};
-
-/// An admin's request answers within this, waited or not; an app gives up not much later.
-const ADMIN_WAIT: Duration = Duration::from_secs(10);
 
 /// An online source of series metadata, stored and sent under its name (`as_str`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -62,15 +60,6 @@ pub enum MetadataProvider {
     ComicVine,
     OpenLibrary,
     Wikidata,
-}
-
-/// Where a provider that answers only with a key takes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyPlacement {
-    /// `Authorization: Bearer <key>`.
-    Bearer,
-    /// A query parameter of this name.
-    Query(&'static str),
 }
 
 impl MetadataProvider {
@@ -469,22 +458,24 @@ fn loose_key(key: &str) -> String {
         .collect()
 }
 
-/// Who waits for a provider's turn, which says how long.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// An admin's request: it waits at most `ADMIN_WAIT`, else answers `RateLimited`.
-    Admin,
-    /// The bulk pass: it waits as long as the provider asks.
-    BulkPass,
+/// `provider`'s endpoint at `url`, its requests at least `interval` apart, taking its key where
+/// the provider does.
+fn provider_endpoint(
+    provider: MetadataProvider,
+    url: &str,
+    client: reqwest::Client,
+    interval: Duration,
+) -> Endpoint {
+    let endpoint = Endpoint::new(provider.as_str(), url, client, interval);
+    match provider.key_placement() {
+        Some(placement) => endpoint.taking_key(placement),
+        None => endpoint,
+    }
 }
 
-impl Caller {
-    fn max_wait(self) -> Option<Duration> {
-        match self {
-            Caller::Admin => Some(ADMIN_WAIT),
-            Caller::BulkPass => None,
-        }
-    }
+/// `provider`'s covers, fetched from `origin` with `client`.
+fn provider_covers(provider: MetadataProvider, origin: &str, client: reqwest::Client) -> CoverHost {
+    CoverHost::new(provider.as_str(), origin, client)
 }
 
 /// Every provider and its image host, reached through one HTTP client, each provider at its own
@@ -524,7 +515,7 @@ impl MetadataProviders {
     /// only with one opened through `keys`.
     pub fn new(contact: Contact, keys: ProviderKeyCipher) -> reqwest::Result<Self> {
         let client = http::client(http::TIMEOUT)?;
-        let wikidata = Endpoint::new(
+        let wikidata = provider_endpoint(
             MetadataProvider::Wikidata,
             wikidata::URL,
             client.clone(),
@@ -532,76 +523,76 @@ impl MetadataProviders {
         )
         .with_contact(&contact, wikidata::INTERVAL_WITH_CONTACT);
         Ok(MetadataProviders {
-            anilist: Endpoint::new(
+            anilist: provider_endpoint(
                 MetadataProvider::AniList,
                 anilist::URL,
                 client.clone(),
                 anilist::INTERVAL,
             ),
-            anilist_covers: CoverHost::new(
+            anilist_covers: provider_covers(
                 MetadataProvider::AniList,
                 anilist::COVER_ORIGIN,
                 client.clone(),
             ),
-            mangadex: Endpoint::new(
+            mangadex: provider_endpoint(
                 MetadataProvider::MangaDex,
                 mangadex::URL,
                 client.clone(),
                 mangadex::INTERVAL,
             ),
-            mangadex_covers: CoverHost::new(
+            mangadex_covers: provider_covers(
                 MetadataProvider::MangaDex,
                 mangadex::COVER_ORIGIN,
                 client.clone(),
             ),
-            mangaupdates: Endpoint::new(
+            mangaupdates: provider_endpoint(
                 MetadataProvider::MangaUpdates,
                 mangaupdates::URL,
                 client.clone(),
                 mangaupdates::INTERVAL,
             ),
-            mangaupdates_covers: CoverHost::new(
+            mangaupdates_covers: provider_covers(
                 MetadataProvider::MangaUpdates,
                 mangaupdates::COVER_ORIGIN,
                 client.clone(),
             ),
-            metron: Endpoint::new(
+            metron: provider_endpoint(
                 MetadataProvider::Metron,
                 metron::URL,
                 client.clone(),
                 metron::INTERVAL,
             ),
-            comicvine_search: Endpoint::new(
+            comicvine_search: provider_endpoint(
                 MetadataProvider::ComicVine,
                 comicvine::URL,
                 client.clone(),
                 comicvine::INTERVAL,
             ),
-            comicvine_volumes: Endpoint::new(
+            comicvine_volumes: provider_endpoint(
                 MetadataProvider::ComicVine,
                 comicvine::URL,
                 client.clone(),
                 comicvine::INTERVAL,
             ),
-            comicvine_issues: Endpoint::new(
+            comicvine_issues: provider_endpoint(
                 MetadataProvider::ComicVine,
                 comicvine::URL,
                 client.clone(),
                 comicvine::INTERVAL,
             ),
-            comicvine_covers: CoverHost::new(
+            comicvine_covers: provider_covers(
                 MetadataProvider::ComicVine,
                 comicvine::COVER_ORIGIN,
                 client.clone(),
             ),
-            openlibrary: Endpoint::new(
+            openlibrary: provider_endpoint(
                 MetadataProvider::OpenLibrary,
                 openlibrary::URL,
                 client.clone(),
                 openlibrary::INTERVAL,
             )
             .with_contact(&contact, openlibrary::INTERVAL_WITH_CONTACT),
-            openlibrary_covers: CoverHost::new(
+            openlibrary_covers: provider_covers(
                 MetadataProvider::OpenLibrary,
                 openlibrary::COVER_ORIGIN,
                 client,
@@ -640,10 +631,20 @@ impl MetadataProviders {
         contact: Option<&str>,
         timeout: Duration,
     ) -> Self {
+        Self::sharing(
+            url,
+            cover_origin,
+            Contact::new(contact.map(str::to_string), None),
+            timeout,
+        )
+    }
+
+    /// As `at_with`, naming `contact` — the core state's, so the core's route changes it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sharing(url: &str, cover_origin: &str, contact: Contact, timeout: Duration) -> Self {
         let client = http::client(timeout).expect("build the HTTP client");
-        let endpoint = |provider| Endpoint::new(provider, url, client.clone(), Duration::ZERO);
-        let covers = |provider| CoverHost::new(provider, cover_origin, client.clone());
-        let contact = Contact::new(contact.map(str::to_string), None);
+        let endpoint = |provider| provider_endpoint(provider, url, client.clone(), Duration::ZERO);
+        let covers = |provider| provider_covers(provider, cover_origin, client.clone());
         let wikidata = endpoint(MetadataProvider::Wikidata).with_contact(&contact, Duration::ZERO);
         MetadataProviders {
             anilist: endpoint(MetadataProvider::AniList),
@@ -1116,17 +1117,8 @@ fn request_key(series: &ClearedSeries, kind: &str, detail: &str) -> String {
     format!("{kind}@{ANSWER_VERSION}{adult}{types}:{detail}")
 }
 
-/// Whether a lookup may be answered from what its provider answered within the last 30 days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kept {
-    /// A kept answer is used; the provider is asked only when there is none.
-    Use,
-    /// The provider is asked, and its answer replaces the kept one.
-    Refresh,
-}
-
 /// The answer `provider` gave to `key` within 30 days before `now`, when `kept` allows; else
-/// `ask`'s, which is kept. A failure isn't kept, so the next lookup asks again.
+/// `ask`'s, which is kept (`bookserver_core::providers::cache`).
 async fn cached<T>(
     db: &Arc<Database>,
     provider: MetadataProvider,
@@ -1138,7 +1130,7 @@ async fn cached<T>(
 where
     T: Serialize + DeserializeOwned,
 {
-    Ok(kept_or_asked(db, provider, key, now, kept, ask).await?.0)
+    cache::cached(db, provider.as_str(), key, now, kept, ask).await
 }
 
 /// As [`cached`], with whether the provider was asked: `false` for a kept answer.
@@ -1153,46 +1145,15 @@ async fn kept_or_asked<T>(
 where
     T: Serialize + DeserializeOwned,
 {
-    let now = convert_system_time_to_unix_time(now);
-    let read_key = key.clone();
-    let kept = match kept {
-        Kept::Use => {
-            Arc::clone(db)
-                .read(move |conn| Ok(db_metadata::fresh(conn, provider, &read_key, now)?))
-                .await?
-        }
-        Kept::Refresh => None,
-    };
-    if let Some(json) = kept {
-        match serde_json::from_str(&json) {
-            Ok(answer) => return Ok((answer, false)),
-            // Kept by an older version, whose answers had another shape.
-            Err(err) => tracing::warn!(
-                "The kept answer to {key} can't be read, so it is asked again: {err}"
-            ),
-        }
-    }
-
-    let answer = ask.await?;
-    match serde_json::to_string(&answer) {
-        Ok(json) => {
-            Arc::clone(db)
-                .transact(move |conn| Ok(db_metadata::keep(conn, provider, &key, &json, now)?))
-                .await?
-        }
-        Err(err) => tracing::error!("The answer to {key} can't be kept: {err}"),
-    }
-    Ok((answer, true))
+    cache::kept_or_asked(db, provider.as_str(), key, now, kept, ask).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        database_related_scripts::db_metadata::LIFETIME_SECONDS,
-        test_support::{test_provider_keys, ProviderStub},
-    };
+    use crate::test_support::{test_provider_keys, ProviderStub};
     use axum::http::StatusCode;
+    use bookserver_core::database_related_scripts::db_providers::{self, LIFETIME_SECONDS};
     use bookserver_core::{
         error_types::DatabaseError,
         test_support::{memory_connection, module_error, TempDatabase},
@@ -1979,9 +1940,9 @@ mod tests {
         let older = serde_json::to_string(&vec![titled("Kept earlier", &[])]).unwrap();
         temp.db
             .setup_new_transaction(move |conn| {
-                Ok(db_metadata::keep(
+                Ok(db_providers::keep(
                     conn,
-                    MetadataProvider::AniList,
+                    MetadataProvider::AniList.as_str(),
                     "search@2:berserk",
                     &older,
                     T as i64,
@@ -2145,9 +2106,9 @@ mod tests {
         let berserk = cleared_in(&temp, false);
         temp.db
             .setup_new_transaction(|conn| {
-                Ok(db_metadata::keep(
+                Ok(db_providers::keep(
                     conn,
-                    MetadataProvider::AniList,
+                    MetadataProvider::AniList.as_str(),
                     "search@2:berserk",
                     r#"[{"id":"an older shape"}]"#,
                     T as i64,
@@ -2189,9 +2150,9 @@ mod tests {
                 let older = r#"[{"external_id":"30002","title":"Berserk","alternative_titles":[],
                     "start_year":null,"end_year":null,"description":null,"cover_url":null,
                     "authors":[],"tags":[]}]"#;
-                Ok(db_metadata::keep(
+                Ok(db_providers::keep(
                     conn,
-                    MetadataProvider::AniList,
+                    MetadataProvider::AniList.as_str(),
                     "search:berserk",
                     older,
                     T as i64,

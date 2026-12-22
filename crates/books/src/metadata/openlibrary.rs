@@ -336,7 +336,7 @@ mod tests {
 
     fn endpoint(stub: &ProviderStub) -> Endpoint {
         Endpoint::new(
-            MetadataProvider::OpenLibrary,
+            MetadataProvider::OpenLibrary.as_str(),
             &stub.url,
             client(Duration::from_secs(5)).unwrap(),
             Duration::ZERO,

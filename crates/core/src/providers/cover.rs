@@ -2,21 +2,37 @@
 //! cover folder.
 
 use imagesize::ImageType;
-use reqwest::{Client, Url};
+use reqwest::{Client, Response, Url};
+use thiserror::Error;
 
-use super::{http, MetadataProvider};
-use crate::book_errors::FetchedCoverError;
-use bookserver_core::scanner::cover_image_retriever::{Covers, NamingGuard};
+use super::http;
+use crate::scanner::cover_image_retriever::{Covers, NamingGuard};
 
 /// Far above AniList's largest covers (some 600 kB), so a host gone wrong can't fill the
 /// server's memory.
 pub const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 
+/// Why a provider's cover wasn't fetched. Only logged: the entry is merged without it.
+#[derive(Error, Debug)]
+pub enum FetchedCoverError {
+    #[error("its address isn't an https one on the provider's image host")]
+    OffImageHost,
+    #[error("the request failed: {0}")]
+    RequestFailed(String),
+    #[error("the image host answered {0}")]
+    Status(u16),
+    #[error("it is larger than a cover may be")]
+    TooLarge,
+    #[error("it is no JPEG, PNG or WebP")]
+    NotAPicture,
+}
+
 /// Where one provider's covers are fetched from: every cover address must have the scheme, host
 /// and port of `origin`.
 #[derive(Debug, Clone)]
 pub struct CoverHost {
-    provider: MetadataProvider,
+    /// The name it is logged under.
+    provider: &'static str,
     origin: Url,
     client: Client,
 }
@@ -26,7 +42,7 @@ impl CoverHost {
     ///
     /// # Panics
     /// When `origin` is no address: it is a constant, or a test's stand-in.
-    pub fn new(provider: MetadataProvider, origin: &str, client: Client) -> Self {
+    pub fn new(provider: &'static str, origin: &str, client: Client) -> Self {
         CoverHost {
             provider,
             origin: Url::parse(origin).expect("a cover origin is an address"),
@@ -46,10 +62,7 @@ impl CoverHost {
         match self.fetch_checked(cover_url).await {
             Ok(cover) => Some(cover),
             Err(err) => {
-                tracing::warn!(
-                    "{}'s cover {cover_url:?} is not kept: {err}",
-                    self.provider.as_str()
-                );
+                tracing::warn!("{}'s cover {cover_url:?} is not kept: {err}", self.provider);
                 None
             }
         }
@@ -63,6 +76,20 @@ impl CoverHost {
             .send()
             .await
             .map_err(|err| FetchedCoverError::RequestFailed(http::causes(&err)))?;
+        FetchedCover::read(response).await
+    }
+}
+
+/// A provider's cover, fetched and found to be a JPEG, PNG or WebP; not written yet.
+pub struct FetchedCover {
+    image: Vec<u8>,
+    extension: &'static str,
+}
+
+impl FetchedCover {
+    /// The picture `response` answered, checked: refused for a status other than success, a body
+    /// over `MAX_COVER_BYTES`, or one that is no JPEG, PNG or WebP.
+    pub async fn read(response: Response) -> Result<FetchedCover, FetchedCoverError> {
         let status = response.status();
         if !status.is_success() {
             return Err(FetchedCoverError::Status(status.as_u16()));
@@ -79,15 +106,7 @@ impl CoverHost {
         .flatten()
         .ok_or(FetchedCoverError::NotAPicture)
     }
-}
 
-/// A provider's cover, fetched and found to be a JPEG, PNG or WebP; not written yet.
-pub struct FetchedCover {
-    image: Vec<u8>,
-    extension: &'static str,
-}
-
-impl FetchedCover {
     /// Writes it to `covers` under the hash of its bytes; its file name. `naming` is held until a
     /// row names the file. `None`, logged, when the file can't be written.
     pub async fn write(self, covers: &Covers, naming: &NamingGuard) -> Option<String> {
@@ -132,9 +151,8 @@ fn picture_extension(image: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{metadata::anilist::COVER_ORIGIN, test_support::ProviderStub};
+    use crate::test_support::{capture_logs_of, encoded_image, ProviderStub, TempDir};
     use axum::http::StatusCode;
-    use bookserver_core::test_support::{capture_logs_of, encoded_image, TempDir};
     use image::ImageFormat;
     use std::{fs, path::Path, time::Duration};
 
@@ -144,8 +162,11 @@ mod tests {
 
     fn host_at(origin: &str) -> CoverHost {
         let client = http::client(Duration::from_secs(5)).unwrap();
-        CoverHost::new(MetadataProvider::AniList, origin, client)
+        CoverHost::new("anilist", origin, client)
     }
+
+    /// AniList's image host, whose addresses the tests take apart.
+    const COVER_ORIGIN: &str = "https://s4.anilist.co";
 
     fn files_in(folder: &Path) -> Vec<String> {
         let Ok(entries) = fs::read_dir(folder) else {

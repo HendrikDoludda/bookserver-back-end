@@ -1,11 +1,16 @@
 //! Music's models as the operation traits see them: each one's table and key, how a row reads and
-//! how it is inserted, updated, searched and deleted.
+//! how it is inserted, updated, searched and deleted; and how a `MatchedBy` is stored.
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{
+    params,
+    types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef},
+    Connection, Row, ToSql,
+};
 
 use crate::music_models::{
-    MusicAlbum, MusicAlbumColumns, MusicArtist, MusicArtistColumns, MusicPlaylist,
-    MusicPlaylistColumns, MusicTrack, MusicTrackColumns,
+    MatchedBy, MusicAlbum, MusicAlbumColumns, MusicAlbumMetadata, MusicAlbumMetadataColumns,
+    MusicArtist, MusicArtistColumns, MusicPlaylist, MusicPlaylistColumns, MusicTrack,
+    MusicTrackColumns,
 };
 use bookserver_core::{
     database_related_scripts::{
@@ -55,6 +60,30 @@ impl Keyed for MusicPlaylist {
     const KEY: &'static str = "id";
 }
 
+impl Table for MusicAlbumMetadata {
+    const TABLE: &'static str = "music_album_metadata";
+}
+
+impl Keyed for MusicAlbumMetadata {
+    const KEY: &'static str = "album_id";
+}
+
+impl ToSql for MatchedBy {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(self.as_str().into())
+    }
+}
+
+impl FromSql for MatchedBy {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "admin" => Ok(MatchedBy::Admin),
+            "auto" => Ok(MatchedBy::Auto),
+            _ => Err(FromSqlError::InvalidType),
+        }
+    }
+}
+
 // === Rows read ===============================================================
 
 impl FromRow for MusicArtist {
@@ -75,6 +104,7 @@ impl FromRow for MusicAlbum {
             match_key: row.get("match_key")?,
             year: row.get("year")?,
             cover_image: row.get("cover_image")?,
+            tagged_release_id: row.get("tagged_release_id")?,
         })
     }
 }
@@ -105,6 +135,22 @@ impl FromRow for MusicPlaylist {
     }
 }
 
+impl FromRow for MusicAlbumMetadata {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            album_id: row.get("album_id")?,
+            release_id: row.get("release_id")?,
+            year: row.get("year")?,
+            genres: row.get("genres")?,
+            release_type: row.get("release_type")?,
+            cover_image: row.get("cover_image")?,
+            score: row.get("score")?,
+            matched_by: row.get("matched_by")?,
+            matched_at: row.get("matched_at")?,
+        })
+    }
+}
+
 // === Rows read by key ========================================================
 
 impl Extract for MusicArtist {
@@ -112,8 +158,8 @@ impl Extract for MusicArtist {
 }
 
 impl Extract for MusicAlbum {
-    const COLUMNS: &'static str =
-        "id, directory_id, title, album_artist_id, match_key, year, cover_image";
+    const COLUMNS: &'static str = "id, directory_id, title, album_artist_id, match_key, year, \
+        cover_image, tagged_release_id";
 }
 
 impl Extract for MusicTrack {
@@ -123,6 +169,11 @@ impl Extract for MusicTrack {
 
 impl Extract for MusicPlaylist {
     const COLUMNS: &'static str = "id, user_id, name";
+}
+
+impl Extract for MusicAlbumMetadata {
+    const COLUMNS: &'static str = "album_id, release_id, year, genres, release_type, cover_image, \
+        score, matched_by, matched_at";
 }
 
 // === Inserts =================================================================
@@ -143,14 +194,15 @@ impl Insert for MusicArtist {
 impl Insert for MusicAlbum {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO music_albums (directory_id, title, album_artist_id, match_key, \
-            year, cover_image) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+            year, cover_image, tagged_release_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
         let params = params![
             self.directory_id,
             self.title,
             self.album_artist_id,
             self.match_key,
             self.year,
-            self.cover_image
+            self.cover_image,
+            self.tagged_release_id
         ];
         conn.execute(query, params).map_err(logged(
             "inserting into",
@@ -200,6 +252,31 @@ impl Insert for MusicPlaylist {
     }
 }
 
+impl Insert for MusicAlbumMetadata {
+    fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
+        let query = "INSERT INTO music_album_metadata (album_id, release_id, year, genres, \
+            release_type, cover_image, score, matched_by, matched_at) \
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+        let params = params![
+            self.album_id,
+            self.release_id,
+            self.year,
+            self.genres,
+            self.release_type,
+            self.cover_image,
+            self.score,
+            self.matched_by,
+            self.matched_at
+        ];
+        conn.execute(query, params).map_err(logged(
+            "inserting into",
+            "music_album_metadata",
+            DatabaseError::InsertionFailure,
+        ))?;
+        Ok(self.album_id)
+    }
+}
+
 // === Updates, searches and deletes ===========================================
 
 impl Update for MusicArtist {
@@ -218,6 +295,10 @@ impl Update for MusicPlaylist {
     type Column = MusicPlaylistColumns;
 }
 
+impl Update for MusicAlbumMetadata {
+    type Column = MusicAlbumMetadataColumns;
+}
+
 impl Search for MusicArtist {
     type Column = MusicArtistColumns;
 }
@@ -232,6 +313,10 @@ impl Search for MusicTrack {
 
 impl Search for MusicPlaylist {
     type Column = MusicPlaylistColumns;
+}
+
+impl Search for MusicAlbumMetadata {
+    type Column = MusicAlbumMetadataColumns;
 }
 
 impl Delete for MusicArtist {
@@ -250,21 +335,21 @@ impl Delete for MusicPlaylist {
     type Column = MusicPlaylistColumns;
 }
 
+impl Delete for MusicAlbumMetadata {
+    type Column = MusicAlbumMetadataColumns;
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::music_module::MusicModule;
     use bookserver_core::{
         database_related_scripts::db::Database,
         models::QuerySeparator,
-        modules::Modules,
         test_support::{assert_tables_and_keys_in, insert_user, keyed, migrated_with},
     };
 
     fn music_database() -> Connection {
-        migrated_with(&Modules::new(vec![Arc::new(MusicModule)]).unwrap())
+        migrated_with(&crate::test_support::music_modules())
     }
 
     fn insert_directory(conn: &Connection) -> i64 {
@@ -282,6 +367,7 @@ mod tests {
                 keyed::<MusicAlbum>(),
                 keyed::<MusicTrack>(),
                 keyed::<MusicPlaylist>(),
+                keyed::<MusicAlbumMetadata>(),
             ],
         );
     }
@@ -302,6 +388,7 @@ mod tests {
             match_key: "artist\u{1f}björk\u{1f}homogenic".to_string(),
             year: Some(1997),
             cover_image: Some("abc.jpg".to_string()),
+            tagged_release_id: Some("c2b6e1a4-1b4f-4c1e-9d4b-7b2c1e0f3a5d".to_string()),
         };
         let album_id = Database::insert_with_connection(&conn, &album).unwrap();
         let track = MusicTrack {
@@ -424,5 +511,101 @@ mod tests {
             (read.title.as_str(), read.track_number, read.fingerprint),
             ("b", Some(3), Some("1:2".to_string()))
         );
+    }
+
+    fn metadata_of(album_id: i64) -> MusicAlbumMetadata {
+        MusicAlbumMetadata {
+            album_id,
+            release_id: "c2b6e1a4-1b4f-4c1e-9d4b-7b2c1e0f3a5d".to_string(),
+            year: Some(1997),
+            genres: Some("Electronic, Trip hop".to_string()),
+            release_type: Some("Album".to_string()),
+            cover_image: Some("mb.jpg".to_string()),
+            score: 100,
+            matched_by: MatchedBy::Admin,
+            matched_at: 1_700_000_000,
+        }
+    }
+
+    fn insert_album(conn: &Connection, directory_id: i64, title: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO music_albums (directory_id, title, match_key) VALUES (?1, ?2, ?2)",
+            params![directory_id, title],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn an_albums_metadata_reads_back_as_inserted_by_its_album_and_changes_by_column() {
+        let conn = music_database();
+        let directory_id = insert_directory(&conn);
+        let album_id = insert_album(&conn, directory_id, "Homogenic");
+        let metadata = metadata_of(album_id);
+
+        let key = Database::insert_with_connection(&conn, &metadata).unwrap();
+
+        assert_eq!(key, album_id);
+        assert_eq!(
+            Database::get_entry_with_connection::<MusicAlbumMetadata>(&conn, album_id).unwrap(),
+            metadata
+        );
+        Database::update_multiple_values_with_connection::<MusicAlbumMetadata>(
+            &conn,
+            &[
+                MusicAlbumMetadataColumns::Score,
+                MusicAlbumMetadataColumns::MatchedBy,
+            ],
+            &[&80, &MatchedBy::Auto],
+            album_id,
+        )
+        .unwrap();
+        let read =
+            Database::get_entry_with_connection::<MusicAlbumMetadata>(&conn, album_id).unwrap();
+        assert_eq!((read.score, read.matched_by), (80, MatchedBy::Auto));
+    }
+
+    #[test]
+    fn an_albums_metadata_is_one_row_refuses_a_score_over_100_and_an_unknown_matcher() {
+        let conn = music_database();
+        let directory_id = insert_directory(&conn);
+        let album_id = insert_album(&conn, directory_id, "Homogenic");
+        Database::insert_with_connection(&conn, &metadata_of(album_id)).unwrap();
+        let other = insert_album(&conn, directory_id, "Post");
+
+        assert!(Database::insert_with_connection(&conn, &metadata_of(album_id)).is_err());
+        let too_high = MusicAlbumMetadata {
+            score: 101,
+            ..metadata_of(other)
+        };
+        assert!(Database::insert_with_connection(&conn, &too_high).is_err());
+        let unknown = conn.execute(
+            "INSERT INTO music_album_metadata (album_id, release_id, score, matched_by, \
+             matched_at) VALUES (?1, 'x', 50, 'someone', 0)",
+            [other],
+        );
+        assert!(unknown.is_err());
+        assert!(Database::insert_with_connection(&conn, &metadata_of(404)).is_err());
+    }
+
+    #[test]
+    fn deleting_an_album_deletes_its_metadata() {
+        let conn = music_database();
+        let directory_id = insert_directory(&conn);
+        let album_id = insert_album(&conn, directory_id, "Homogenic");
+        let kept = insert_album(&conn, directory_id, "Post");
+        Database::insert_with_connection(&conn, &metadata_of(album_id)).unwrap();
+        Database::insert_with_connection(&conn, &metadata_of(kept)).unwrap();
+
+        Database::remove_entry_with_connection::<MusicAlbum>(&conn, album_id).unwrap();
+
+        let left: Vec<i64> = conn
+            .prepare("SELECT album_id FROM music_album_metadata")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, [kept]);
     }
 }

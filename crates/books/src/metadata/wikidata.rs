@@ -340,8 +340,10 @@ async fn ask<T: DeserializeOwned>(
     if status != StatusCode::OK {
         return Err(endpoint.unavailable(format_args!("it answered {what} with {status}")));
     }
-    let unreadable =
-        |err| endpoint.unavailable(format_args!("its answer to {what} can't be read: {err}"));
+    let unreadable = |err| {
+        endpoint
+            .unavailable::<MetadataError>(format_args!("its answer to {what} can't be read: {err}"))
+    };
     let answer: Value = serde_json::from_slice(&body).map_err(unreadable)?;
     if let Some(error) = answer.get("error") {
         let code = error
@@ -1645,7 +1647,7 @@ mod tests {
 
     fn endpoint_at(stub: &ProviderStub) -> Endpoint {
         Endpoint::new(
-            MetadataProvider::Wikidata,
+            MetadataProvider::Wikidata.as_str(),
             &stub.url,
             crate::metadata::http::client(Duration::from_secs(5)).unwrap(),
             Duration::ZERO,

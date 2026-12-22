@@ -1,12 +1,16 @@
 //! Music's test fixtures: a database with music's tables, a music library's directory, the core's
 //! scan with music registered, music's routes and rows written as a scan writes them.
 
-use std::{path::Path, sync::Arc, time::SystemTime};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::SystemTime,
+};
 
 use axum::Router;
 use rusqlite::{params, types::FromSql, Connection};
 
-use crate::music_module::MusicModule;
+use crate::{metadata::MusicMetadata, music_module::MusicModule};
 use bookserver_core::{
     data_models::{
         models::{Directory, LibraryMetadata, LibraryType},
@@ -15,14 +19,24 @@ use bookserver_core::{
     db::Database,
     error_types::AppErrors,
     modules::{Module, ModuleSwitches, Modules},
+    providers::contact::Contact,
     routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
     test_support::{add_session, insert_user, unix_now, TempDatabase},
 };
 
+/// Music as the server registers it, its MusicBrainz never asked: one is shared, so its clients
+/// are built once.
+pub fn music_module() -> MusicModule {
+    static METADATA: OnceLock<MusicMetadata> = OnceLock::new();
+    let metadata =
+        METADATA.get_or_init(|| MusicMetadata::new(Contact::default()).expect("a client"));
+    MusicModule::new(metadata.clone())
+}
+
 /// Music alone.
 pub fn music_modules() -> Modules {
-    Modules::new(vec![Arc::new(MusicModule)]).expect("music registers")
+    Modules::new(vec![Arc::new(music_module())]).expect("music registers")
 }
 
 /// A temp-file database migrated with the core's and music's migrations.
@@ -95,7 +109,13 @@ pub fn count(db: &Database, table: &str) -> i64 {
 
 /// Music's routes alone, mounted under `/api/v1/music` as the server mounts them.
 pub fn music_app(temp: &TempDatabase) -> Router {
-    let routes = MusicModule.router(&temp.core_state(Mailer::Disabled));
+    let routes = music_module().router(&temp.core_state(Mailer::Disabled));
+    Router::new().nest("/api/v1/music", routes)
+}
+
+/// As [`music_app`], MusicBrainz and the bulk pass `metadata`'s.
+pub fn music_app_with(temp: &TempDatabase, metadata: MusicMetadata) -> Router {
+    let routes = MusicModule::new(metadata).router(&temp.core_state(Mailer::Disabled));
     Router::new().nest("/api/v1/music", routes)
 }
 

@@ -3,7 +3,10 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use thiserror::Error;
 
-use bookserver_core::error_types::{ModuleError, INTERNAL};
+use bookserver_core::{
+    error_types::{ModuleError, INTERNAL},
+    providers::ProviderError,
+};
 
 /// Reading what a book's file states and holds, for the scan: each is logged, and the book stored
 /// without what couldn't be read.
@@ -314,8 +317,18 @@ pub enum MetadataError {
     ProviderKeyRefused,
     #[error("The provider answers only with a key, and none is set")]
     ProviderKeyMissing,
-    #[error("A metadata contact is 1 to 200 printable ASCII characters")]
-    InvalidContact,
+}
+
+impl From<ProviderError> for MetadataError {
+    fn from(err: ProviderError) -> Self {
+        match err {
+            ProviderError::RateLimited { retry_after } => {
+                MetadataError::RateLimited { retry_after }
+            }
+            ProviderError::Unavailable => MetadataError::ProviderUnavailable,
+            ProviderError::KeyRefused => MetadataError::ProviderKeyRefused,
+        }
+    }
 }
 
 impl ModuleError for MetadataError {
@@ -341,7 +354,6 @@ impl ModuleError for MetadataError {
             MetadataError::KeyNotSealed => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             MetadataError::ProviderKeyRefused => (StatusCode::BAD_GATEWAY, "provider_key_refused"),
             MetadataError::ProviderKeyMissing => (StatusCode::CONFLICT, "provider_key_missing"),
-            MetadataError::InvalidContact => (StatusCode::BAD_REQUEST, "invalid_metadata_contact"),
         }
     }
 
@@ -351,21 +363,6 @@ impl ModuleError for MetadataError {
             _ => None,
         }
     }
-}
-
-/// Why a provider's cover wasn't fetched. Only logged: the entry is merged without it.
-#[derive(Error, Debug)]
-pub enum FetchedCoverError {
-    #[error("its address isn't an https one on the provider's image host")]
-    OffImageHost,
-    #[error("the request failed: {0}")]
-    RequestFailed(String),
-    #[error("the image host answered {0}")]
-    Status(u16),
-    #[error("it is larger than a cover may be")]
-    TooLarge,
-    #[error("it is no JPEG, PNG or WebP")]
-    NotAPicture,
 }
 
 /// Every error a client can get besides a 500, with its status and key.
@@ -618,11 +615,6 @@ pub fn client_error_cases() -> Vec<(
             MetadataError::ProviderKeyMissing.into(),
             StatusCode::CONFLICT,
             "provider_key_missing",
-        ),
-        (
-            MetadataError::InvalidContact.into(),
-            StatusCode::BAD_REQUEST,
-            "invalid_metadata_contact",
         ),
         (
             TrackError::NotAnAudioBook.into(),

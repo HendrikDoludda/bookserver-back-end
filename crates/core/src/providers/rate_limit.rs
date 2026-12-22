@@ -8,7 +8,7 @@ use std::{
 use tokio::time::{sleep_until, Instant};
 
 use super::contact::Contact;
-use bookserver_core::scanner::lock;
+use crate::scanner::lock;
 
 /// A provider's `Retry-After` is followed up to this, so a wrong value can't silence it for days.
 const LONGEST_DEFER: Duration = Duration::from_secs(60 * 60);
@@ -66,7 +66,7 @@ impl RateLimit {
     }
 
     /// Whether it hands out the same turns as `other`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn shares_turns_with(&self, other: &RateLimit) -> bool {
         Arc::ptr_eq(&self.next, &other.next)
     }

@@ -7,8 +7,8 @@ use crate::{
     book_models::{
         BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookFormat, BookLanguage,
         BookLibraryDatabaseColumns, BookLibraryMetadata, BookMetadata, BookSeriesMetadata,
-        CachedAnswer, CachedAnswerColumns, Checkpoint, CheckpointDatabaseColumns, HandEdited,
-        SeriesDatabaseColumns, SeriesLibraryConnection, SeriesMatchKey,
+        Checkpoint, CheckpointDatabaseColumns, HandEdited, SeriesDatabaseColumns,
+        SeriesLibraryConnection, SeriesMatchKey,
     },
     metadata::MetadataProvider,
 };
@@ -16,7 +16,7 @@ use bookserver_core::{
     database_related_scripts::{
         db::{checked_unix_time, logged},
         db_delete::Delete,
-        db_from_row::{read_optional_time, read_time, FromRow},
+        db_from_row::{read_optional_time, FromRow},
         db_search::Search,
         db_update::Update,
         extract::Extract,
@@ -66,10 +66,6 @@ impl Table for BookLibraryMetadata {
 
 impl Keyed for BookLibraryMetadata {
     const KEY: &'static str = "id";
-}
-
-impl Table for CachedAnswer {
-    const TABLE: &'static str = "metadata_cache";
 }
 
 // === Rows read ===============================================================
@@ -162,17 +158,6 @@ impl FromRow for BookSeriesMetadata {
             end_release_year: row.get("end_release_year")?,
             is_sensitive: row.get("is_sensitive")?,
             hand_edited: HandEdited::read(&row.get::<_, String>("hand_edited")?),
-        })
-    }
-}
-
-impl FromRow for CachedAnswer {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            provider: row.get("provider")?,
-            request_key: row.get("request_key")?,
-            response: row.get("response")?,
-            fetched_at: read_time(row, "fetched_at")?,
         })
     }
 }
@@ -416,10 +401,6 @@ impl Delete for BookSeriesMetadata {
     type Column = SeriesDatabaseColumns;
 }
 
-impl Delete for CachedAnswer {
-    type Column = CachedAnswerColumns;
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -444,7 +425,6 @@ mod tests {
             keyed::<Checkpoint>(),
             keyed::<BookSeriesMetadata>(),
             keyed::<BookLibraryMetadata>(),
-            (CachedAnswer::TABLE, None),
         ]);
     }
 

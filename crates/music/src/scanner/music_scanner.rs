@@ -17,6 +17,7 @@ use walkdir::WalkDir;
 
 use crate::{
     database_related_scripts::db_music,
+    metadata::ReleaseId,
     music_models::{MusicAlbum, MusicAlbumColumns, MusicTrack, MusicTrackColumns},
     scanner::{
         albums,
@@ -535,6 +536,7 @@ fn write(
         directory_id,
         &described.album,
         described.year,
+        described.release_id.as_ref().map(ReleaseId::as_str),
         cover.as_deref(),
     )?;
     let artists = albums::artists_for(conn, &described.artists)?;
@@ -1015,6 +1017,69 @@ mod tests {
         assert_eq!(artists_of(&temp.db, &hunter), ["Björk", "Mark Bell"]);
         assert_eq!(artists_of(&temp.db, &joga), ["Björk"]);
         assert_eq!(artists(&temp.db), ["Björk", "Mark Bell"]);
+    }
+
+    #[test]
+    fn an_album_keeps_the_first_musicbrainz_release_its_tracks_name_in_musicbrainzs_form() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        let temp = music_database();
+        add_music_directory(&temp.db, &root);
+        let album = |title| (ItemKey::AlbumTitle, title);
+        let release = |id| (ItemKey::MusicBrainzReleaseId, id);
+        flac(&root, "Post/1.flac", &[album("Post"), release("not an id")]);
+        flac(
+            &root,
+            "Post/2.flac",
+            &[
+                album("Post"),
+                release("C2B6E1A4-1B4F-4C1E-9D4B-7B2C1E0F3A5D"),
+            ],
+        );
+        flac(&root, "Debut/1.flac", &[album("Debut")]);
+
+        scan_all(&temp.db);
+        flac(
+            &root,
+            "Post/3.flac",
+            &[
+                album("Post"),
+                release("00000000-0000-0000-0000-000000000000"),
+            ],
+        );
+        scan_all(&temp.db);
+
+        let releases: Vec<(String, Option<String>)> = db_rows(
+            &temp.db,
+            "SELECT title, tagged_release_id FROM music_albums ORDER BY title",
+        );
+        assert_eq!(
+            releases,
+            [
+                ("Debut".to_string(), None),
+                (
+                    "Post".to_string(),
+                    Some("c2b6e1a4-1b4f-4c1e-9d4b-7b2c1e0f3a5d".to_string())
+                ),
+            ]
+        );
+    }
+
+    /// Every row `statement` selects, as its two columns.
+    fn db_rows<A: rusqlite::types::FromSql, B: rusqlite::types::FromSql>(
+        db: &Database,
+        statement: &str,
+    ) -> Vec<(A, B)> {
+        db.read_now(|conn| {
+            Ok(conn
+                .prepare(statement)
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap())
+        })
+        .unwrap()
     }
 
     #[test]

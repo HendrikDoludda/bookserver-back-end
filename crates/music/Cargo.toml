@@ -5,14 +5,23 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `client_error_cases`, for the server's check of every module's error keys.
+test-support = []
+
 [dependencies]
 axum.workspace = true
 bookserver_core.workspace = true
 bookserver_audio.workspace = true
 # An album's cover is named by the hash of its picture.
 blake3.workspace = true
+# The Cover Art Archive's own client, which follows its redirects to archive.org.
+reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 walkdir.workspace = true
 
@@ -23,6 +32,5 @@ bookserver_audio = { workspace = true, features = ["test-support"] }
 lofty.workspace = true
 # The format of the pictures music's tests make with the core's `encoded_image`.
 image.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

@@ -33,10 +33,9 @@ use crate::{
                 update_chapter, update_checkpoint, update_series,
             },
             metadata::{
-                choose_metadata_source, get_metadata_candidates, get_metadata_contact,
-                list_metadata_providers, metadata_scan_status, rematch_library_metadata,
-                remove_metadata_contact, remove_provider_key, scan_all_metadata,
-                scan_library_metadata, set_metadata_contact, set_provider_key,
+                choose_metadata_source, get_metadata_candidates, list_metadata_providers,
+                metadata_scan_status, rematch_library_metadata, remove_provider_key,
+                scan_all_metadata, scan_library_metadata, set_provider_key,
             },
             uploads::{list_folders, preview_uploads, upload_file},
         },
@@ -203,12 +202,6 @@ fn books_routes() -> Router<BooksState> {
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/metadata/providers", get(list_metadata_providers))
-        .route(
-            "/metadata/contact",
-            get(get_metadata_contact)
-                .put(set_metadata_contact)
-                .delete(remove_metadata_contact),
-        )
         .route(
             "/metadata/providers/{name}/key",
             put(set_provider_key).delete(remove_provider_key),

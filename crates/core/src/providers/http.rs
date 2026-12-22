@@ -1,5 +1,5 @@
 //! The one HTTP client every provider is asked through, and how a request to a provider goes out
-//! and its answer is read.
+//! and its answer is read: one provider's address, its pace and the contact it names.
 
 use std::{error::Error, fmt::Display, time::Duration};
 
@@ -9,11 +9,7 @@ use reqwest::{
 };
 use serde::Serialize;
 
-use super::{
-    contact::Contact, provider_keys::ProviderKey, rate_limit::RateLimit, Caller, KeyPlacement,
-    MetadataProvider,
-};
-use crate::book_errors::MetadataError;
+use super::{contact::Contact, rate_limit::RateLimit, ProviderError};
 
 /// Long enough for a slow provider, short enough that an admin isn't kept waiting on a dead one.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,6 +21,36 @@ pub const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
 
 /// When a 429 names no wait in seconds: AniList counts its limit per minute.
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// An admin's request answers within this, waited or not; an app gives up not much later.
+const ADMIN_WAIT: Duration = Duration::from_secs(10);
+
+/// Who waits for a provider's turn, which says how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// An admin's request: it waits at most `ADMIN_WAIT`, else answers `RateLimited`.
+    Admin,
+    /// The bulk pass: it waits as long as the provider asks.
+    BulkPass,
+}
+
+impl Caller {
+    fn max_wait(self) -> Option<Duration> {
+        match self {
+            Caller::Admin => Some(ADMIN_WAIT),
+            Caller::BulkPass => None,
+        }
+    }
+}
+
+/// Where a provider that answers only with a key takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPlacement {
+    /// `Authorization: Bearer <key>`.
+    Bearer,
+    /// A query parameter of this name.
+    Query(&'static str),
+}
 
 /// How every request to a provider names the server.
 pub const USER_AGENT_NAME: &str = concat!("bookserver/", env!("CARGO_PKG_VERSION"));
@@ -41,27 +67,49 @@ pub fn client(timeout: Duration) -> reqwest::Result<Client> {
         .build()
 }
 
-/// One provider's address, the client it is reached with, its pace, and the contact its requests
-/// name when it asks for one.
+/// One provider's address, the client it is reached with, its pace, the contact its requests
+/// name when it asks for one, and where it takes a key.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
-    provider: MetadataProvider,
+    /// The name it is logged and its answers are kept under.
+    provider: &'static str,
     url: String,
     client: Client,
     rate: RateLimit,
     contact: Option<Contact>,
+    key_placement: Option<KeyPlacement>,
+    throttled_by_503: bool,
 }
 
 impl Endpoint {
     /// `provider` at `url`, its requests at least `interval` apart.
-    pub fn new(provider: MetadataProvider, url: &str, client: Client, interval: Duration) -> Self {
+    pub fn new(provider: &'static str, url: &str, client: Client, interval: Duration) -> Self {
         Endpoint {
             provider,
             url: url.to_string(),
             client,
             rate: RateLimit::new(interval),
             contact: None,
+            key_placement: None,
+            throttled_by_503: false,
         }
+    }
+
+    /// The same endpoint, taking the key `get_json_with_key` is given at `placement`.
+    pub fn taking_key(mut self, placement: KeyPlacement) -> Self {
+        self.key_placement = Some(placement);
+        self
+    }
+
+    /// The same endpoint, a 503 answered as its throttling, as a 429 is.
+    pub fn throttled_by_503(mut self) -> Self {
+        self.throttled_by_503 = true;
+        self
+    }
+
+    /// The name it is logged and its answers are kept under.
+    pub fn provider(&self) -> &'static str {
+        self.provider
     }
 
     /// The same endpoint, its requests naming `contact` in their User-Agent whenever it is set, and
@@ -89,15 +137,15 @@ impl Endpoint {
     }
 
     /// Posts `body` as JSON to `path` under the provider's address once the provider's turn comes,
-    /// and answers the status and the body. A 429 moves the provider's next turn to the time it
-    /// names and answers `RateLimited`; a request that fails or times out, or an answer over
-    /// `MAX_ANSWER_BYTES`, `ProviderUnavailable`.
+    /// and answers the status and the body. A 429 — or a 503 when it is `throttled_by_503` — moves
+    /// the provider's next turn to the time it names and answers `RateLimited`; a request that
+    /// fails or times out, or an answer over `MAX_ANSWER_BYTES`, `Unavailable`.
     pub async fn post_json(
         &self,
         path: &str,
         body: &impl Serialize,
         caller: Caller,
-    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+    ) -> Result<(StatusCode, Vec<u8>), ProviderError> {
         let url = format!("{}{path}", self.url);
         self.send(self.client.post(url).json(body), caller).await
     }
@@ -109,45 +157,45 @@ impl Endpoint {
         path: &str,
         query: &[(&str, &str)],
         caller: Caller,
-    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+    ) -> Result<(StatusCode, Vec<u8>), ProviderError> {
         let url = self.address(path, query)?;
         self.send(self.client.get(url), caller).await
     }
 
-    /// As `get_json`, with `key` where the provider takes it. A 401 or 403 answers
-    /// `ProviderKeyRefused`.
+    /// As `get_json`, with `key` where the provider takes it. A 401 or 403 answers `KeyRefused`;
+    /// a provider that takes no key is never sent one, and answers `Unavailable`.
     pub async fn get_json_with_key(
         &self,
         path: &str,
         query: &[(&str, &str)],
-        key: &ProviderKey,
+        key: &str,
         caller: Caller,
-    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+    ) -> Result<(StatusCode, Vec<u8>), ProviderError> {
         let placement = self
-            .provider
-            .key_placement()
-            .ok_or_else(|| self.unavailable("it takes no key"))?;
+            .key_placement
+            .ok_or_else(|| self.unavailable::<ProviderError>("it takes no key"))?;
         let mut url = self.address(path, query)?;
         let request = match placement {
-            KeyPlacement::Bearer => self.client.get(url).bearer_auth(key.as_str()),
+            KeyPlacement::Bearer => self.client.get(url).bearer_auth(key),
             KeyPlacement::Query(name) => {
-                url.query_pairs_mut().append_pair(name, key.as_str());
+                url.query_pairs_mut().append_pair(name, key);
                 self.client.get(url)
             }
         };
         let (status, body) = self.send(request, caller).await?;
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            tracing::warn!("{} refused its key with {status}", self.provider.as_str());
-            return Err(MetadataError::ProviderKeyRefused);
+            tracing::warn!("{} refused its key with {status}", self.provider);
+            return Err(ProviderError::KeyRefused);
         }
         Ok((status, body))
     }
 
     /// `path` under the provider's address, each of `query` a parameter whose value is encoded
     /// whole.
-    fn address(&self, path: &str, query: &[(&str, &str)]) -> Result<Url, MetadataError> {
-        let mut url = Url::parse(&format!("{}{path}", self.url))
-            .map_err(|err| self.unavailable(format_args!("its address can't be built: {err}")))?;
+    fn address(&self, path: &str, query: &[(&str, &str)]) -> Result<Url, ProviderError> {
+        let mut url = Url::parse(&format!("{}{path}", self.url)).map_err(|err| {
+            self.unavailable::<ProviderError>(format_args!("its address can't be built: {err}"))
+        })?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
@@ -158,56 +206,58 @@ impl Endpoint {
         &self,
         request: RequestBuilder,
         caller: Caller,
-    ) -> Result<(StatusCode, Vec<u8>), MetadataError> {
+    ) -> Result<(StatusCode, Vec<u8>), ProviderError> {
         self.rate
             .take_turn(caller.max_wait())
             .await
-            .map_err(|retry_after| MetadataError::RateLimited { retry_after })?;
+            .map_err(|retry_after| ProviderError::RateLimited { retry_after })?;
         let request = match self.user_agent() {
             Some(user_agent) => request.header(USER_AGENT, user_agent),
             None => request,
         };
         let response = request.send().await.map_err(|err| self.failed(err))?;
         let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS {
+        let throttled = status == StatusCode::TOO_MANY_REQUESTS
+            || (self.throttled_by_503 && status == StatusCode::SERVICE_UNAVAILABLE);
+        if throttled {
             let retry_after = self.rate.defer(retry_after(response.headers()));
             tracing::warn!(
                 "{} limits its requests: the next one waits {} s",
-                self.provider.as_str(),
+                self.provider,
                 retry_after.as_secs()
             );
-            return Err(MetadataError::RateLimited { retry_after });
+            return Err(ProviderError::RateLimited { retry_after });
         }
         Ok((status, self.read(response).await?))
     }
 
     /// How far apart its requests go out.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn interval(&self) -> Duration {
         self.rate.interval()
     }
 
     /// Whether its requests wait for `other`'s turns.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn shares_turns_with(&self, other: &Endpoint) -> bool {
         self.rate.shares_turns_with(&other.rate)
     }
 
     /// The User-Agent its requests carry in place of the client's; `None` for the client's.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn own_user_agent(&self) -> Option<String> {
         self.user_agent()
             .and_then(|value| value.to_str().ok().map(str::to_string))
     }
 
-    /// Logs why the provider can't be used now, and answers `ProviderUnavailable`.
-    pub fn unavailable(&self, why: impl Display) -> MetadataError {
-        tracing::warn!("{} is unavailable: {why}", self.provider.as_str());
-        MetadataError::ProviderUnavailable
+    /// Logs why the provider can't be used now, and answers `Unavailable` as the caller's error.
+    pub fn unavailable<E: From<ProviderError>>(&self, why: impl Display) -> E {
+        tracing::warn!("{} is unavailable: {why}", self.provider);
+        ProviderError::Unavailable.into()
     }
 
     /// The answer's body, read until it ends or passes `MAX_ANSWER_BYTES`.
-    async fn read(&self, response: Response) -> Result<Vec<u8>, MetadataError> {
+    async fn read(&self, response: Response) -> Result<Vec<u8>, ProviderError> {
         body_up_to(response, MAX_ANSWER_BYTES)
             .await
             .map_err(|err| self.failed(err))?
@@ -218,7 +268,7 @@ impl Endpoint {
             })
     }
 
-    fn failed(&self, err: reqwest::Error) -> MetadataError {
+    fn failed(&self, err: reqwest::Error) -> ProviderError {
         // Without its URL: a provider's key can travel in the query string.
         self.unavailable(causes(&err.without_url()))
     }
@@ -264,8 +314,7 @@ pub fn causes(err: &dyn Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::ProviderStub;
-    use bookserver_core::test_support::{capture_logs_of, unused_port};
+    use crate::test_support::{capture_logs_of, unused_port, ProviderStub};
     use flate2::{write::GzEncoder, Compression};
     use reqwest::header::HeaderValue;
     use std::io::Write;
@@ -280,7 +329,7 @@ mod tests {
     async fn an_endpoint_sharing_turns_waits_for_the_others_turns_and_names_the_same_contact() {
         let client = client(TIMEOUT).unwrap();
         let first = Endpoint::new(
-            MetadataProvider::OpenLibrary,
+            "openlibrary",
             "https://one.example",
             client,
             Duration::from_secs(2),
@@ -305,7 +354,7 @@ mod tests {
     async fn a_contact_set_while_the_server_runs_is_named_and_quickens_the_next_turn() {
         let contact = Contact::new(None, None);
         let endpoint = Endpoint::new(
-            MetadataProvider::Wikidata,
+            "wikidata",
             "https://www.wikidata.org",
             client(TIMEOUT).unwrap(),
             Duration::from_secs(7),
@@ -342,8 +391,7 @@ mod tests {
     async fn each_request_names_the_contact_as_it_is_set_when_it_goes_out() {
         let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
         let contact = Contact::new(Some("server@example.org".to_string()), None);
-        let endpoint = endpoint(MetadataProvider::OpenLibrary, &stub.url)
-            .with_contact(&contact, Duration::ZERO);
+        let endpoint = endpoint("openlibrary", &stub.url).with_contact(&contact, Duration::ZERO);
 
         endpoint.get_json("/a", &[], Caller::Admin).await.unwrap();
         contact.set_in_app(Some("app@example.org".to_string()));
@@ -363,7 +411,7 @@ mod tests {
         );
     }
 
-    fn endpoint(provider: MetadataProvider, url: &str) -> Endpoint {
+    fn endpoint(provider: &'static str, url: &str) -> Endpoint {
         Endpoint::new(
             provider,
             url,
@@ -372,21 +420,13 @@ mod tests {
         )
     }
 
-    fn key(given: &str) -> ProviderKey {
-        ProviderKey::new(given).unwrap()
-    }
-
     #[tokio::test]
     async fn metrons_key_goes_only_in_the_authorization_header() {
         let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
 
-        let (status, _) = endpoint(MetadataProvider::Metron, &stub.url)
-            .get_json_with_key(
-                "/series/",
-                &[("name", "Saga")],
-                &key("m-token"),
-                Caller::Admin,
-            )
+        let (status, _) = endpoint("metron", &stub.url)
+            .taking_key(KeyPlacement::Bearer)
+            .get_json_with_key("/series/", &[("name", "Saga")], "m-token", Caller::Admin)
             .await
             .unwrap();
 
@@ -400,13 +440,9 @@ mod tests {
     async fn comic_vines_key_goes_only_in_its_api_key_parameter() {
         let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
 
-        endpoint(MetadataProvider::ComicVine, &stub.url)
-            .get_json_with_key(
-                "/search/",
-                &[("query", "Saga")],
-                &key("cv key&x"),
-                Caller::Admin,
-            )
+        endpoint("comicvine", &stub.url)
+            .taking_key(KeyPlacement::Query("api_key"))
+            .get_json_with_key("/search/", &[("query", "Saga")], "cv key&x", Caller::Admin)
             .await
             .unwrap();
 
@@ -417,23 +453,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_401_or_403_to_a_key_is_its_refusal_and_the_log_never_names_the_key() {
-        for (provider, status) in [
-            (MetadataProvider::Metron, StatusCode::UNAUTHORIZED),
-            (MetadataProvider::ComicVine, StatusCode::FORBIDDEN),
+        for (placement, status) in [
+            (KeyPlacement::Bearer, StatusCode::UNAUTHORIZED),
+            (KeyPlacement::Query("api_key"), StatusCode::FORBIDDEN),
         ] {
             let stub = ProviderStub::answering(status, &[], "").await;
 
-            let (result, logs) = capture_logs_of(endpoint(provider, &stub.url).get_json_with_key(
-                "/series/",
-                &[],
-                &key("secret-key"),
-                Caller::Admin,
-            ))
+            let (result, logs) = capture_logs_of(
+                endpoint("metron", &stub.url)
+                    .taking_key(placement)
+                    .get_json_with_key("/series/", &[], "secret-key", Caller::Admin),
+            )
             .await;
 
             assert!(
-                matches!(result, Err(MetadataError::ProviderKeyRefused)),
-                "{provider:?}"
+                matches!(result, Err(ProviderError::KeyRefused)),
+                "{placement:?}"
             );
             assert!(logs.contains("refused its key"), "{logs}");
             assert!(!logs.contains("secret-key"), "{logs}");
@@ -445,16 +480,13 @@ mod tests {
         let unreachable = format!("http://127.0.0.1:{}", unused_port());
 
         let (result, logs) = capture_logs_of(
-            endpoint(MetadataProvider::ComicVine, &unreachable).get_json_with_key(
-                "/search/",
-                &[],
-                &key("secret-key"),
-                Caller::Admin,
-            ),
+            endpoint("comicvine", &unreachable)
+                .taking_key(KeyPlacement::Query("api_key"))
+                .get_json_with_key("/search/", &[], "secret-key", Caller::Admin),
         )
         .await;
 
-        assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+        assert!(matches!(result, Err(ProviderError::Unavailable)));
         assert!(logs.contains("comicvine is unavailable"), "{logs}");
         assert!(!logs.contains("secret-key"), "{logs}");
     }
@@ -463,11 +495,11 @@ mod tests {
     async fn a_provider_that_takes_no_key_is_never_sent_one() {
         let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
 
-        let result = endpoint(MetadataProvider::AniList, &stub.url)
-            .get_json_with_key("", &[], &key("secret-key"), Caller::Admin)
+        let result = endpoint("anilist", &stub.url)
+            .get_json_with_key("", &[], "secret-key", Caller::Admin)
             .await;
 
-        assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+        assert!(matches!(result, Err(ProviderError::Unavailable)));
         assert!(stub.seen().is_empty());
     }
 
@@ -480,7 +512,7 @@ mod tests {
     #[tokio::test]
     async fn every_request_asks_for_a_gzip_compressed_answer() {
         let stub = ProviderStub::answering(StatusCode::OK, &[], "{}").await;
-        let endpoint = endpoint(MetadataProvider::AniList, &stub.url);
+        let endpoint = endpoint("anilist", &stub.url);
 
         endpoint.get_json("/a", &[], Caller::Admin).await.unwrap();
         endpoint
@@ -506,7 +538,7 @@ mod tests {
         )
         .await;
 
-        let (status, body) = endpoint(MetadataProvider::Wikidata, &stub.url)
+        let (status, body) = endpoint("wikidata", &stub.url)
             .get_json("/w/api.php", &[], Caller::Admin)
             .await
             .unwrap();
@@ -524,15 +556,14 @@ mod tests {
                 ProviderStub::answering(StatusCode::OK, &[("content-encoding", "gzip")], packed)
                     .await;
 
-            let (result, logs) = capture_logs_of(
-                endpoint(MetadataProvider::Wikidata, &stub.url).get_json("/", &[], Caller::Admin),
-            )
-            .await;
+            let (result, logs) =
+                capture_logs_of(endpoint("wikidata", &stub.url).get_json("/", &[], Caller::Admin))
+                    .await;
 
             if read {
                 assert_eq!(result.unwrap().1.len(), unpacked);
             } else {
-                assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
+                assert!(matches!(result, Err(ProviderError::Unavailable)));
                 assert!(
                     logs.contains(&format!(
                         "wikidata is unavailable: its answer is longer than {MAX_ANSWER_BYTES} \
@@ -549,13 +580,39 @@ mod tests {
         let stub =
             ProviderStub::answering(StatusCode::OK, &[("content-encoding", "gzip")], "{}").await;
 
-        let (result, logs) = capture_logs_of(
-            endpoint(MetadataProvider::Wikidata, &stub.url).get_json("/", &[], Caller::Admin),
+        let (result, logs) =
+            capture_logs_of(endpoint("wikidata", &stub.url).get_json("/", &[], Caller::Admin))
+                .await;
+
+        assert!(matches!(result, Err(ProviderError::Unavailable)));
+        assert!(logs.contains("wikidata is unavailable"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn a_503_is_throttling_only_for_an_endpoint_throttled_by_it_and_defers_its_next_turn() {
+        let stub = ProviderStub::answering(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &[("retry-after", "30")],
+            "",
         )
         .await;
+        let plain = endpoint("anilist", &stub.url);
+        let throttled = endpoint("musicbrainz", &stub.url).throttled_by_503();
 
-        assert!(matches!(result, Err(MetadataError::ProviderUnavailable)));
-        assert!(logs.contains("wikidata is unavailable"), "{logs}");
+        let (status, _) = plain.get_json("/a", &[], Caller::Admin).await.unwrap();
+        let refused = throttled.get_json("/b", &[], Caller::Admin).await;
+        let waited = throttled.get_json("/c", &[], Caller::Admin).await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(matches!(
+            refused,
+            Err(ProviderError::RateLimited { retry_after }) if retry_after == Duration::from_secs(30)
+        ));
+        assert!(
+            matches!(waited, Err(ProviderError::RateLimited { retry_after }) if retry_after <= Duration::from_secs(30)),
+            "the next turn waits for the time the 503 named: {waited:?}"
+        );
+        assert_eq!(stub.seen().len(), 2, "the third request never went out");
     }
 
     #[test]

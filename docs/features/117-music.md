@@ -22,14 +22,11 @@ playlists.
 - [x] 2 h · `GET /music/search` finds main artists by name, albums by title and tracks by title and every artist's name, under the FTS5 rule (`search.rs`) — music's own route, as `GET /search` is books' [BE]
 - [x] 3 h · Playlists: `GET` and `POST /music/playlists`, `PATCH` and `DELETE /music/playlists/{id}`, `GET` and `PUT /music/playlists/{id}/tracks`, the PUT with the whole order — the caller's own only, `user_id` from the session [BE]
 - [x] 0.5 h · Texts for the music screens, the queue and playlists, English and German [BE]
-- [ ] 1 h · `LibraryType.music` in the app — a music library's form names its type Music, not Others — and a client for the music routes [FE]
-- [ ] 0.5 h · The library form offers Search adult entries only for a library of a type books reads (`library_form_screen.dart`): the server refuses a change of it for a music library with 400 `invalid_request` [FE]
-- [ ] 5 h · Browse: artists, an artist's albums, every album as a cover grid, an album's tracks; a music library in the sidebar opens them [FE]
-- [ ] 1.5 h · Search shows the artists, albums and tracks of `GET /music/search` beside books' results [FE]
-- [ ] 4 h · The audiobook player takes a queue: an album, a playlist or one track; Up next, shuffle, repeat one or all [FE]
-- [ ] 3 h · Playlists: create, rename and delete; add from a track's or an album's menu; reorder and remove inside one [FE]
-- [ ] 2 h · Offline download of an album or a playlist, track by track through the offline download queue [FE]
+- [x] 1 h · `LibraryType.music` in the app — a music library's form names its type Music, not Others — and a client for the music routes [FE]
+- [x] 0.5 h · The library and folder forms offer the types of the modules switched on — a library's own type always — and start on books' first type, else the first type of a module that is on; the library form offers Search adult entries only for a library of a type books reads (`library_form_screen.dart`): the server refuses a change of it for a music library with 400 `invalid_request` [FE]
+- [x] 5 h · Browse: artists, an artist's albums, every album as a cover grid, an album's tracks; a music library in the sidebar opens them [FE]
+- [x] 1.5 h · Search shows the artists, albums and tracks of `GET /music/search` beside books' results [FE]
+- [x] 6 h · The audiobook player takes a queue — an album, a playlist or one track — in place of a book: Up next, Next and Previous, shuffle, repeat one or all, at normal speed and no place saved; the mini player, the system's controls and the sleep timer serve both; the tracks load as one list, as gapless as media_kit plays them by itself [FE]
+- [x] 3 h · Playlists: create, rename and delete; add from a track's or an album's menu; reorder and remove inside one [FE]
+- [x] 4 h · Offline download of an album or a playlist, track by track through the offline download queue [FE]
 - [ ] 1.5 h · Check by hand: a tagged album and an untagged folder scanned with their covers; a compilation listed as one album; an album played with shuffle and repeat; a playlist made, reordered and played on another device; an album downloaded and played in airplane mode
-
-## Open decisions
-- [ ] Gapless playback between an album's tracks? — blocks: the queue. Suggested: only as far as the audiobook player's `media_kit` does it by itself.

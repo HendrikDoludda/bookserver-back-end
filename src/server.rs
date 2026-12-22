@@ -16,6 +16,8 @@ use bookserver_video::video_module::VideoModule;
 pub struct BuiltModules {
     #[cfg(feature = "books")]
     pub books: BooksModule,
+    #[cfg(feature = "music")]
+    pub music: MusicModule,
     #[cfg(feature = "video")]
     pub video: VideoModule,
 }
@@ -26,6 +28,8 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
     let BuiltModules {
         #[cfg(feature = "books")]
         books,
+        #[cfg(feature = "music")]
+        music,
         #[cfg(feature = "video")]
         video,
     } = built;
@@ -33,7 +37,7 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
         #[cfg(feature = "books")]
         Arc::new(books),
         #[cfg(feature = "music")]
-        Arc::new(MusicModule),
+        Arc::new(music),
         #[cfg(feature = "video")]
         Arc::new(video),
     ];
@@ -55,6 +59,7 @@ pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Rout
     } = state;
     let built = BuiltModules {
         books: BooksModule::new(provider_keys, metadata, metadata_jobs),
+        music: music_for_tests(),
         video: VideoModule::new(WatchRooms::new()),
     };
     let modules = server_modules(built).expect("the server's modules register");
@@ -78,9 +83,19 @@ fn built_for_tests() -> BuiltModules {
             );
             BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new())
         },
+        #[cfg(feature = "music")]
+        music: music_for_tests(),
         #[cfg(feature = "video")]
         video: VideoModule::new(bookserver_video::routes::watch_rooms::WatchRooms::new()),
     }
+}
+
+/// Music as `main` builds it, without a contact: MusicBrainz is never asked.
+#[cfg(all(test, feature = "music"))]
+fn music_for_tests() -> MusicModule {
+    use bookserver_core::providers::contact::Contact;
+    use bookserver_music::metadata::MusicMetadata;
+    MusicModule::new(MusicMetadata::new(Contact::default()).expect("MusicBrainz's clients"))
 }
 
 #[cfg(test)]
@@ -245,6 +260,9 @@ mod tests {
         ("PUT", "/api/v1/email/settings"),
         ("DELETE", "/api/v1/email/settings"),
         ("POST", "/api/v1/email/test_mails"),
+        ("GET", "/api/v1/metadata/contact"),
+        ("PUT", "/api/v1/metadata/contact"),
+        ("DELETE", "/api/v1/metadata/contact"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
         ("GET", "/api/v1/account/sessions"),
@@ -338,9 +356,6 @@ mod tests {
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/metadata/providers"),
-        ("GET", "/api/v1/metadata/contact"),
-        ("PUT", "/api/v1/metadata/contact"),
-        ("DELETE", "/api/v1/metadata/contact"),
         ("PUT", "/api/v1/metadata/providers/metron/key"),
         ("DELETE", "/api/v1/metadata/providers/metron/key"),
         ("GET", "/api/v1/search"),
@@ -361,6 +376,12 @@ mod tests {
         ("DELETE", "/api/v1/music/playlists/1"),
         ("GET", "/api/v1/music/playlists/1/tracks"),
         ("PUT", "/api/v1/music/playlists/1/tracks"),
+        ("GET", "/api/v1/music/albums/1/metadata/candidates"),
+        ("PUT", "/api/v1/music/albums/1/metadata_source"),
+        ("DELETE", "/api/v1/music/albums/1/metadata_source"),
+        ("POST", "/api/v1/music/libraries/1/metadata/scan"),
+        ("POST", "/api/v1/music/metadata/scan"),
+        ("GET", "/api/v1/music/metadata/scan/status"),
     ];
 
     /// Every route of video's.
@@ -416,7 +437,6 @@ mod tests {
     async fn each_guarded_route_is_answered_by_the_core_or_by_its_own_module_only() {
         use bookserver_books::book_module::BooksModule;
         use bookserver_core::modules::{Module, Modules};
-        use bookserver_music::music_module::MusicModule;
         use bookserver_video::{routes::watch_rooms::WatchRooms, video_module::VideoModule};
         use std::sync::Arc;
 
@@ -431,7 +451,7 @@ mod tests {
             Arc::new(BooksModule::new(provider_keys, metadata, metadata_jobs))
         };
         let video = || -> Arc<dyn Module> { Arc::new(VideoModule::new(WatchRooms::new())) };
-        let music = || -> Arc<dyn Module> { Arc::new(MusicModule) };
+        let music = || -> Arc<dyn Module> { Arc::new(super::music_for_tests()) };
 
         for (modules, with_books, with_music, with_video) in [
             (vec![], false, false, false),

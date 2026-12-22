@@ -3,11 +3,7 @@ use bookserver_backend::server::{server_modules, BuiltModules};
 #[cfg(feature = "books")]
 use bookserver_books::{
     book_module::BooksModule,
-    database_related_scripts::db_metadata,
-    metadata::{
-        contact::Contact, metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher,
-        MetadataProviders,
-    },
+    metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     routes::uploads,
     scanner::pdfium::bind_pdfium,
 };
@@ -16,11 +12,13 @@ use bookserver_core::config;
 #[cfg(feature = "books")]
 use bookserver_core::database_related_scripts::db::checked_unix_time;
 use bookserver_core::database_related_scripts::db_email_settings;
+use bookserver_core::database_related_scripts::db_providers;
 use bookserver_core::database_related_scripts::db_users;
 use bookserver_core::db::Database;
 use bookserver_core::listener::{plain_http_warning, Certificate};
 use bookserver_core::models::{MailSource, SmtpTls};
 use bookserver_core::modules::ModuleSwitches;
+use bookserver_core::providers::contact::{get_metadata_contact, Contact};
 use bookserver_core::routes::admin_web::PAGE_PATH;
 use bookserver_core::routes::api_routes::start_server;
 use bookserver_core::routes::email_helper::Mailer;
@@ -32,6 +30,8 @@ use bookserver_core::routes::totp_cipher::TotpCipher;
 use bookserver_core::scanner::cover_image_retriever::Covers;
 use bookserver_core::scanner::folder_watch::FolderWatch;
 use bookserver_core::scanner::scan_jobs::ScanJobs;
+#[cfg(feature = "music")]
+use bookserver_music::{metadata::MusicMetadata, music_module::MusicModule};
 #[cfg(feature = "video")]
 use bookserver_video::{
     routes::watch_rooms::{self, WatchRooms},
@@ -80,18 +80,22 @@ async fn main() -> anyhow::Result<()> {
 
     // The modules are built before the database opens, which runs their migrations too; the
     // contact set in the app is read into the providers' contact once it is open.
+    let metadata_contact = get_metadata_contact()
+        .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
+    let contact = Contact::new(metadata_contact, None);
     #[cfg(feature = "books")]
-    let (books, contact) = {
+    let books = {
         let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
-        let metadata_contact = bookserver_books::metadata::contact::get_metadata_contact()
-            .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
-        let contact = Contact::new(metadata_contact, None);
         let metadata = MetadataProviders::new(contact.clone(), provider_keys.clone())
             .context("Failed to set up the HTTP client for the metadata providers")?;
-        let books = BooksModule::new(provider_keys, metadata, MetadataJobs::new())
-            .with_pdfium(bind_pdfium().map(Arc::new));
-        (books, contact)
+        BooksModule::new(provider_keys, metadata, MetadataJobs::new())
+            .with_pdfium(bind_pdfium().map(Arc::new))
     };
+    #[cfg(feature = "music")]
+    let music = MusicModule::new(
+        MusicMetadata::new(contact.clone())
+            .context("Failed to set up the HTTP clients for MusicBrainz")?,
+    );
     #[cfg(feature = "video")]
     let video = {
         let watch_rooms = WatchRooms::new();
@@ -101,6 +105,8 @@ async fn main() -> anyhow::Result<()> {
     let modules = server_modules(BuiltModules {
         #[cfg(feature = "books")]
         books,
+        #[cfg(feature = "music")]
+        music,
         #[cfg(feature = "video")]
         video,
     })
@@ -161,14 +167,11 @@ async fn main() -> anyhow::Result<()> {
     let covers = Covers::in_folder(&data.join("covers"))
         .context("Failed to create the cover folder in the data folder")?;
 
-    #[cfg(feature = "books")]
-    {
-        let contact_in_app = Arc::clone(&db)
-            .read(|conn| Ok(db_metadata::stored_contact(conn)?))
-            .await
-            .context("Failed to read the metadata contact set in the app")?;
-        contact.set_in_app(contact_in_app);
-    }
+    let contact_in_app = Arc::clone(&db)
+        .read(|conn| Ok(db_providers::stored_contact(conn)?))
+        .await
+        .context("Failed to read the metadata contact set in the app")?;
+    contact.set_in_app(contact_in_app);
 
     let auth_limits = AuthLimits::new(AUTH_PACE);
     tokio::spawn(auth_limits.clone().sweep_every(SWEEP_INTERVAL));
@@ -195,6 +198,7 @@ async fn main() -> anyhow::Result<()> {
         auth_limits,
         modules,
         switches,
+        contact,
     };
 
     let stopped = start_server(core, listen_address, admin_page.as_deref(), certificate)

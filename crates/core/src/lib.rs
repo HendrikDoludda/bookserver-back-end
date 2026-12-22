@@ -6,6 +6,7 @@ pub mod error_types;
 pub mod listener;
 pub mod listing;
 pub mod modules;
+pub mod providers;
 pub mod routes;
 pub mod scanner;
 pub mod sealed;

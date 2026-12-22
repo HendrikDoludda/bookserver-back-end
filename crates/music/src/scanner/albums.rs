@@ -39,13 +39,14 @@ pub fn artists_for(conn: &Connection, names: &[String]) -> Result<Vec<i64>, Data
 }
 
 /// The album `named` names in the directory `directory_id`: the one of its key there, given
-/// `year` and `cover` — a cover file's name — each while it has none; else a new one, with its
-/// album artist made or found.
+/// `year`, `release_id` — the MusicBrainz release its tags name — and `cover` — a cover file's
+/// name — each while it has none; else a new one, with its album artist made or found.
 pub fn album_for(
     conn: &Connection,
     directory_id: i64,
     named: &AlbumNamed,
     year: Option<i64>,
+    release_id: Option<&str>,
     cover: Option<&str>,
 ) -> Result<i64, DatabaseError> {
     let found = Database::search_for_single_row_with_id_with_connection::<MusicAlbum>(
@@ -60,6 +61,14 @@ pub fn album_for(
                 conn,
                 MusicAlbumColumns::Year,
                 &year,
+                album.id,
+            )?;
+        }
+        if let (None, Some(release_id)) = (&album.data.tagged_release_id, release_id) {
+            Database::update_value_with_connection::<MusicAlbum>(
+                conn,
+                MusicAlbumColumns::TaggedReleaseId,
+                &release_id,
                 album.id,
             )?;
         }
@@ -87,20 +96,18 @@ pub fn album_for(
             match_key: named.match_key.clone(),
             year,
             cover_image: cover.map(String::from),
+            tagged_release_id: release_id.map(String::from),
         },
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::music_module::MusicModule;
-    use bookserver_core::{modules::Modules, test_support::migrated_with};
+    use bookserver_core::test_support::migrated_with;
 
     fn music_database() -> Connection {
-        let conn = migrated_with(&Modules::new(vec![Arc::new(MusicModule)]).unwrap());
+        let conn = migrated_with(&crate::test_support::music_modules());
         conn.execute("INSERT INTO directories (path) VALUES ('/a'), ('/b')", [])
             .unwrap();
         conn
@@ -151,10 +158,18 @@ mod tests {
         let conn = music_database();
         let homogenic = named("Homogenic", Some("Björk"), "k");
 
-        let first = album_for(&conn, 1, &homogenic, None, None).unwrap();
-        let again = album_for(&conn, 1, &named("HOMOGENIC", None, "k"), Some(1997), None).unwrap();
-        let later = album_for(&conn, 1, &homogenic, Some(2001), None).unwrap();
-        let elsewhere = album_for(&conn, 2, &homogenic, None, None).unwrap();
+        let first = album_for(&conn, 1, &homogenic, None, None, None).unwrap();
+        let again = album_for(
+            &conn,
+            1,
+            &named("HOMOGENIC", None, "k"),
+            Some(1997),
+            None,
+            None,
+        )
+        .unwrap();
+        let later = album_for(&conn, 1, &homogenic, Some(2001), None, None).unwrap();
+        let elsewhere = album_for(&conn, 2, &homogenic, None, None, None).unwrap();
 
         assert_eq!((again, later), (first, first));
         assert_ne!(elsewhere, first);
@@ -182,23 +197,49 @@ mod tests {
         let summer = named("Summer", None, "summer");
         let winter = named("Winter", None, "winter");
 
-        let with_one = album_for(&conn, 1, &summer, None, Some("a.jpg")).unwrap();
-        let without = album_for(&conn, 1, &winter, None, None).unwrap();
+        let with_one = album_for(&conn, 1, &summer, None, None, Some("a.jpg")).unwrap();
+        let without = album_for(&conn, 1, &winter, None, None, None).unwrap();
         assert_eq!(cover(with_one).as_deref(), Some("a.jpg"));
         assert_eq!(cover(without), None);
 
-        album_for(&conn, 1, &summer, None, Some("b.png")).unwrap();
-        album_for(&conn, 1, &winter, None, Some("c.png")).unwrap();
-        album_for(&conn, 1, &winter, None, Some("d.png")).unwrap();
+        album_for(&conn, 1, &summer, None, None, Some("b.png")).unwrap();
+        album_for(&conn, 1, &winter, None, None, Some("c.png")).unwrap();
+        album_for(&conn, 1, &winter, None, None, Some("d.png")).unwrap();
         assert_eq!(cover(with_one).as_deref(), Some("a.jpg"));
         assert_eq!(cover(without).as_deref(), Some("c.png"));
+    }
+
+    #[test]
+    fn an_albums_tagged_release_is_given_with_it_or_later_and_then_kept() {
+        let conn = music_database();
+        let release = |id: i64| -> Option<String> {
+            conn.query_row(
+                "SELECT tagged_release_id FROM music_albums WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let summer = named("Summer", None, "summer");
+        let winter = named("Winter", None, "winter");
+
+        let with_one = album_for(&conn, 1, &summer, None, Some("a"), None).unwrap();
+        let without = album_for(&conn, 1, &winter, None, None, None).unwrap();
+        assert_eq!(release(with_one).as_deref(), Some("a"));
+        assert_eq!(release(without), None);
+
+        album_for(&conn, 1, &summer, None, Some("b"), None).unwrap();
+        album_for(&conn, 1, &winter, None, Some("c"), None).unwrap();
+        album_for(&conn, 1, &winter, None, Some("d"), None).unwrap();
+        assert_eq!(release(with_one).as_deref(), Some("a"));
+        assert_eq!(release(without).as_deref(), Some("c"));
     }
 
     #[test]
     fn an_album_without_an_album_artist_makes_no_artist() {
         let conn = music_database();
 
-        album_for(&conn, 1, &named("Summer", None, "folder"), None, None).unwrap();
+        album_for(&conn, 1, &named("Summer", None, "folder"), None, None, None).unwrap();
 
         let artists: i64 = conn
             .query_row("SELECT COUNT(*) FROM music_artists", [], |row| row.get(0))

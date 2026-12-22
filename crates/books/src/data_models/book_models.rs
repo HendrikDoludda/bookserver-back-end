@@ -463,29 +463,6 @@ impl AsRef<str> for BookLibraryDatabaseColumns {
     }
 }
 
-// === Metadata cache ==========================================================
-/// A metadata provider's answer to one request, kept in `metadata_cache` so it isn't asked again.
-#[derive(Debug, Clone)]
-pub struct CachedAnswer {
-    pub provider: String,
-    pub request_key: String,
-    /// The JSON of what the lookup answered.
-    pub response: String,
-    pub fetched_at: SystemTime,
-}
-
-pub enum CachedAnswerColumns {
-    FetchedAt,
-}
-
-impl AsRef<str> for CachedAnswerColumns {
-    fn as_ref(&self) -> &str {
-        match self {
-            CachedAnswerColumns::FetchedAt => "fetched_at",
-        }
-    }
-}
-
 // === Book chapter model ======================================================
 /// A chapter an admin added to a book by hand: its name, and the page it starts on, counted from 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

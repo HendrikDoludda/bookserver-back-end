@@ -1,8 +1,8 @@
 //! The core's state, which every module's state builds on. A core handler asks for just the part
 //! it needs — `State<Arc<Database>>`, `State<Mailer>`, `State<MailSettings>`, `State<SetupCode>`,
 //! `State<TotpCipher>`, `State<Covers>`, `State<ScanJobs>`, `State<FolderWatch>`, `State<Modules>`,
-//! `State<ModuleSwitches>` or the `AuthLimits` `AuthPace` counts against — and the `FromRef` impls
-//! hand it over.
+//! `State<ModuleSwitches>`, `State<Contact>` or the `AuthLimits` `AuthPace` counts against — and
+//! the `FromRef` impls hand it over.
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use axum::extract::FromRef;
 use crate::{
     db::Database,
     modules::{ModuleSwitches, Modules},
+    providers::contact::Contact,
     routes::{
         email_helper::Mailer, email_settings::MailSettings, rate_limit::AuthLimits,
         registration::SetupCode, totp_cipher::TotpCipher,
@@ -32,6 +33,14 @@ pub struct CoreState {
     /// The modules the server was built with.
     pub modules: Modules,
     pub switches: ModuleSwitches,
+    /// The contact the providers that ask for one are told, shared with every module's.
+    pub contact: Contact,
+}
+
+impl FromRef<CoreState> for Contact {
+    fn from_ref(state: &CoreState) -> Self {
+        state.contact.clone()
+    }
 }
 
 impl FromRef<CoreState> for ModuleSwitches {
