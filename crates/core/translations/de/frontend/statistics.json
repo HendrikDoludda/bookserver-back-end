@@ -1,0 +1,18 @@
+{
+  "audiobook_time": "Zeit mit Hörbüchern",
+  "books_finished": "Beendete Bücher",
+  "current_streak": "Tage in Folge",
+  "days": {
+    "one": "{count} Tag",
+    "other": "{count} Tage"
+  },
+  "empty": "Auf diesem Server gibt es nichts zu zählen.",
+  "longest_streak": "Rekord in Folge",
+  "music_time": "Zeit mit Musik",
+  "reading_time": "Lesezeit",
+  "reload": "Neu laden",
+  "series_completed": "Abgeschlossene Serien",
+  "title": "Statistik",
+  "year_after": "Nächstes Jahr",
+  "year_before": "Vorheriges Jahr"
+}

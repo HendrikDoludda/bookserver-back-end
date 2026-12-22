@@ -12,18 +12,19 @@ use axum::{
 use crate::{
     api_models::{
         AlbumEntry, AlbumListQuery, AlbumPassStatus, ArtistAlbumsQuery, ArtistEntry,
-        ArtistListQuery, CandidatesQuery, PlaylistEntry, PlaylistName, PlaylistTracks,
-        ReleaseCandidates, ReleaseChoice, SearchQuery, SearchResults, TrackEntry,
+        ArtistListQuery, CandidatesQuery, ListeningSessions, MusicStatistics, MusicStatisticsQuery,
+        PlaylistEntry, PlaylistName, PlaylistTracks, ReleaseCandidates, ReleaseChoice, SearchQuery,
+        SearchResults, TrackEntry,
     },
     metadata::MusicMetadata,
     routes::{
-        browse, metadata, playlists,
+        browse, listening, metadata, playlists,
         readers::{AlbumReader, TrackReader},
         search, served_files,
     },
 };
 use bookserver_core::{
-    db::Database,
+    db::{convert_system_time_to_unix_time, Database},
     error_types::AppErrors,
     models::WithId,
     routes::api_caller::extractors::{
@@ -122,6 +123,29 @@ pub async fn search_music(
 ) -> Result<Json<SearchResults>, AppErrors> {
     Ok(Json(
         search::search(db, session.0.user_id, &query.query).await?,
+    ))
+}
+
+/// `POST /api/v1/music/listening_sessions` with `{"sessions": [{"id", "track_id", "started_at",
+/// "seconds", "utc_offset"}]}`, at most 500: keeps the time the caller listened to music.
+pub async fn add_listening_sessions(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    JsonBody(sent): JsonBody<ListeningSessions>,
+) -> Result<StatusCode, AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    listening::keep_sessions(db, session.0.user_id, sent.sessions, now).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/music/statistics?year=`: the caller's year in music.
+pub async fn get_music_statistics(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    QueryParams(query): QueryParams<MusicStatisticsQuery>,
+) -> Result<Json<MusicStatistics>, AppErrors> {
+    Ok(Json(
+        listening::statistics(db, session.0.user_id, query.year).await?,
     ))
 }
 

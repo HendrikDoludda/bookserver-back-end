@@ -12,6 +12,7 @@ pub mod scanner;
 pub mod sealed;
 pub mod search_words;
 pub mod stream_reader;
+pub mod time_spent;
 
 // `cfg(test)` is set only for this crate's own tests; the modules' tests reach these fixtures
 // through the `test-support` feature their dev-dependency turns on.

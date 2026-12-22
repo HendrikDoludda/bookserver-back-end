@@ -21,6 +21,7 @@
   },
   "sign_out_title": "Sign out?",
   "@sign_out_title": "Asked before signing out while books, albums or playlists are downloaded or media servers added.",
+  "statistics": "Statistics",
   "user": "Account",
-  "@user": "The button at the top right of the browse screens that opens Settings, Manage for admins, and Sign out."
+  "@user": "The button at the top right of the browse screens that opens Settings, Statistics, Manage for admins, and Sign out."
 }

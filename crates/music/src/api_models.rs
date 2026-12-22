@@ -3,7 +3,36 @@
 use serde::{Deserialize, Serialize};
 
 use crate::music_models::MatchedBy;
-use bookserver_core::{listing::SortDirection, models::WithId};
+use bookserver_core::{listing::SortDirection, models::WithId, time_spent::SentSession};
+
+/// `POST /music/listening_sessions`.
+#[derive(Debug, Deserialize)]
+pub struct ListeningSessions {
+    pub sessions: Vec<ListeningSession>,
+}
+
+/// Time the track `track_id` played, as the app measured it.
+#[derive(Debug, Deserialize)]
+pub struct ListeningSession {
+    pub track_id: i64,
+    #[serde(flatten)]
+    pub session: SentSession,
+}
+
+/// `GET /music/statistics`' query string.
+#[derive(Debug, Deserialize)]
+pub struct MusicStatisticsQuery {
+    pub year: i32,
+}
+
+/// A user's year in music: the seconds they listened in each month, January first.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct MusicStatistics {
+    pub year: i32,
+    /// The first year anything is kept of; `None` while nothing is.
+    pub first_year: Option<i32>,
+    pub listening_seconds: [i64; 12],
+}
 
 /// How `GET /music/libraries/{id}/artists` orders a library's artists, as its `sort` names it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]

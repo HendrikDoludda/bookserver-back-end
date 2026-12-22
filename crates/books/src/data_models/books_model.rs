@@ -457,7 +457,9 @@ pub struct ReadingModeSetting {
 /// together — and whether they finished the book; a field left out stays as it is. A place can't
 /// be cleared, so `null` for it is refused rather than read as left out. `read_at` is when the
 /// place was reached, in Unix seconds, for one the app kept while the server was out of reach; a
-/// place without it was reached just now.
+/// place without it was reached just now. A finish with a place joins the user's statistics, on the
+/// day it is `utc_offset` minutes east of UTC; `restarted` says the book was started again since it
+/// was finished before, for a finish kept offline together with that start.
 #[derive(Debug, Deserialize)]
 pub struct ProgressChange {
     #[serde(default, deserialize_with = "present")]
@@ -466,6 +468,10 @@ pub struct ProgressChange {
     pub total: Option<Option<i64>>,
     pub finished: Option<bool>,
     pub read_at: Option<i64>,
+    #[serde(default)]
+    pub utc_offset: i64,
+    #[serde(default)]
+    pub restarted: bool,
 }
 
 /// One entry of a book's page list. `width` and `height` are the image's pixels as stored (EXIF

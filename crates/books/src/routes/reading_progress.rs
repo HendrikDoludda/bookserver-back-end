@@ -5,9 +5,9 @@ use std::sync::Arc;
 use crate::{
     book_models::{BookMetadata, Place, ReadingProgress},
     data_models::books_model::ProgressChange,
-    database_related_scripts::db_reading_progress,
+    database_related_scripts::{db_reading_history, db_reading_progress},
 };
-use bookserver_core::{db::Database, error_types::AppErrors};
+use bookserver_core::{db::Database, error_types::AppErrors, time_spent::checked_utc_offset};
 
 /// The user's progress in the book — no place and unfinished while they have none; 404
 /// `not_found` for a book that doesn't exist.
@@ -26,8 +26,9 @@ pub async fn progress_of(
 /// Stores the change to the user's progress in the book, a place stamped with `now` — or with its
 /// `read_at`, when it sends one, then only while no place reached later is stored — and answers
 /// the progress as stored either way: 400 `invalid_request` for a change that changes nothing, a
-/// place that isn't whole and inside its total, or a `read_at` without a place or not after 1970;
-/// 404 `not_found` for a book that doesn't exist.
+/// place that isn't whole and inside its total, a `read_at` without a place or not after 1970, or
+/// an impossible `utc_offset`; 404 `not_found` for a book that doesn't exist. A place that
+/// finishes a book that wasn't, or was `restarted`, is kept in the reading history too.
 pub async fn save_progress(
     db: Arc<Database>,
     user_id: i64,
@@ -41,9 +42,23 @@ pub async fn save_progress(
         return Err(AppErrors::InvalidRequest);
     }
     let reached = checked_read_at(change.read_at, place, now)?;
+    let utc_offset = checked_utc_offset(change.utc_offset)?;
     db.transact(move |conn| {
         // The foreign key would refuse the row as well, but as a 500.
         Database::get_entry_with_connection::<BookMetadata>(conn, book_id)?;
+        if place.is_some() && finished == Some(true) {
+            let moment = reached.map_or(now, |(_, read_at)| read_at);
+            let was_finished = db_reading_progress::find(conn, user_id, book_id)?
+                .is_some_and(|progress| progress.finished);
+            // The same finish comes again when its first answer was lost, kept as of its arrival:
+            // no earlier than the moment the app now sends.
+            let counts = !was_finished
+                || (change.restarted
+                    && !db_reading_history::finished_since(conn, user_id, book_id, moment)?);
+            if counts {
+                db_reading_history::add_finish(conn, user_id, book_id, (moment, utc_offset))?;
+            }
+        }
         match reached {
             Some((place, read_at)) => db_reading_progress::save_reached_at(
                 conn, user_id, book_id, place, finished, read_at,
@@ -96,6 +111,8 @@ mod tests {
             total,
             finished: None,
             read_at: None,
+            utc_offset: 0,
+            restarted: false,
         }
     }
 

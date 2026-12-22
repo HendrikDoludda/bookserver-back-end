@@ -18,11 +18,11 @@ use crate::{
     metadata::MusicMetadata,
     music_models::{MusicAlbum, MusicAlbumColumns, MusicTrack, MusicTrackColumns},
     routes::api_caller::{
-        album_scan_status, choose_album_release, create_playlist, delete_playlist,
-        forget_album_release, get_album_candidates, get_album_cover, get_album_tracks,
-        get_artist_albums, get_library_albums, get_library_artists, get_playlist_tracks,
-        get_playlists, get_track_file, rename_playlist, scan_all_albums, scan_library_albums,
-        search_music, set_playlist_tracks,
+        add_listening_sessions, album_scan_status, choose_album_release, create_playlist,
+        delete_playlist, forget_album_release, get_album_candidates, get_album_cover,
+        get_album_tracks, get_artist_albums, get_library_albums, get_library_artists,
+        get_music_statistics, get_playlist_tracks, get_playlists, get_track_file, rename_playlist,
+        scan_all_albums, scan_library_albums, search_music, set_playlist_tracks,
     },
     scanner::music_scanner,
 };
@@ -106,6 +106,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0004_metadata.sql"),
         step: None,
     },
+    Migration {
+        version: 5,
+        name: "listening",
+        sql: include_str!("../migrations/0005_listening.sql"),
+        step: None,
+    },
 ];
 
 /// Music's routes, as the core nests them under `/api/v1/music`.
@@ -129,6 +135,8 @@ fn music_routes() -> Router<MusicState> {
         .route("/metadata/scan/status", get(album_scan_status))
         .route("/tracks/{id}/file", get(get_track_file))
         .route("/search", get(search_music))
+        .route("/listening_sessions", post(add_listening_sessions))
+        .route("/statistics", get(get_music_statistics))
         .route("/playlists", get(get_playlists).post(create_playlist))
         .route(
             "/playlists/{id}",
@@ -225,7 +233,7 @@ mod tests {
             .iter()
             .map(|m| m.version)
             .collect();
-        assert_eq!(versions, [1, 2, 3, 4]);
+        assert_eq!(versions, [1, 2, 3, 4, 5]);
     }
 
     /// A database migrated with the core's and music's migrations, foreign keys on.
@@ -321,7 +329,7 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         let music = |version| ("music".to_string(), version);
-        assert_eq!(recorded, [music(1), music(2), music(3), music(4)]);
+        assert_eq!(recorded, [music(1), music(2), music(3), music(4), music(5)]);
     }
 
     #[test]

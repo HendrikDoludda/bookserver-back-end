@@ -23,7 +23,7 @@
 | Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |
 | PDF covers in helper processes | Phase 2 | not started | [114-pdf-helper-processes](features/114-pdf-helper-processes.md) |
 | Volume descriptions from Hardcover | Phase 2 | not started | [115-hardcover-volumes](features/115-hardcover-volumes.md) |
-| Reading and listening statistics | Phase 2 | not started | [105-reading-statistics](features/105-reading-statistics.md) |
+| Reading and listening statistics | Phase 2 | in progress | [105-reading-statistics](features/105-reading-statistics.md) |
 | Reading goal | Phase 2 | blocked | [106-reading-goal](features/106-reading-goal.md) |
 | Per-library permissions | Phase 2 | in progress | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Music | Phase 2 | completed | [117-music](features/117-music.md) |

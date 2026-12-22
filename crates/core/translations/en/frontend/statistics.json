@@ -1,0 +1,24 @@
+{
+  "audiobook_time": "Time with audiobooks",
+  "books_finished": "Books finished",
+  "@books_finished": "Over the year's count and a bar per month: books, comics and audiobooks read or listened to the end. One marked read by hand isn't counted; one read again counts again.",
+  "current_streak": "Current streak",
+  "@current_streak": "How many days in a row the user has read or listened to a book, up to today; statistics.days under it.",
+  "days": {
+    "one": "{count} day",
+    "other": "{count} days",
+    "@other": "A streak's length."
+  },
+  "empty": "There is nothing to count on this server.",
+  "@empty": "In place of the statistics while the server's books and music are both switched off.",
+  "longest_streak": "Longest streak",
+  "music_time": "Time with music",
+  "reading_time": "Time reading",
+  "reload": "Reload",
+  "series_completed": "Series completed",
+  "@series_completed": "How many series the user finished the last unread book of in the year shown.",
+  "title": "Statistics",
+  "@title": "The title of the screen of the user's own statistics, opened from the user menu.",
+  "year_after": "Next year",
+  "year_before": "Previous year"
+}

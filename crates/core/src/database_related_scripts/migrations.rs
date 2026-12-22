@@ -241,6 +241,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0035_library_access.sql"),
         step: None,
     },
+    Migration {
+        version: 36,
+        name: "reading_history",
+        sql: include_str!("../../migrations/0036_reading_history.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.

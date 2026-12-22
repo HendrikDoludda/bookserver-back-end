@@ -25,10 +25,11 @@ use crate::{
         SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary,
         StartedBook,
     },
+    data_models::statistics_model::{ReadingSessions, Statistics, StatisticsQuery},
     database_related_scripts::db_reading_progress,
     routes::{
         book_chapters, book_management, browse, checkpoints, library_management, plan_to_read,
-        reading_modes, reading_progress, search, series_scores, served_files,
+        reading_history, reading_modes, reading_progress, search, series_scores, served_files,
     },
 };
 use bookserver_core::{
@@ -417,7 +418,8 @@ pub async fn get_progress(
     Ok(Json(reading_progress::progress_of(db, user_id, id).await?))
 }
 
-/// `PATCH /api/v1/books/{id}/progress` with `{"position"?, "total"?, "finished"?, "read_at"?}`:
+/// `PATCH /api/v1/books/{id}/progress` with `{"position"?, "total"?, "finished"?, "read_at"?,
+/// "utc_offset"?, "restarted"?}`:
 /// changes the calling user's progress in the book and answers it as stored.
 pub async fn save_progress(
     BookReader { user_id, id }: BookReader,
@@ -427,6 +429,30 @@ pub async fn save_progress(
     let now = convert_system_time_to_unix_time(SystemTime::now());
     Ok(Json(
         reading_progress::save_progress(db, user_id, id, change, now).await?,
+    ))
+}
+
+/// `POST /api/v1/reading_sessions` with `{"sessions": [{"id", "book_id", "started_at", "seconds",
+/// "utc_offset"}]}`, at most 500: keeps the time the calling user spent with books.
+pub async fn add_reading_sessions(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    JsonBody(sent): JsonBody<ReadingSessions>,
+) -> Result<StatusCode, AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    reading_history::keep_sessions(db, session.0.user_id, sent.sessions, now).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/account/statistics?year=&utc_offset=`: the calling user's year in books.
+pub async fn get_statistics(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    QueryParams(query): QueryParams<StatisticsQuery>,
+) -> Result<Json<Statistics>, AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    Ok(Json(
+        reading_history::statistics(db, session.0.user_id, query, now).await?,
     ))
 }
 

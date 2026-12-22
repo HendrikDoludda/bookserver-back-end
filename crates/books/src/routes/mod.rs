@@ -8,6 +8,7 @@ pub mod library_management;
 pub mod metadata_lookup;
 pub mod metadata_providers;
 pub mod plan_to_read;
+pub mod reading_history;
 pub mod reading_modes;
 pub mod reading_progress;
 pub mod search;
