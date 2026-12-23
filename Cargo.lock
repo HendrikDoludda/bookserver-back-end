@@ -459,6 +459,7 @@ name = "bookserver_photos"
 version = "0.1.15"
 dependencies = [
  "bookserver_core",
+ "rusqlite",
 ]
 
 [[package]]

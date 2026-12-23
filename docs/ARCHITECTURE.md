@@ -67,7 +67,8 @@
 - `crates/video/src/data_models/` — video's bodies (`watch_room_model.rs`).
 
 ### Photos: `crates/photos` (`bookserver_photos`)
-- `crates/photos/src/photos_module.rs` — photos' `Module`: the `photos` library type.
+- `crates/photos/src/photos_module.rs` — photos' `Module`: the `photos` library type and its migrations.
+- `crates/photos/migrations/` — photos' numbered SQL files, embedded at compile time.
 
 ### The server: the root package (`bookserver_backend`)
 - `src/main.rs` — entry point: tracing, the parts of each module compiled in, database, the modules' switches, scan jobs, the watch of the directories of the modules switched on, `start_server`.
@@ -220,7 +221,7 @@
 - An API answer never carries a server file path or a file hash: a book goes out as `BookSummary`, and its file and cover are reached by its id. The exceptions are an admin's answer about an added directory, which carries that directory's own path, a scan's status, whose scope names the folders it reads and whose failures carry a path inside their directory, `GET /books/{id}`, whose `file_name` is the last part of its book's path — never a folder above it (`books_model::file_name`), and the folders inside a directory (`GET /directories/{id}/folders`), an upload preview's folder and an upload's answer, which name only folders and files inside it.
 - A path inside a directory in an API answer has `/` between its names on every system (`scan_model::relative_path`, `uploads::Folder::relative`).
 - Every reference to another table is a declared `FOREIGN KEY` — `PRAGMA foreign_keys = ON` enforces only declared ones.
-- Times are stored as `INTEGER` unix seconds and read with `read_time` (must have a value — NULL is an error naming the column) or `read_optional_time` (NULL is `None`).
+- Times are stored as `INTEGER` unix seconds and read with `read_time` (must have a value — NULL is an error naming the column) or `read_optional_time` (NULL is `None`); only a photo's `taken_at` is text, `YYYY-MM-DDTHH:MM:SS` as its camera's clock showed it, without a time zone.
 - A column is nullable exactly when its Rust field is an `Option`.
 - The scanner finds a series by `match_key` — the title it was first found under, lowercased and then composed (NFC) in Rust — or by a key in `series_match_keys`, the keys of the series merged into it, among the series holding a book of the same directory and kind — audio (`BookFormat::is_audio`) or not; never by `name`, which an admin edits. A series merge that would mix the two kinds is refused (409 `mixed_series`).
 - The scan reads a book's file outside any transaction, then stores its series, library link and row in one `IMMEDIATE` transaction of their own — never one per scan, which would hold the write lock for its whole length.
