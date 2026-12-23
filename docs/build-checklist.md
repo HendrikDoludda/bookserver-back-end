@@ -23,12 +23,12 @@
 | Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |
 | PDF covers in helper processes | Phase 2 | not started | [114-pdf-helper-processes](features/114-pdf-helper-processes.md) |
 | Volume descriptions from Hardcover | Phase 2 | not started | [115-hardcover-volumes](features/115-hardcover-volumes.md) |
-| Reading and listening statistics | Phase 2 | in progress | [105-reading-statistics](features/105-reading-statistics.md) |
-| Reading goal | Phase 2 | in progress | [106-reading-goal](features/106-reading-goal.md) |
-| Per-library permissions | Phase 2 | in progress | [92-per-library-permissions](features/92-per-library-permissions.md) |
+| Reading and listening statistics | Phase 2 | completed | [105-reading-statistics](features/105-reading-statistics.md) |
+| Reading goal | Phase 2 | completed | [106-reading-goal](features/106-reading-goal.md) |
+| Per-library permissions | Phase 2 | completed | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Music | Phase 2 | completed | [117-music](features/117-music.md) |
 | Music metadata from MusicBrainz | Phase 2 | completed | [126-music-metadata](features/126-music-metadata.md) |
-| Photo library | Phase 2 | blocked | [118-photo-library](features/118-photo-library.md) |
+| Photo library | Phase 2 | not started | [118-photo-library](features/118-photo-library.md) |
 | Music, audiobooks and photos from media servers | Phase 2 | blocked | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |
 | Hide sensitive items from default views | optional | not started | [67-hide-sensitive-items](features/67-hide-sensitive-items.md) |

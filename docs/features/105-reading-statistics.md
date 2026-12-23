@@ -1,6 +1,6 @@
 # Reading and listening statistics
 
-State: in progress
+State: completed
 
 Each user's own statistics: books finished per month and year, series completed, reading streaks,
 and time spent reading, with audiobooks and with music. Read state keeps only each book's latest
@@ -22,4 +22,4 @@ ships it.
 - [x] 4 h · A Statistics screen: a year picker, books finished per month as bars, the year's totals, series completed, streaks, and time reading, with audiobooks and with music — music's left out while its module is off [FE]
 - [x] 0.5 h · "Statistics" in the user menu, beside Settings (`user_menu.dart`) [FE]
 - [x] 0.5 h · Texts for the screen and the menu entry, English and German [BE]
-- [ ] 1 h · [Checks by hand](../105-reading-statistics-checks.md)
+- [x] 1 h · Checks by hand

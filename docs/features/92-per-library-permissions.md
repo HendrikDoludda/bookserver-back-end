@@ -1,6 +1,6 @@
 # Per-library permissions
 
-State: in progress
+State: completed
 
 An admin decides which libraries a member sees: all of them, as every account starts, or only the
 ones ticked — a kids' library, for example. A library added later stays hidden from a restricted
@@ -14,4 +14,4 @@ member; admins see everything. What a user may not see answers 404, as if it did
 - [x] ? h · Music's member routes and lists the same; a playlist leaves out hidden tracks, and saving its order keeps them at its end [BE]
 - [x] ? h · "Libraries" in a member's menu under Manage → Users: a switch for all libraries, and a checklist [FE]
 - [x] ? h · Texts for the screen, English and German [BE]
-- [ ] ? h · [Checks by hand](../92-per-library-permissions-checks.md)
+- [x] ? h · Checks by hand

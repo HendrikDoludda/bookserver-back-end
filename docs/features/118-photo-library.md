@@ -1,8 +1,6 @@
 # Photo library
 
-State: blocked
-
-**Blocked:** needs per-library permissions ([92](92-per-library-permissions.md)), so a photo library reaches only the users it is assigned to.
+State: not started
 
 A photo library on the server: each image is a photo and each folder an album, shown as a timeline
 by the date taken, with thumbnails written at scan time. A folder of images is an image-folder book
