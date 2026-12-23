@@ -37,6 +37,15 @@
   },
   "size": "Size",
   "@size": "In a photo's details: its width and height in pixels.",
+  "slideshow_play": "Play slideshow",
+  "@slideshow_play": "The viewer's button that shows one photo after another by itself.",
+  "slideshow_seconds": {
+    "one": "{count} second",
+    "other": "{count} seconds",
+    "@other": "In the menu for how long the slideshow shows each photo; {count} is 3, 5, 10, 30 or 60."
+  },
+  "slideshow_time": "Time per photo",
+  "@slideshow_time": "The viewer's button that opens the menu for how long the slideshow shows each photo.",
   "taken": "Taken",
   "@taken": "In a photo's details: the day and time on the camera's clock.",
   "timeline": "Timeline",

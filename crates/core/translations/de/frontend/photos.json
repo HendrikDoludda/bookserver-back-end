@@ -25,6 +25,12 @@
     "other": "{listed} von {count} Fotos angezeigt – die übrigen haben ein Format, das dieses Gerät nicht darstellen kann"
   },
   "size": "Größe",
+  "slideshow_play": "Diashow starten",
+  "slideshow_seconds": {
+    "one": "{count} Sekunde",
+    "other": "{count} Sekunden"
+  },
+  "slideshow_time": "Zeit pro Foto",
   "taken": "Aufgenommen",
   "timeline": "Zeitleiste"
 }

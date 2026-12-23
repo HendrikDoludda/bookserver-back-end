@@ -1,6 +1,6 @@
 # Photo library
 
-State: in progress
+State: completed
 
 A photo library on the server: each image is a photo and each folder an album, shown as a timeline
 by the date taken, with thumbnails written at scan time. A folder of images is an image-folder book
@@ -28,7 +28,10 @@ in every other library; in a Photos library it is an album.
 - [x] 3 h · Albums: a grid of albums, each shown by its first photo; an album's albums, then its photos, without HEIC and with the timeline's count line where the device can't display it [FE]
 - [x] ? h · The app finds out as the first photo library opens whether its device can display HEIC, by decoding a tiny one it ships with; where it can't, it asks for the timeline without HEIC, and the top of the library says "120 of 340 photos shown — the rest are in a format this device can't display" [FE]
 - [x] 4 h · The viewer: swipe between photos, pinch and double-tap zoom; the thumbnail at once, the original as it arrives; the date, camera, size in pixels, file, album and whether the file holds a location in a sheet [FE]
-- [ ] 2 h · Check by hand: a Photos library scanned — albums as its folders, photos by date taken, a portrait photo upright in the grid and the viewer, as JPEG and as HEIC; the count shown on a device without HEIC; an account not assigned to it sees neither the library nor a photo; swipe and zoom on the phone; a photo opened over the remote address
-
-## Missing information
-- [ ] Roughly how many photos the first scan reads, which holds up book and music scans meanwhile — answered by: you, from your photo folders
+- [x] 3 h · Slideshow in the viewer: a play button turns to the next photo after a set time, counted once the photo's original shows or has failed, and from the last to the first; the bar hides while it plays; a tap, a swipe, an arrow key, a zoom or the app leaving the screen pauses it [FE]
+- [x] 1 h · The time per photo — 3, 5, 10, 30 or 60 seconds, 5 at first — in a menu of the viewer's bar, kept on the device [FE]
+- [x] 0.5 h · The screen stays awake while the slideshow plays, through `wakelock_plus` [FE]
+- [x] 0.25 h · Texts for the slideshow, English and German [BE]
+- [x] 0.5 h · Check by hand: the slideshow on the phone and on the Mac
+- [x] 2 h · Check by hand: a Photos library scanned — albums as its folders, photos by date taken, a portrait photo upright in the grid and the viewer, as JPEG and as HEIC; the count shown on a device without HEIC; swipe and zoom on the phone; a photo opened over the remote address
+- [x] 0.25 h · Check by hand: an account not assigned to the Photos library sees neither the library nor a photo in the app

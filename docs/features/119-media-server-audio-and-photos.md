@@ -1,8 +1,6 @@
 # Music, audiobooks and photos from media servers
 
-State: blocked
-
-**Blocked:** builds on the players and screens of [117](117-music.md) and [118](118-photo-library.md).
+State: not started
 
 The app plays the music and audiobooks and shows the photos that Plex, Jellyfin and Emby hold,
 through the app's media-server adapters, in the same screens and player as the book server's own. Each media server

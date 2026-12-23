@@ -28,8 +28,8 @@
 | Per-library permissions | Phase 2 | completed | [92-per-library-permissions](features/92-per-library-permissions.md) |
 | Music | Phase 2 | completed | [117-music](features/117-music.md) |
 | Music metadata from MusicBrainz | Phase 2 | completed | [126-music-metadata](features/126-music-metadata.md) |
-| Photo library | Phase 2 | in progress | [118-photo-library](features/118-photo-library.md) |
-| Music, audiobooks and photos from media servers | Phase 2 | blocked | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |
+| Photo library | Phase 2 | completed | [118-photo-library](features/118-photo-library.md) |
+| Music, audiobooks and photos from media servers | Phase 2 | not started | [119-media-server-audio-and-photos](features/119-media-server-audio-and-photos.md) |
 | PIN or re-login to open sensitive items | optional | not started | [62-sensitive-pin-or-reauth](features/62-sensitive-pin-or-reauth.md) |
 | Hide sensitive items from default views | optional | not started | [67-hide-sensitive-items](features/67-hide-sensitive-items.md) |
 | Per-user visibility of sensitive items | optional | not started | [68-sensitive-per-user-visibility](features/68-sensitive-per-user-visibility.md) |
