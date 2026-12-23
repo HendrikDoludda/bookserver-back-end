@@ -1,7 +1,16 @@
 //! Photos as a module of the core: the libraries of photos.
 
-use crate::scanner::photo_scanner;
+use axum::{routing::get, Router};
+
+use crate::{
+    routes::api_caller::{
+        get_album, get_album_photos, get_library_albums, get_library_months, get_library_photos,
+        get_photo, get_photo_file, get_photo_thumbnail,
+    },
+    scanner::photo_scanner,
+};
 use bookserver_core::{
+    app_state::CoreState,
     data_models::scan_model::{ScanProgress, ScanReport},
     database_related_scripts::migrations::Migration,
     db::Database,
@@ -26,6 +35,19 @@ const MIGRATIONS: &[Migration] = &[Migration {
     step: None,
 }];
 
+/// Photos' routes, as the core nests them under `/api/v1/photos`.
+fn photo_routes() -> Router<CoreState> {
+    Router::new()
+        .route("/libraries/{id}/months", get(get_library_months))
+        .route("/libraries/{id}/items", get(get_library_photos))
+        .route("/libraries/{id}/albums", get(get_library_albums))
+        .route("/albums/{id}", get(get_album))
+        .route("/albums/{id}/items", get(get_album_photos))
+        .route("/items/{id}", get(get_photo))
+        .route("/items/{id}/thumbnail", get(get_photo_thumbnail))
+        .route("/items/{id}/file", get(get_photo_file))
+}
+
 impl Module for PhotosModule {
     fn id(&self) -> ModuleId {
         ModuleId::Photos
@@ -33,6 +55,10 @@ impl Module for PhotosModule {
 
     fn library_types(&self) -> &'static [LibraryType] {
         &[LibraryType::Photos]
+    }
+
+    fn router(&self, core: &CoreState) -> Router {
+        photo_routes().with_state(core.clone())
     }
 
     fn scanner(&self) -> Option<&dyn Scanner> {

@@ -3,12 +3,13 @@
 
 use std::{fs, io::Cursor, path::Path, path::PathBuf, sync::Arc, time::SystemTime};
 
+use axum::{http::StatusCode, Router};
 use exif::{experimental::Writer, Field, In, Rational, Tag, Value};
 use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
     ExtendedColorType, ImageEncoder,
 };
-use rusqlite::types::FromSql;
+use rusqlite::{params, types::FromSql};
 
 use crate::photos_module::PhotosModule;
 use bookserver_core::{
@@ -18,9 +19,10 @@ use bookserver_core::{
     },
     db::Database,
     error_types::AppErrors,
-    modules::{ModuleSwitches, Modules},
+    modules::{Module, ModuleSwitches, Modules},
+    routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
-    test_support::{TempDatabase, TempDir},
+    test_support::{authorized, call, json, TempDatabase, TempDir},
 };
 
 /// An upright HEIC of 64 by 48 without EXIF, made from a generated picture.
@@ -187,4 +189,75 @@ pub fn jpeg_claiming(width: u16, height: u16) -> Vec<u8> {
     bytes[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
     bytes[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
     bytes
+}
+
+/// Photos' routes alone, mounted under `/api/v1/photos` as the server mounts them.
+pub fn photos_app(temp: &TempDatabase) -> Router {
+    let routes = PhotosModule.router(&temp.core_state(Mailer::Disabled));
+    Router::new().nest("/api/v1/photos", routes)
+}
+
+/// What `GET /api/v1/photos<uri>` answers the session `token`.
+pub async fn get(app: &Router, token: &str, uri: &str) -> (StatusCode, serde_json::Value) {
+    let uri = format!("/api/v1/photos{uri}");
+    let (status, _, body) = call(app, authorized("GET", &uri, token, None)).await;
+    (status, json(&body))
+}
+
+/// A library `name` of `library_type`; answers its id.
+pub fn insert_library(temp: &TempDatabase, name: &str, library_type: &str) -> i64 {
+    inserted(
+        temp,
+        "INSERT INTO library (library_name, library_type) VALUES (?1, ?2)",
+        params![name, library_type],
+    )
+}
+
+pub fn insert_directory(temp: &TempDatabase, path: &str, library: Option<i64>) -> i64 {
+    inserted(
+        temp,
+        "INSERT INTO directories (path, library_id) VALUES (?1, ?2)",
+        params![path, library],
+    )
+}
+
+pub fn insert_album(temp: &TempDatabase, directory: i64, path: &str, parent: Option<i64>) -> i64 {
+    inserted(
+        temp,
+        "INSERT INTO photos_albums (directory_id, path, parent_id) VALUES (?1, ?2, ?3)",
+        params![directory, path, parent],
+    )
+}
+
+/// A photo at `path` of 40 by 30 pixels in `album`, its hash its path's last part.
+pub fn insert_photo(
+    temp: &TempDatabase,
+    album: i64,
+    path: &str,
+    format: &str,
+    taken_at: &str,
+) -> i64 {
+    inserted(
+        temp,
+        "INSERT INTO photos_items (album_id, directory_id, file_path, format, taken_at, width, \
+         height, camera, has_location, file_hash) \
+         SELECT id, directory_id, ?2, ?3, ?4, 40, 30, 'Testmaker', 1, ?5 \
+         FROM photos_albums WHERE id = ?1",
+        params![
+            album,
+            path,
+            format,
+            taken_at,
+            Path::new(path).file_name().unwrap().to_str()
+        ],
+    )
+}
+
+fn inserted(temp: &TempDatabase, statement: &str, values: impl rusqlite::Params) -> i64 {
+    temp.db
+        .setup_new_transaction(|conn| {
+            assert_eq!(conn.execute(statement, values).unwrap(), 1);
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
 }

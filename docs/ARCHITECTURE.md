@@ -67,8 +67,11 @@
 - `crates/video/src/data_models/` — video's bodies (`watch_room_model.rs`).
 
 ### Photos: `crates/photos` (`bookserver_photos`)
-- `crates/photos/src/photos_module.rs` — photos' `Module`: the `photos` library type, its scanner and its migrations.
-- `crates/photos/src/photo_models.rs` — `PhotoAlbum`, `Photo` and `PhotoFormat`; their rows' traits in `crates/photos/src/database_related_scripts/photo_rows.rs`.
+- `crates/photos/src/photos_module.rs` — photos' `Module`: the `photos` library type, its routes, its scanner and its migrations.
+- `crates/photos/src/api_models.rs` — what photos' routes read from a request and answer.
+- `crates/photos/src/photo_models.rs` — `PhotoAlbum`, `Photo` and `PhotoFormat`.
+- `crates/photos/src/database_related_scripts/` — `photo_rows.rs` (the rows' traits), `db_photos.rs` (the lists' and counts' SQL), `db_visibility.rs` (which albums and photos a user sees).
+- `crates/photos/src/routes/` — `api_caller.rs` (the handlers), `browse.rs` (the lists, the albums' sums and a photo's details), `readers.rs` (`PhotoAlbumReader`, `PhotoReader`), `served_files.rs` (the checked paths of a thumbnail and an original).
 - `crates/photos/src/scanner/` — `photo_scanner.rs` (photos' scanner: stores each picture the walk finds as a photo in a transaction of its own, deletes the photos it lost, and reports what it couldn't read or store), `photo_details.rs` (what a photo's file states: format, size as shown, date taken, camera, whether it names a place), `albums.rs` (a photo's albums, found or made, and the emptied ones deleted), `thumbnails.rs` (`Thumbnails`: each photo's small JPEG, made when missing, and the ones no photo's hash names deleted).
 - `crates/photos/src/test_support.rs` — photos' test fixtures: pictures with an EXIF block of their own, and the two generated HEICs in `crates/photos/tests/fixtures/`.
 - `crates/photos/migrations/` — photos' numbered SQL files, embedded at compile time.
@@ -96,7 +99,7 @@
 - A provider's key is write-only: set and removed through `/api/v1/metadata/providers/{name}/key`, answered only as `key_set`, opened only to be sent to its provider.
 - An account endpoint re-checks the password with `check_current_password` (`login.rs`): login's throttle, and 400 `incorrect_password` for a wrong one — never login's 401, which the app reads as an ended session.
 - A permission check is an Axum extractor composed on `AuthSession` (as `AdminSession` is), not an `if` inside handlers.
-- A member route naming a library, series, book, cover, album or track takes `LibraryReader`, `SeriesReader`, `BookReader`, `CoverReader`, `AlbumReader` or `TrackReader` in place of `AuthSession` and `PathParams`; what the caller may not see answers the 404 `not_found` of what doesn't exist.
+- A member route naming a library, series, book, cover, album or track takes `LibraryReader`, `SeriesReader`, `BookReader`, `CoverReader`, `AlbumReader`, `TrackReader`, `PhotoAlbumReader` or `PhotoReader` in place of `AuthSession` and `PathParams`; what the caller may not see answers the 404 `not_found` of what doesn't exist.
 - A list that spans libraries is filtered in SQL through `visible_libraries` and `unrestricted_users`, before any limit; the rule itself stands in those two views alone.
 - An admin sees every library, whatever `library_access` holds; what is in no library is seen only by those who see all.
 - Every session starts in `login::start_login`, which refuses an account with `disabled_at` set — 403 `account_disabled`, only after its password checked out — in the transaction that writes the session; disabling an account ends its sessions and its logins waiting for a code.
@@ -109,6 +112,9 @@
 - List endpoints return `WithId<T>`: the row id plus the metadata, flattened in JSON; a list of values rather than rows — a library's tags or authors — is a plain array of them, and a list of rows without an id carries the key they have instead — a language its `code`, a text of the editor its `namespace` and `name`.
 - A list never carries a description, however long its entries' are: a book list says only `has_description`, and `GET /books/{id}` sends the text, as `GET /series/{id}` does a series'.
 - A browse list — `GET /libraries/{id}/series`, `GET /series/{id}/books`, `GET /music/libraries/{id}/artists` and `…/albums` — reads its filters, its order and its page from the query string — the order and its `direction` as enums (`SeriesOrder`, `BookOrder`, `ArtistOrder`, `AlbumOrder`, `SortDirection`), `finished` as a bool, anything else 400 `invalid_request` — and is filtered, ordered and cut in Rust over the rows it read (each module's `browse.rs`, with the core's `listing.rs`), never in SQL built from the request. An empty filter counts as left out; without `direction` an order runs as it starts (`start_direction`); a row without what its order goes by comes last either way; without `limit` it answers every row; a page holds 1 to 500.
+- A photo list — `GET /photos/libraries/{id}/items`, newest first, and `GET /photos/albums/{id}/items`, oldest first — is the exception: filtered, ordered and cut in SQL (`db_photos.rs`), its values bound, and 500 photos without `limit`.
+- `heic=false` leaves HEIC photos out of photo lists and month counts; `photo_count` counts every photo, `listed_count` those listed. An album's `total_photo_count` counts those below it too.
+- Photos' routes answer names, never paths, and of a photo's place only `has_location`; the original (`GET /photos/items/{id}/file`) is sent unchanged, as the media type of the format the scan found.
 - A place `PATCH /books/{id}/progress` gets with `read_at` — when it was reached, for one the app kept while the server was out of reach — is stored with its `finished` only while no place reached later is, and stamps `last_read_at` with that moment, never with its arrival; a moment later than now counts as now.
 - A book's next (`GET /books/{id}/next`) is the entry `GET /series/{id}/books` lists after it, found through that list's own function (`browse::next_book`): `null` for a series' last book and a book in no series, 404 only for an unknown book.
 - A watch room's events (`GET /watch_rooms/{id}/events`) are the one answer that streams: axum's `Sse` over the room's `broadcast`, a keep-alive every 10 s, `X-Accel-Buffering: no`, ending when the caller's session token runs out.

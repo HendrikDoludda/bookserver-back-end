@@ -54,6 +54,10 @@ impl Thumbnails {
         }
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// The thumbnail of a photo whose file hashes to `hash`.
     pub fn path_of(&self, hash: &str) -> PathBuf {
         self.folder.join(name_of(hash))

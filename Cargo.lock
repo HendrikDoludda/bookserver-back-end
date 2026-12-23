@@ -458,6 +458,7 @@ dependencies = [
 name = "bookserver_photos"
 version = "0.1.15"
 dependencies = [
+ "axum",
  "bookserver_core",
  "chrono",
  "heifer",
@@ -465,6 +466,8 @@ dependencies = [
  "kamadak-exif",
  "rusqlite",
  "serde",
+ "serde_json",
+ "tokio",
  "tracing",
 ]
 

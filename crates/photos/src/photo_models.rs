@@ -56,6 +56,16 @@ impl PhotoFormat {
             PhotoFormat::Heic => "heic",
         }
     }
+
+    pub fn media_type(&self) -> &'static str {
+        match self {
+            PhotoFormat::Jpeg => "image/jpeg",
+            PhotoFormat::Png => "image/png",
+            PhotoFormat::WebP => "image/webp",
+            PhotoFormat::Gif => "image/gif",
+            PhotoFormat::Heic => "image/heic",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

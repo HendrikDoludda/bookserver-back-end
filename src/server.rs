@@ -414,6 +414,18 @@ mod tests {
         ("GET", "/api/v1/music/metadata/scan/status"),
     ];
 
+    /// Every route of photos'.
+    const PHOTOS_GUARDED_ROUTES: &[(&str, &str)] = &[
+        ("GET", "/api/v1/photos/libraries/1/months"),
+        ("GET", "/api/v1/photos/libraries/1/items"),
+        ("GET", "/api/v1/photos/libraries/1/albums"),
+        ("GET", "/api/v1/photos/albums/1"),
+        ("GET", "/api/v1/photos/albums/1/items"),
+        ("GET", "/api/v1/photos/items/1"),
+        ("GET", "/api/v1/photos/items/1/thumbnail"),
+        ("GET", "/api/v1/photos/items/1/file"),
+    ];
+
     /// Every route of video's.
     const VIDEO_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("POST", "/api/v1/watch_rooms"),
@@ -445,7 +457,8 @@ mod tests {
             .iter()
             .chain(BOOKS_GUARDED_ROUTES)
             .chain(MUSIC_GUARDED_ROUTES)
-            .chain(VIDEO_GUARDED_ROUTES);
+            .chain(VIDEO_GUARDED_ROUTES)
+            .chain(PHOTOS_GUARDED_ROUTES);
         for &(method, uri) in routes {
             for token in [None, Some("expired")] {
                 let request = match token {
@@ -483,11 +496,15 @@ mod tests {
         let video = || -> Arc<dyn Module> { Arc::new(VideoModule::new(WatchRooms::new())) };
         let music = || -> Arc<dyn Module> { Arc::new(super::music_for_tests()) };
 
-        for (modules, with_books, with_music, with_video) in [
-            (vec![], false, false, false),
-            (vec![books()], true, false, false),
-            (vec![music()], false, true, false),
-            (vec![video()], false, false, true),
+        let photos =
+            || -> Arc<dyn Module> { Arc::new(bookserver_photos::photos_module::PhotosModule) };
+
+        for (modules, with_books, with_music, with_video, with_photos) in [
+            (vec![], false, false, false, false),
+            (vec![books()], true, false, false, false),
+            (vec![music()], false, true, false, false),
+            (vec![video()], false, false, true, false),
+            (vec![photos()], false, false, false, true),
         ] {
             let app = app(CoreState {
                 modules: Modules::new(modules).unwrap(),
@@ -498,6 +515,7 @@ mod tests {
                 (BOOKS_GUARDED_ROUTES, with_books),
                 (MUSIC_GUARDED_ROUTES, with_music),
                 (VIDEO_GUARDED_ROUTES, with_video),
+                (PHOTOS_GUARDED_ROUTES, with_photos),
             ] {
                 let (expected, key) = match served {
                     true => (StatusCode::UNAUTHORIZED, "unauthorized"),
@@ -506,7 +524,7 @@ mod tests {
                 for &(method, uri) in routes {
                     let (status, _, body) = call(&app, bare(method, uri)).await;
                     let mounted = format!(
-                        "{method} {uri}, books {with_books}, music {with_music}, video {with_video}"
+                        "{method} {uri}, books {with_books}, music {with_music}, video {with_video}, photos {with_photos}"
                     );
                     assert_eq!(status, expected, "{mounted}");
                     assert_eq!(
@@ -550,6 +568,11 @@ mod tests {
         let (status, refused) = send("POST", "/api/v1/libraries", photo_library()).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(refused, serde_json::json!({ "error": "module_off" }));
+        for &(method, uri) in PHOTOS_GUARDED_ROUTES {
+            // Without a session: a route that is on answers 401.
+            let (status, _, _) = call(&app, bare(method, uri)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
 
         let (status, _) = send("PATCH", "/api/v1/modules/photos", switched(true)).await;
         assert_eq!(status, StatusCode::OK);
