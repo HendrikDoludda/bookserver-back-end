@@ -1,5 +1,5 @@
 //! Photos' scanner: each folder the core hands it walked once, each picture in it stored as a photo
-//! in a transaction of its own with its albums, the photos no walk met deleted where the drive is
+//! in a transaction of its own with its albums, then given its thumbnail, the photos no walk met deleted where the drive is
 //! surely there, and what couldn't be read or stored reported.
 
 use std::{
@@ -10,13 +10,14 @@ use std::{
 };
 
 use rusqlite::Connection;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     photo_models::{Photo, PhotoColumns},
     scanner::{
         albums,
         photo_details::{self, PhotoDetails},
+        thumbnails::Thumbnails,
     },
 };
 use bookserver_core::{
@@ -47,6 +48,7 @@ pub fn scan(
 ) -> Result<ScanReport, AppErrors> {
     let started = Instant::now();
     let measure = Measure::default();
+    let thumbnails = Thumbnails::of(db);
     // Every folder is walked before any photo is read, so the progress knows how many there are.
     let walks: Vec<Walk> = measure.time(&measure.walk, || {
         targets
@@ -85,7 +87,15 @@ pub fn scan(
                 }
                 heartbeat.at(path);
                 let reading = Instant::now();
-                let stored = store(db, target, path, &context, heartbeat, &measure);
+                let stored = store(db, target, path, &context, heartbeat, &measure).and_then(
+                    |(stored, hash)| {
+                        // After its row: whatever unpacking it does, the photo is stored.
+                        measure.time(&measure.details, || {
+                            thumbnails.make_missing(path, &hash, heartbeat)
+                        })?;
+                        Ok(stored)
+                    },
+                );
                 let format = path
                     .extension()
                     .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
@@ -110,6 +120,9 @@ pub fn scan(
     report.removed = transaction(db, heartbeat, &measure, |conn| {
         Ok(remove_lost(conn, &context)?)
     })?;
+    if let Err(error) = thumbnails.remove_unnamed(db, heartbeat) {
+        warn!("the thumbnail folder couldn't be tidied: {error}");
+    }
     report.measures = measure.finish();
     log_ended(&report, found, started.elapsed());
     Ok(report)
@@ -147,7 +160,7 @@ struct Place<'a> {
 
 /// Stores the photo at `path` as a new one — or as a moved one, in the row whose file `context`
 /// shows gone — or brings its stored row up to date with it. Its file is read only when its
-/// fingerprint changed, its details only when its contents did.
+/// fingerprint changed, its details only when its contents did. Answers its file's hash too.
 fn store(
     db: &Database,
     target: &ScanTarget,
@@ -155,7 +168,7 @@ fn store(
     context: &ScanContext,
     heartbeat: &Heartbeat,
     measure: &Measure,
-) -> Result<Stored, ScanProblem> {
+) -> Result<(Stored, String), ScanProblem> {
     measure.sized(None);
     let file_path = path.to_string_lossy().into_owned();
     // Taken before the file is read: a change while it is read then shows at the next scan.
@@ -171,11 +184,12 @@ fn store(
             )
         })
         .map_err(|_| ScanProblem::StoreFailed)?;
-    if let Some(stored) = &stored {
-        if fingerprint.is_some() && fingerprint == stored.data.fingerprint {
-            return Ok(Stored::Unchanged);
+    let stored = match stored {
+        Some(stored) if fingerprint.is_some() && fingerprint == stored.data.fingerprint => {
+            return Ok((Stored::Unchanged, stored.data.file_hash));
         }
-    }
+        stored => stored,
+    };
     let contents = measure.time(&measure.hash, || {
         hash_files(&[path.to_path_buf()], heartbeat, &mut |read| {
             measure.hashed(read)
@@ -189,10 +203,11 @@ fn store(
         fingerprint,
         hash: &contents.hash,
     };
-    match stored {
+    let stored = match stored {
         Some(stored) => refresh(db, &place, stored, heartbeat, measure),
         None => add(db, &place, context, heartbeat, measure),
-    }
+    }?;
+    Ok((stored, contents.hash))
 }
 
 /// Brings the stored photo up to date with its file: one only touched takes its new fingerprint,
@@ -416,6 +431,7 @@ mod tests {
     use std::{fs::File, time::SystemTime};
 
     use exif::Tag;
+    use image::ImageFormat;
 
     use super::*;
     use crate::{
@@ -428,7 +444,7 @@ mod tests {
     use bookserver_core::{
         data_models::scan_model::{ScanFailure, ScanScope},
         error_types::ScanError,
-        test_support::{TempDatabase, TempDir},
+        test_support::{encoded_image, TempDatabase, TempDir},
     };
 
     /// A photo library's folder and the database it is scanned into.
@@ -477,6 +493,25 @@ mod tests {
 
         fn id(&self, path: &Path) -> Option<i64> {
             self.photo(path).map(|photo| photo.id)
+        }
+
+        /// The files in the thumbnail folder, by name.
+        fn thumbnails(&self) -> Vec<String> {
+            let folder = self.temp.db.folder().join("photos_thumbnails");
+            let Ok(entries) = fs::read_dir(folder) else {
+                return Vec::new();
+            };
+            let mut names: Vec<String> = entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// Where the thumbnail of the photo stored at `path` lies.
+        fn thumbnail(&self, path: &Path) -> PathBuf {
+            let hash = self.photo(path).unwrap().data.file_hash;
+            Thumbnails::of(&self.temp.db).path_of(&hash)
         }
 
         fn stored(&self) -> usize {
@@ -871,5 +906,190 @@ mod tests {
             ..found
         };
         assert_eq!(heard.last(), Some(&last));
+    }
+
+    /// A PNG whose header can be read and whose pixels can't.
+    fn damaged() -> Vec<u8> {
+        let mut png = encoded_image(ImageFormat::Png, 200, 200);
+        png.truncate(png.len() / 2);
+        png
+    }
+
+    #[test]
+    fn each_photo_gets_a_thumbnail_once_and_copies_share_one() {
+        let library = Library::new();
+        let paths = [
+            library.write("a/1.jpg", &jpeg(6, 4)),
+            library.write("a/2.heic", TURNED_HEIC),
+        ];
+        library.write("b/copy.jpg", &jpeg(6, 4));
+
+        library.scan();
+
+        assert_eq!(library.stored(), 3);
+        assert_eq!(library.thumbnails().len(), 2);
+        let written = paths.map(|path| {
+            let thumbnail = library.thumbnail(&path);
+            let time = fs::metadata(&thumbnail).unwrap().modified().unwrap();
+            (thumbnail, time)
+        });
+        library.scan();
+        for (thumbnail, time) in written {
+            let now = fs::metadata(&thumbnail).unwrap().modified().unwrap();
+            assert_eq!(now, time, "it wasn't written again");
+        }
+    }
+
+    #[test]
+    fn a_missing_thumbnail_is_made_again_and_its_photo_left_as_it_is() {
+        let library = Library::new();
+        let path = library.write("1.jpg", &jpeg(6, 4));
+        let other = library.write("2.jpg", &jpeg(7, 4));
+        library.scan();
+        let before = library.photo(&path).unwrap().data;
+        fs::write(library.thumbnail(&other), b"kept").unwrap();
+        fs::remove_file(library.thumbnail(&path)).unwrap();
+
+        let report = library.scan();
+
+        assert_eq!(counts(&report), (0, 0, 2, 0, 0));
+        assert!(library.thumbnail(&path).is_file());
+        assert_eq!(library.photo(&path).unwrap().data, before);
+        assert_eq!(fs::read(library.thumbnail(&other)).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_moved_photo_keeps_its_thumbnail_and_a_changed_one_gets_another() {
+        let library = Library::new();
+        let old = library.write("a/1.jpg", &jpeg(6, 4));
+        library.scan();
+        let first = library.thumbnail(&old);
+        fs::write(&first, b"the first").unwrap();
+        let new = library.root.join("2.jpg");
+        fs::rename(&old, &new).unwrap();
+
+        library.scan();
+        assert_eq!(library.thumbnail(&new), first);
+        assert_eq!(fs::read(&first).unwrap(), b"the first");
+
+        library.write("2.jpg", &jpeg(9, 4));
+        library.scan();
+        assert_ne!(library.thumbnail(&new), first);
+        assert!(library.thumbnail(&new).is_file());
+        assert_eq!(library.thumbnails().len(), 1, "the first one went");
+    }
+
+    #[test]
+    fn a_thumbnail_goes_with_the_last_photo_of_its_contents() {
+        let library = Library::new();
+        library.write("keep.jpg", &jpeg(9, 4));
+        let copies = ["a.jpg", "b.jpg"].map(|name| library.write(name, &jpeg(6, 4)));
+        library.scan();
+        let thumbnail = library.thumbnail(&copies[0]);
+
+        fs::remove_file(&copies[0]).unwrap();
+        library.scan();
+        assert!(thumbnail.is_file(), "a copy still shows it");
+
+        fs::remove_file(&copies[1]).unwrap();
+        library.scan();
+        assert!(!thumbnail.exists());
+        assert_eq!(library.thumbnails().len(), 1);
+    }
+
+    #[test]
+    fn a_missing_directory_keeps_its_thumbnails_and_a_removed_ones_go_at_the_next_scan() {
+        let library = Library::new();
+        library.write("a/1.jpg", &jpeg(6, 4));
+        library.scan();
+        let unplugged = TempDir::new();
+        fs::rename(&library.root, unplugged.path()).unwrap();
+
+        library.scan();
+        assert_eq!(library.thumbnails().len(), 1);
+
+        library
+            .temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute("DELETE FROM directories", []).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        library.scan();
+        assert!(library.thumbnails().is_empty());
+    }
+
+    #[test]
+    fn a_write_cut_short_leaves_a_file_the_next_scan_deletes() {
+        let library = Library::new();
+        let path = library.write("1.jpg", &jpeg(6, 4));
+        library.scan();
+        let partial = library.thumbnail(&path).with_file_name(".x.jpg.1.partial");
+        fs::write(&partial, b"half").unwrap();
+
+        library.scan();
+
+        assert!(!partial.exists());
+        assert!(library.thumbnail(&path).is_file());
+    }
+
+    #[test]
+    fn a_photo_that_cant_be_unpacked_is_stored_reported_and_tried_again() {
+        let library = Library::new();
+        let path = library.write("1.png", &damaged());
+        let good = library.write("2.jpg", &jpeg(6, 4));
+        let failure = library.failure("1.png", ScanProblem::ThumbnailFailed);
+
+        let first = library.scan();
+        let second = library.scan();
+
+        assert_eq!(counts(&first), (1, 0, 0, 0, 0));
+        assert_eq!(first.failures, std::slice::from_ref(&failure));
+        assert_eq!(counts(&second), (0, 0, 1, 0, 0));
+        assert_eq!(second.failures, [failure]);
+        let photo = library.photo(&path).unwrap().data;
+        assert_eq!((photo.width, photo.height), (200, 200));
+        assert!(library.thumbnail(&good).is_file());
+        assert_eq!(library.thumbnails().len(), 1);
+    }
+
+    #[test]
+    fn a_thumbnail_that_cant_be_written_costs_no_photo() {
+        let library = Library::new();
+        library.write("1.jpg", &jpeg(6, 4));
+        let folder = library.temp.db.folder().join("photos_thumbnails");
+        fs::write(&folder, b"a file where the folder belongs").unwrap();
+
+        let report = library.scan();
+        assert_eq!(
+            report.failures,
+            [library.failure("1.jpg", ScanProblem::ThumbnailFailed)]
+        );
+        assert_eq!(library.stored(), 1);
+
+        fs::remove_file(&folder).unwrap();
+        assert!(library.scan().failures.is_empty());
+        assert_eq!(library.thumbnails().len(), 1);
+    }
+
+    #[test]
+    fn a_scan_given_up_on_writes_and_deletes_no_thumbnail() {
+        let library = Library::new();
+        let path = library.write("1.jpg", &jpeg(6, 4));
+        library.scan();
+        let thumbnails = Thumbnails::of(&library.temp.db);
+        let stray = thumbnails.path_of("stray");
+        fs::write(&stray, b"named by no photo").unwrap();
+        let heartbeat = Heartbeat::default();
+        heartbeat.give_up();
+
+        let made = thumbnails.make_missing(&path, "new", &heartbeat);
+        let tidied = thumbnails.remove_unnamed(&library.temp.db, &heartbeat);
+
+        assert_eq!(made, Err(ScanProblem::Stalled));
+        assert!(!thumbnails.path_of("new").exists());
+        assert!(tidied.is_err());
+        assert!(stray.is_file());
     }
 }

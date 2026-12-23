@@ -69,7 +69,7 @@
 ### Photos: `crates/photos` (`bookserver_photos`)
 - `crates/photos/src/photos_module.rs` — photos' `Module`: the `photos` library type, its scanner and its migrations.
 - `crates/photos/src/photo_models.rs` — `PhotoAlbum`, `Photo` and `PhotoFormat`; their rows' traits in `crates/photos/src/database_related_scripts/photo_rows.rs`.
-- `crates/photos/src/scanner/` — `photo_scanner.rs` (photos' scanner: stores each picture the walk finds as a photo in a transaction of its own, deletes the photos it lost, and reports what it couldn't read or store), `photo_details.rs` (what a photo's file states: format, size as shown, date taken, camera, whether it names a place), `albums.rs` (a photo's albums, found or made, and the emptied ones deleted).
+- `crates/photos/src/scanner/` — `photo_scanner.rs` (photos' scanner: stores each picture the walk finds as a photo in a transaction of its own, deletes the photos it lost, and reports what it couldn't read or store), `photo_details.rs` (what a photo's file states: format, size as shown, date taken, camera, whether it names a place), `albums.rs` (a photo's albums, found or made, and the emptied ones deleted), `thumbnails.rs` (`Thumbnails`: each photo's small JPEG, made when missing, and the ones no photo's hash names deleted).
 - `crates/photos/src/test_support.rs` — photos' test fixtures: pictures with an EXIF block of their own, and the two generated HEICs in `crates/photos/tests/fixtures/`.
 - `crates/photos/migrations/` — photos' numbered SQL files, embedded at compile time.
 
@@ -179,12 +179,12 @@
 - A rusqlite error is logged once, where it becomes a `DatabaseError` — `map_err(logged(action, what, variant))` (`db.rs`); callers don't log it again.
 
 ## Files
-- Everything the server writes for itself — `app_data.sqlite`, `covers/`, `secrets.toml`, `backups/` — lies in the data folder (`config::data_folder`: `DATA_DIR`, else the OS's local data folder for `com.hendrikdoludda.bookserver`), never in the working directory or the repo; it writes into an added directory only an admin's upload.
+- Everything the server writes for itself — `app_data.sqlite`, `covers/`, `photos_thumbnails/`, `secrets.toml`, `backups/` — lies in the data folder (`config::data_folder`: `DATA_DIR`, else the OS's local data folder for `com.hendrikdoludda.bookserver`), never in the working directory or the repo; it writes into an added directory only an admin's upload.
 - Files are served by row id, never by a path the client supplies — except the admin web page's own, served by their path under `/admin` from its folder alone (`ServeDir`, which refuses `..`).
 - A cover row names a bare file in the cover folder that `CoreState` holds (`Covers::path_of`), never a path.
 - A book's cover is kept only as a JPEG, PNG, WebP or GIF — an EPUB's by its media type, a page's by what it holds, a PDF's first page rendered as a JPEG, an audio book's by what it holds: the front picture its tags hold, else their first, else a folder of tracks' `cover` or `folder` image, else its first disc's that holds one; anything else leaves the book the fallback cover.
 - A music album takes a cover only while it has none: the front picture — else the first — of the first of its tracks a scan reads that holds one, else the first `cover` or `folder` image beside that track or in the folder above its disc folder, read up to 16 MiB; kept only as a JPEG, PNG, WebP or GIF by what it holds (`Picture::read`), under the BLAKE3 of its bytes; anything else leaves it none.
-- A cover file is written under a temporary name and renamed into place (`write_cover`), so it is whole or absent.
+- A cover or thumbnail file is written under a temporary name and renamed into place (`write_whole`), so it is whole or absent.
 - A cover written outside a scan is written and named in the database under `Covers::hold_naming`; a full scan deletes the cover files no module's rows name (`Module::cover_names`) only under the matching write lock, so it never deletes one before it is named.
 - An upload's names are refused, never altered, and compared folded (`match_key`): a name is taken by any entry it folds to, and a typed folder finds the one folder it folds to, on every system.
 - In a scanned directory a folder holds book files, a book's pages or its tracks — beside tracks only their `cover` or `folder` image — never two of them, and the root holds no pages or tracks; a track in a disc-named folder below another is part of that folder's book; an unscanned one takes media files alone — video, subtitles, artwork, nfo (`MEDIA_EXTENSIONS`, `uploads.rs`) — and 400 `not_a_media_file` for any other. An upload is refused otherwise — when previewed, before its body is read, and again as it is placed.
@@ -255,6 +255,8 @@
 - A photo is told by its file's contents; only which files are looked at goes by extension. Each folder between it and its directory is an album in the one above; the directory's own folder is one only for photos directly in it, and no album's parent.
 - A photo's `taken_at` is its EXIF `DateTimeOriginal`, else its file's modified time by the server's clock; a missing or broken EXIF block never costs a photo its row. Its coordinates are neither stored nor logged, only that it has some.
 - A picture over 100 megapixels (`MAX_PIXELS`, `photo_details.rs`) is reported from its header, before anything is unpacked.
+- A photo's thumbnail is `photos_thumbnails/<file hash>.jpg`: at most 512 px on its longer side, upright, without EXIF, a HEIC's colours in sRGB and any other's in the RGB profile copied into it. A scan makes it after the photo's row is stored, whenever it is missing; one that can't be made is reported (`thumbnail_failed`) and leaves the photo stored.
+- Every scan deletes the files in `photos_thumbnails/` that no photo's hash names; only a scan writes there.
 - `kamadak-exif` is handed only the EXIF block that `image` or `heifer` found, never a whole file.
 - Music's scan opens a stored track's file only when its `fingerprint` changed, and reads its tags only when its hash did; a file `lofty` can't parse is stored by its name and folder, and read again only once it changes. A track keeps its id through a change of its file and a move.
 - Music's scan finds an artist by `match_key` across the server, never by `name`; several album-artist tags are one artist, their names joined by ", ".

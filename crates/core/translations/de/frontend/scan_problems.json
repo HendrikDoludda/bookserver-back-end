@@ -7,5 +7,6 @@
   "picture_too_large": "Das Bild ist zu groß: Der Server liest bis zu 100 Megapixel.",
   "picture_unreadable": "Der Server kann dieses Bild nicht lesen. Vielleicht ist die Datei beschädigt.",
   "stalled": "Der Scan kam hier 2 Minuten lang nicht weiter und wurde aufgegeben. Vielleicht antwortet eine Netzwerkfreigabe nicht mehr.",
-  "store_failed": "Die Datenbank hat dieses Buch nicht gespeichert."
+  "store_failed": "Die Datenbank hat dieses Buch nicht gespeichert.",
+  "thumbnail_failed": "Das Foto ist in der Bibliothek, aber es ließ sich keine Vorschau davon erstellen. Vielleicht ist die Datei beschädigt."
 }

@@ -18,7 +18,7 @@ use bookserver_core::data_models::scan_model::ScanProblem;
 
 /// The largest picture the server unpacks: twice a phone's 48 megapixels, and 400 MB of memory at
 /// 4 bytes a pixel. A small file can claim far more.
-const MAX_PIXELS: u64 = 100_000_000;
+pub(super) const MAX_PIXELS: u64 = 100_000_000;
 
 /// The most characters of a camera's name that are kept: far beyond any real one.
 const MAX_CAMERA: usize = 200;
@@ -62,18 +62,12 @@ pub fn read(path: &Path) -> Result<PhotoDetails, ScanProblem> {
         warn!("{path:?} can't be read: {error}");
         ScanProblem::FileUnreadable
     };
-    let mut file = File::open(path).map_err(unreadable)?;
+    let (file, heic) = open(path).map_err(unreadable)?;
     let modified = file.metadata().and_then(|metadata| metadata.modified());
-    let mut start = Vec::new();
-    Read::by_ref(&mut file)
-        .take(12)
-        .read_to_end(&mut start)
-        .and_then(|_| file.seek(SeekFrom::Start(0)))
-        .map_err(unreadable)?;
-    // An ISO media file, as HEIC is, starts with a box named `ftyp`.
-    let header = match start.get(4..8) {
-        Some(b"ftyp") => heic_header(file),
-        _ => picture_header(file),
+    let header = if heic {
+        heic_header(file)
+    } else {
+        picture_header(file)
     }
     .map_err(|error| match error {
         HeaderError::Io(error) => unreadable(error),
@@ -105,6 +99,16 @@ pub fn read(path: &Path) -> Result<PhotoDetails, ScanProblem> {
         camera: exif.and_then(camera),
         has_location: exif.is_some_and(has_location),
     })
+}
+
+/// The file at `path`, and whether its contents are to be read as a HEIC's.
+pub(super) fn open(path: &Path) -> io::Result<(File, bool)> {
+    let mut file = File::open(path)?;
+    let mut start = Vec::new();
+    Read::by_ref(&mut file).take(12).read_to_end(&mut start)?;
+    file.seek(SeekFrom::Start(0))?;
+    // An ISO media file, as HEIC is, starts with a box named `ftyp`.
+    Ok((file, start.get(4..8) == Some(b"ftyp")))
 }
 
 enum HeaderError {

@@ -152,8 +152,9 @@ fn write_cover(
     Ok(name)
 }
 
-/// Writes `data` to the file `name` in `folder`, under a temporary name first.
-fn write_whole(folder: &Path, name: &str, data: &[u8]) -> Result<(), CoverImageError> {
+/// Writes `data` to the file `name` in `folder`, made if it is missing, under a temporary name
+/// first: the file is whole or absent.
+pub fn write_whole(folder: &Path, name: &str, data: &[u8]) -> Result<(), CoverImageError> {
     create_folder(folder)?;
     // Renamed only once whole: a write cut short must not leave a file a later scan takes for a
     // finished cover. Two scans may write the same cover at once, so each has its own temp name.

@@ -10,5 +10,6 @@
   "picture_unreadable": "This isn't a picture the server can read. The file may be damaged.",
   "stalled": "The scan got no further here for 2 minutes and was given up on. A network share may have stopped answering.",
   "@stalled": "The 2 minutes are fixed in the server.",
-  "store_failed": "The database didn't store this book."
+  "store_failed": "The database didn't store this book.",
+  "thumbnail_failed": "The photo is in the library, but no preview of it could be made. The file may be damaged."
 }
