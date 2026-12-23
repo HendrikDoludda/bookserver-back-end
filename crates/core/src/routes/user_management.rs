@@ -828,6 +828,8 @@ mod tests {
                          last_sent_at, sent_in_window, window_started_at) \
                          VALUES (?1, 'reset_password', 'x', 0, 0, 1, 0)",
                         "INSERT INTO user_settings (user_id, locale) VALUES (?1, NULL)",
+                        "INSERT INTO reading_goals (user_id, period, kind, target) \
+                         VALUES (?1, 'day', 'books', 1)",
                     ] {
                         conn.execute(sql, [user]).unwrap();
                     }
@@ -877,6 +879,7 @@ mod tests {
             "reading_progress",
             "finished_books",
             "reading_sessions",
+            "reading_goals",
             "reading_modes",
             "library_reading_modes",
             "library_access",

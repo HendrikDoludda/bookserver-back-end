@@ -25,11 +25,13 @@ use crate::{
         SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary,
         StartedBook,
     },
+    data_models::goal_model::{Goal, GoalPeriod, GoalTarget, GoalsQuery},
     data_models::statistics_model::{ReadingSessions, Statistics, StatisticsQuery},
     database_related_scripts::db_reading_progress,
     routes::{
         book_chapters, book_management, browse, checkpoints, library_management, plan_to_read,
-        reading_history, reading_modes, reading_progress, search, series_scores, served_files,
+        reading_goals, reading_history, reading_modes, reading_progress, search, series_scores,
+        served_files,
     },
 };
 use bookserver_core::{
@@ -454,6 +456,40 @@ pub async fn get_statistics(
     Ok(Json(
         reading_history::statistics(db, session.0.user_id, query, now).await?,
     ))
+}
+
+/// `GET /api/v1/account/goals?utc_offset=`: the calling user's reading goals and how far each is.
+pub async fn get_goals(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    QueryParams(query): QueryParams<GoalsQuery>,
+) -> Result<Json<Vec<Goal>>, AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    Ok(Json(
+        reading_goals::goals(db, session.0.user_id, query, now).await?,
+    ))
+}
+
+/// `PUT /api/v1/account/goals/{period}` with `{"kind", "target"}`: the calling user's goal for
+/// each `day`, `week`, `month` or `year`, in `books` or in minutes of `time`.
+pub async fn set_goal(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(period): PathParams<GoalPeriod>,
+    JsonBody(goal): JsonBody<GoalTarget>,
+) -> Result<StatusCode, AppErrors> {
+    reading_goals::set_goal(db, session.0.user_id, period, goal).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/v1/account/goals/{period}`: the calling user has no goal for it any more.
+pub async fn remove_goal(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(period): PathParams<GoalPeriod>,
+) -> Result<StatusCode, AppErrors> {
+    reading_goals::remove_goal(db, session.0.user_id, period).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PUT /api/v1/series/{id}/reading_mode`: the calling user's mode for every book of the series;

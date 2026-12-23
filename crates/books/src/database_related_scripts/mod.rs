@@ -3,6 +3,7 @@ pub mod db_books;
 pub mod db_checkpoints;
 pub mod db_metadata;
 pub mod db_plan_to_read;
+pub mod db_reading_goals;
 pub mod db_reading_history;
 pub mod db_reading_modes;
 pub mod db_reading_progress;

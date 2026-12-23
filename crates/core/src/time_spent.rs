@@ -1,7 +1,7 @@
 //! Time users spent reading or listening, as their apps measured it: checking a session an app
 //! sends, and which local days, months and years its seconds fall on. Books and music share it.
 
-use chrono::{DateTime, Datelike};
+use chrono::{DateTime, Datelike, Utc};
 use serde::Deserialize;
 
 use crate::error_types::AppErrors;
@@ -24,8 +24,26 @@ impl LocalDay {
 
     /// Its year, and its month counted from 0.
     pub fn year_and_month(self) -> (i32, usize) {
-        let date = DateTime::from_timestamp(self.0.saturating_mul(DAY), 0).unwrap_or_default();
+        let date = self.date();
         (date.year(), date.month0() as usize)
+    }
+
+    /// The Monday of its week.
+    pub fn first_of_week(self) -> Self {
+        // Day 0, 1970-01-01, was a Thursday.
+        LocalDay(self.0 - (self.0 + 3).rem_euclid(7))
+    }
+
+    pub fn first_of_month(self) -> Self {
+        LocalDay(self.0 - i64::from(self.date().day0()))
+    }
+
+    pub fn first_of_year(self) -> Self {
+        LocalDay(self.0 - i64::from(self.date().ordinal0()))
+    }
+
+    fn date(self) -> DateTime<Utc> {
+        DateTime::from_timestamp(self.0.saturating_mul(DAY), 0).unwrap_or_default()
     }
 }
 
@@ -154,6 +172,32 @@ mod tests {
         let new_year = MARCH - 59 * DAY;
         assert_eq!(LocalDay::at(new_year, 0).year_and_month(), (2026, 0));
         assert_eq!(LocalDay::at(new_year, -300).year_and_month(), (2025, 11));
+    }
+
+    #[test]
+    fn weeks_start_on_monday_months_and_years_on_their_first() {
+        let sunday = LocalDay::at(MARCH, 0);
+        let monday = LocalDay(sunday.0 + 1);
+        assert_eq!(sunday.first_of_week(), LocalDay(sunday.0 - 6));
+        assert_eq!(monday.first_of_week(), monday);
+        assert_eq!(LocalDay(sunday.0 + 7).first_of_week(), monday);
+        // 1969-12-29, the Monday before day 0.
+        assert_eq!(LocalDay(-1).first_of_week(), LocalDay(-3));
+
+        assert_eq!(sunday.first_of_month(), sunday);
+        assert_eq!(LocalDay(sunday.0 + 30).first_of_month(), sunday);
+        assert_eq!(
+            LocalDay(sunday.0 - 1).first_of_month(),
+            LocalDay(sunday.0 - 28)
+        );
+
+        let new_year = LocalDay(sunday.0 - 59);
+        assert_eq!(sunday.first_of_year(), new_year);
+        assert_eq!(new_year.first_of_year(), new_year);
+        assert_eq!(
+            LocalDay(new_year.0 - 1).first_of_year(),
+            LocalDay(new_year.0 - 365)
+        );
     }
 
     #[test]
