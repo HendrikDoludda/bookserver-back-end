@@ -22,7 +22,7 @@ in every other library; in a Photos library it is an album.
 - [x] ? h · Texts for the timeline, English and German [BE]
 - [x] ? h · Texts for the viewer and the details, English and German [BE]
 - [x] ? h · Texts for albums, English and German [BE]
-- [ ] 1 h · The Scans screen and the scan's problem texts name no kind of file — "files", not "books" —, as a scan reads music and photos too, English and German, in the server's texts and the app's built-in English [BE+FE]
+- [x] 1 h · The Scans screen and the scan's problem texts name no kind of file — "files", not "books" —, as a scan reads music and photos too, English and German, in the server's texts and the app's built-in English [BE+FE]
 - [x] 1 h · `LibraryType.photos` in the app and a client for the timeline's routes — the other photo routes join it with the screens that use them [FE]
 - [x] 5 h · Timeline: a grid of thumbnails under month headings, newest first, loaded page by page, with a scroll thumb that shows the month; a photo library on Home or in the sidebar opens it [FE]
 - [x] 3 h · Albums: a grid of albums, each shown by its first photo; an album's albums, then its photos, without HEIC and with the timeline's count line where the device can't display it [FE]

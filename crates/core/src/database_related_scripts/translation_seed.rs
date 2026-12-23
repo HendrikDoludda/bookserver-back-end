@@ -641,6 +641,36 @@ mod tests {
     }
 
     #[test]
+    fn the_texts_about_scans_speak_of_no_books() {
+        let mut checked = 0;
+        for (name, key) in &shipped().unwrap().keys {
+            let about_scans = match name.namespace.as_str() {
+                "scan_problems" => true,
+                "manage" => name.name.starts_with("scan_") || name.name == "folder_scanned",
+                _ => false,
+            };
+            if !about_scans {
+                continue;
+            }
+            for code in ["en", "de"] {
+                let text = key.text(code).unwrap().to_lowercase();
+                let rest = PLACEHOLDER
+                    .replace_all(&text, "")
+                    .replace("book server", "")
+                    .replace("buchserver", "");
+                assert!(
+                    !["book", "buch", "büch"]
+                        .iter()
+                        .any(|word| rest.contains(word)),
+                    "{code} {name:?}: {text}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 80, "only {checked} texts were checked");
+    }
+
+    #[test]
     fn every_json_file_under_translations_is_shipped_and_every_shipped_file_exists() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("translations");
         let on_disk: BTreeSet<String> = WalkDir::new(&root)

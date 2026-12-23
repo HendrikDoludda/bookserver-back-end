@@ -3,10 +3,10 @@
   "directory_unreadable": "Der Server darf den Ordner nicht lesen. Auf einem Mac: Systemeinstellungen → Datenschutz & Sicherheit.",
   "file_unreadable": "Die Datei lässt sich nicht öffnen oder nicht bis zum Ende lesen.",
   "folder_unreadable": "Dieser Ordner lässt sich nicht lesen. Der Rest wurde gescannt.",
-  "panicked": "Beim Lesen dieses Buchs ist etwas Unerwartetes schiefgegangen.",
+  "panicked": "Beim Lesen ist hier etwas Unerwartetes schiefgegangen.",
   "picture_too_large": "Das Bild ist zu groß: Der Server liest bis zu 100 Megapixel.",
   "picture_unreadable": "Der Server kann dieses Bild nicht lesen. Vielleicht ist die Datei beschädigt.",
   "stalled": "Der Scan kam hier 2 Minuten lang nicht weiter und wurde aufgegeben. Vielleicht antwortet eine Netzwerkfreigabe nicht mehr.",
-  "store_failed": "Die Datenbank hat dieses Buch nicht gespeichert.",
+  "store_failed": "Die Datenbank hat dies nicht gespeichert.",
   "thumbnail_failed": "Das Foto ist in der Bibliothek, aber es ließ sich keine Vorschau davon erstellen. Vielleicht ist die Datei beschädigt."
 }

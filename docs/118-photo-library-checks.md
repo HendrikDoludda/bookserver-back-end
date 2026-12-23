@@ -13,4 +13,5 @@
 - [ ] A folder inside a folder opens from its album, and Back leads up again
 - [ ] Switching the tabs on the phone keeps the timeline's place
 - [ ] A photo opened from an album: swiping stays within the album, and Back shows the photo looked at last
+- [ ] Scans and the form for a new folder, in German and on the phone: nothing is cut off, and nothing speaks of books for a photo folder
 - [ ] A photo opened over the remote address, on mobile data
