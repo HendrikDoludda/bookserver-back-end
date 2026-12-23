@@ -1,0 +1,13 @@
+{
+  "empty": "In dieser Bibliothek gibt es noch keine Fotos.",
+  "photo_count": {
+    "one": "{count} Foto",
+    "other": "{count} Fotos"
+  },
+  "photo_from": "Foto vom {date}",
+  "scroll_months": "Nach Monat scrollen",
+  "shown_of": {
+    "one": "{listed} von {count} Foto angezeigt – es hat ein Format, das dieses Gerät nicht darstellen kann",
+    "other": "{listed} von {count} Fotos angezeigt – die übrigen haben ein Format, das dieses Gerät nicht darstellen kann"
+  }
+}

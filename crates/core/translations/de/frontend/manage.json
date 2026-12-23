@@ -277,6 +277,7 @@
   "type_manga": "Manga",
   "type_music": "Musik",
   "type_others": "Sonstiges",
+  "type_photos": "Fotos",
   "upload": "Hochladen",
   "upload_arrived": "Hochgeladen als {path}",
   "upload_directory": "Hinzugefügter Ordner",

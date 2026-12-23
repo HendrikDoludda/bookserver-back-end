@@ -1,0 +1,17 @@
+{
+  "empty": "No photos in this library yet.",
+  "photo_count": {
+    "one": "{count} photo",
+    "other": "{count} photos",
+    "@other": "Over a photo library's timeline; {count} is how many photos it holds."
+  },
+  "photo_from": "Photo from {date}",
+  "@photo_from": "What a screen reader says for a photo in the timeline; {date} is the day it was taken.",
+  "scroll_months": "Scroll by month",
+  "@scroll_months": "What a screen reader says for the handle at the timeline's edge that is dragged to another month.",
+  "shown_of": {
+    "one": "{listed} of {count} photo shown — it is in a format this device can't display",
+    "other": "{listed} of {count} photos shown — the rest are in a format this device can't display",
+    "@other": "Over a photo library's timeline in place of the count, on a device that can't display HEIC photos; {listed} is how many of the library's {count} photos it shows."
+  }
+}

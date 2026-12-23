@@ -388,6 +388,7 @@
   "type_manga": "Manga",
   "type_music": "Music",
   "type_others": "Others",
+  "type_photos": "Photos",
   "upload": "Upload",
   "@upload": "Manage's entry for uploading files into the folders the server scans, and the title of its screen.",
   "upload_arrived": "Uploaded as {path}",
