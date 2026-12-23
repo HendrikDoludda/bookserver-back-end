@@ -1,5 +1,18 @@
 {
+  "album": "Album",
+  "@album": "In a photo's details: the album, its folder's name.",
+  "camera": "Camera",
+  "details": "Details",
+  "@details": "The viewer's button that opens a photo's details, and their heading.",
   "empty": "No photos in this library yet.",
+  "file": "File",
+  "@file": "In a photo's details: its file's name.",
+  "location": "Location",
+  "@location": "In a photo's details: whether its file says where it was taken; never the place itself.",
+  "location_kept": "Saved in the photo",
+  "location_missing": "Not saved in the photo",
+  "original_failed": "The full-size photo didn't load.",
+  "@original_failed": "In the viewer, over the small preview, with a button to try again.",
   "photo_count": {
     "one": "{count} photo",
     "other": "{count} photos",
@@ -7,11 +20,16 @@
   },
   "photo_from": "Photo from {date}",
   "@photo_from": "What a screen reader says for a photo in the timeline; {date} is the day it was taken.",
+  "pixels": "{width} × {height} pixels",
   "scroll_months": "Scroll by month",
   "@scroll_months": "What a screen reader says for the handle at the timeline's edge that is dragged to another month.",
   "shown_of": {
     "one": "{listed} of {count} photo shown — it is in a format this device can't display",
     "other": "{listed} of {count} photos shown — the rest are in a format this device can't display",
     "@other": "Over a photo library's timeline in place of the count, on a device that can't display HEIC photos; {listed} is how many of the library's {count} photos it shows."
-  }
+  },
+  "size": "Size",
+  "@size": "In a photo's details: its width and height in pixels.",
+  "taken": "Taken",
+  "@taken": "In a photo's details: the day and time on the camera's clock."
 }
