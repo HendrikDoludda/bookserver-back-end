@@ -14,7 +14,8 @@ pub struct WithId<T: Serialize> {
 
 // === Library type ============================================================
 /// What a library holds; stored as text in `library.library_type`, and sent as `"books"`,
-/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"`, `"others"` or `"music"`.
+/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"`, `"others"`, `"music"` or
+/// `"photos"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryType {
@@ -26,10 +27,11 @@ pub enum LibraryType {
     Documents,
     Others,
     Music,
+    Photos,
 }
 
 impl LibraryType {
-    pub const ALL: [LibraryType; 8] = [
+    pub const ALL: [LibraryType; 9] = [
         LibraryType::Books,
         LibraryType::Audiobooks,
         LibraryType::Comics,
@@ -38,6 +40,7 @@ impl LibraryType {
         LibraryType::Documents,
         LibraryType::Others,
         LibraryType::Music,
+        LibraryType::Photos,
     ];
 
     #[allow(
@@ -53,6 +56,7 @@ impl LibraryType {
             "magazines" => LibraryType::Magazines,
             "documents" => LibraryType::Documents,
             "music" => LibraryType::Music,
+            "photos" => LibraryType::Photos,
             _ => LibraryType::Others,
         }
     }
@@ -66,6 +70,7 @@ impl LibraryType {
             LibraryType::Documents => "documents",
             LibraryType::Others => "others",
             LibraryType::Music => "music",
+            LibraryType::Photos => "photos",
         }
     }
 }
@@ -559,6 +564,15 @@ mod tests {
             assert_eq!(read, library_type);
             assert_eq!(LibraryType::from_str(library_type.as_str()), library_type);
         }
+    }
+
+    #[test]
+    fn a_stored_library_type_is_read_whatever_its_case_and_an_unknown_one_as_others() {
+        for library_type in LibraryType::ALL {
+            let shouted = library_type.as_str().to_uppercase();
+            assert_eq!(LibraryType::from_str(&shouted), library_type);
+        }
+        assert_eq!(LibraryType::from_str("novels"), LibraryType::Others);
     }
 
     #[test]

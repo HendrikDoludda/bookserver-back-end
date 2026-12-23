@@ -2,13 +2,21 @@
 
 use std::sync::Arc;
 
-#[cfg(all(test, feature = "books", feature = "music", feature = "video"))]
+#[cfg(all(
+    test,
+    feature = "books",
+    feature = "music",
+    feature = "video",
+    feature = "photos"
+))]
 use axum::Router;
 #[cfg(feature = "books")]
 use bookserver_books::book_module::BooksModule;
 use bookserver_core::modules::{Module, ModuleConflict, Modules};
 #[cfg(feature = "music")]
 use bookserver_music::music_module::MusicModule;
+#[cfg(feature = "photos")]
+use bookserver_photos::photos_module::PhotosModule;
 #[cfg(feature = "video")]
 use bookserver_video::video_module::VideoModule;
 
@@ -20,6 +28,8 @@ pub struct BuiltModules {
     pub music: MusicModule,
     #[cfg(feature = "video")]
     pub video: VideoModule,
+    #[cfg(feature = "photos")]
+    pub photos: PhotosModule,
 }
 
 /// The modules compiled into the server, each behind its Cargo feature, in the order their
@@ -32,6 +42,8 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
         music,
         #[cfg(feature = "video")]
         video,
+        #[cfg(feature = "photos")]
+        photos,
     } = built;
     let modules: Vec<Arc<dyn Module>> = vec![
         #[cfg(feature = "books")]
@@ -40,13 +52,21 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
         Arc::new(music),
         #[cfg(feature = "video")]
         Arc::new(video),
+        #[cfg(feature = "photos")]
+        Arc::new(photos),
     ];
     Modules::new(modules)
 }
 
 /// The whole app as the server builds it, for route tests: books' parts from `state`, and video
 /// with rooms of its own.
-#[cfg(all(test, feature = "books", feature = "music", feature = "video"))]
+#[cfg(all(
+    test,
+    feature = "books",
+    feature = "music",
+    feature = "video",
+    feature = "photos"
+))]
 pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Router {
     use bookserver_books::book_module::BooksState;
     use bookserver_core::{app_state::CoreState, routes::api_routes::app};
@@ -61,6 +81,7 @@ pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Rout
         books: BooksModule::new(provider_keys, metadata, metadata_jobs),
         music: music_for_tests(),
         video: VideoModule::new(WatchRooms::new()),
+        photos: PhotosModule,
     };
     let modules = server_modules(built).expect("the server's modules register");
     app(CoreState { modules, ..core })
@@ -87,6 +108,8 @@ fn built_for_tests() -> BuiltModules {
         music: music_for_tests(),
         #[cfg(feature = "video")]
         video: VideoModule::new(bookserver_video::routes::watch_rooms::WatchRooms::new()),
+        #[cfg(feature = "photos")]
+        photos: PhotosModule,
     }
 }
 
@@ -112,6 +135,7 @@ mod registered {
             (cfg!(feature = "books"), ModuleId::Books),
             (cfg!(feature = "music"), ModuleId::Music),
             (cfg!(feature = "video"), ModuleId::Video),
+            (cfg!(feature = "photos"), ModuleId::Photos),
         ];
         let expected: Vec<ModuleId> = compiled_in
             .into_iter()
@@ -122,7 +146,13 @@ mod registered {
     }
 }
 
-#[cfg(all(test, feature = "books", feature = "music", feature = "video"))]
+#[cfg(all(
+    test,
+    feature = "books",
+    feature = "music",
+    feature = "video",
+    feature = "photos"
+))]
 mod tests {
     use axum::http::StatusCode;
 
@@ -493,16 +523,119 @@ mod tests {
         server_modules(built_for_tests()).unwrap()
     }
 
+    #[tokio::test]
+    async fn a_photo_library_is_created_only_while_photos_is_on() {
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = test_app(temp.state(Mailer::Disabled));
+        let send = async |method: &str, uri: &str, body: Option<serde_json::Value>| {
+            let (status, _, body) = call(&app, authorized(method, uri, &admin, body)).await;
+            (status, json(&body))
+        };
+        let photo_library =
+            || Some(serde_json::json!({ "name": "Trips", "library_type": "photos" }));
+        let switched = |on: bool| Some(serde_json::json!({ "enabled": on }));
+
+        let (_, listed) = send("GET", "/api/v1/modules", None).await;
+        assert!(
+            listed
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!({ "name": "photos", "enabled": true })),
+            "{listed}"
+        );
+
+        let (status, _) = send("PATCH", "/api/v1/modules/photos", switched(false)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, refused) = send("POST", "/api/v1/libraries", photo_library()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(refused, serde_json::json!({ "error": "module_off" }));
+
+        let (status, _) = send("PATCH", "/api/v1/modules/photos", switched(true)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, created) = send("POST", "/api/v1/libraries", photo_library()).await;
+        assert!(status.is_success(), "{status} {created}");
+        assert_eq!(created["library_type"], "photos");
+    }
+
     #[test]
-    fn the_servers_modules_are_books_music_and_video_and_music_alone_reads_music_libraries() {
+    fn a_folder_of_pictures_is_a_book_in_a_comics_library_and_none_in_a_photo_library() {
+        use bookserver_core::{
+            data_models::scan_model::ScanScope,
+            modules::ModuleSwitches,
+            scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
+            test_support::TempDir,
+        };
+        let modules = the_servers_modules();
+        let temp = TempDatabase::open_with(&modules);
+        let files = TempDir::new();
+        let covers = TempDir::new();
+        for library_type in ["comics", "photos"] {
+            for picture in ["1.jpg", "2.jpg"] {
+                files.write(&format!("{library_type}/Summer/{picture}"), b"a picture");
+            }
+            let root = std::fs::canonicalize(files.path().join(library_type)).unwrap();
+            temp.db
+                .setup_new_transaction(|conn| {
+                    conn.execute(
+                        "INSERT INTO library (library_name, library_type) VALUES (?1, ?1)",
+                        [library_type],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "INSERT INTO directories (path, library_id)
+                         VALUES (?1, last_insert_rowid())",
+                        [root.to_str().unwrap()],
+                    )
+                    .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        let report = scan::scan(
+            &temp.db,
+            &Covers::in_folder(covers.path()).unwrap(),
+            &modules,
+            &ModuleSwitches::default(),
+            &ScanScope::All,
+            &Heartbeat::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let books: Vec<String> = temp
+            .db
+            .read_now(|conn| {
+                let mut rows = conn.prepare("SELECT file_path FROM books").unwrap();
+                let paths = rows.query_map([], |row| row.get(0)).unwrap();
+                Ok(paths.map(Result::unwrap).collect())
+            })
+            .unwrap();
+        assert_eq!(books.len(), 1, "{books:?}");
+        assert!(books[0].contains("comics"), "{books:?}");
+    }
+
+    #[test]
+    fn the_servers_modules_come_in_order_and_music_and_photos_alone_read_their_libraries() {
         use bookserver_core::{models::LibraryType, modules::ModuleId};
         let modules = the_servers_modules();
         let ids: Vec<ModuleId> = modules.iter().map(|module| module.id()).collect();
-        assert_eq!(ids, [ModuleId::Books, ModuleId::Music, ModuleId::Video]);
+        assert_eq!(
+            ids,
+            [
+                ModuleId::Books,
+                ModuleId::Music,
+                ModuleId::Video,
+                ModuleId::Photos
+            ]
+        );
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());
             let expected = match library_type {
                 LibraryType::Music => ModuleId::Music,
+                LibraryType::Photos => ModuleId::Photos,
                 _ => ModuleId::Books,
             };
             assert_eq!(owner, Some(expected), "{library_type:?}");

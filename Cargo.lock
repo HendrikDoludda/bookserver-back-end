@@ -349,6 +349,7 @@ dependencies = [
  "bookserver_books",
  "bookserver_core",
  "bookserver_music",
+ "bookserver_photos",
  "bookserver_video",
  "serde_json",
  "tokio",
@@ -451,6 +452,13 @@ dependencies = [
  "tower",
  "tracing",
  "walkdir",
+]
+
+[[package]]
+name = "bookserver_photos"
+version = "0.1.15"
+dependencies = [
+ "bookserver_core",
 ]
 
 [[package]]

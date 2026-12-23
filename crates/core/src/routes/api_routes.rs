@@ -112,7 +112,9 @@ pub fn app(core: CoreState) -> Router {
             match module.id() {
                 // The apps already released call books' and video's paths without a module's name.
                 ModuleId::Books | ModuleId::Video => api.merge(routes),
-                ModuleId::Music => api.nest(&format!("/{}", module.id()), routes),
+                ModuleId::Music | ModuleId::Photos => {
+                    api.nest(&format!("/{}", module.id()), routes)
+                }
             }
         });
     // The fallbacks last: `method_not_allowed_fallback` reaches only the routes already there.
@@ -288,6 +290,7 @@ mod tests {
         let modules = Modules::new(vec![
             std::sync::Arc::new(Mounted(ModuleId::Video)),
             std::sync::Arc::new(Mounted(ModuleId::Music)),
+            std::sync::Arc::new(Mounted(ModuleId::Photos)),
         ])
         .unwrap();
         super::app(CoreState {
@@ -304,6 +307,7 @@ mod tests {
         for (uri, expected) in [
             ("/api/v1/things", "video"),
             ("/api/v1/music/things", "music"),
+            ("/api/v1/photos/things", "photos"),
         ] {
             let request = Request::get(uri).body(Body::empty()).unwrap();
             let (status, _, body) = call(&app, request).await;

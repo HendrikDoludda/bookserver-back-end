@@ -28,17 +28,23 @@ pub enum ModuleId {
     Books,
     Music,
     Video,
+    Photos,
 }
 
 impl ModuleId {
-    pub const ALL: [ModuleId; 3] = [ModuleId::Books, ModuleId::Music, ModuleId::Video];
+    pub const ALL: [ModuleId; 4] = [
+        ModuleId::Books,
+        ModuleId::Music,
+        ModuleId::Video,
+        ModuleId::Photos,
+    ];
 
     /// Whether the module's rows name cover files. Known here, not through `Module`, because it
     /// matters most when the module isn't compiled in to say so.
     pub fn names_covers(&self) -> bool {
         match self {
             ModuleId::Books | ModuleId::Music => true,
-            ModuleId::Video => false,
+            ModuleId::Video | ModuleId::Photos => false,
         }
     }
 
@@ -47,6 +53,7 @@ impl ModuleId {
             ModuleId::Books => "books",
             ModuleId::Music => "music",
             ModuleId::Video => "video",
+            ModuleId::Photos => "photos",
         }
     }
 }

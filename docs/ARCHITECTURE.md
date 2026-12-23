@@ -66,6 +66,9 @@
 - `crates/video/src/routes/` — `watch_rooms.rs` — the watch rooms, in memory only: starting, joining and leaving one, its members' commands, the wait for them to be ready, the end of a room 60 s after its last stream closed, each member's event stream, and the pace of a user's wrong codes.
 - `crates/video/src/data_models/` — video's bodies (`watch_room_model.rs`).
 
+### Photos: `crates/photos` (`bookserver_photos`)
+- `crates/photos/src/photos_module.rs` — photos' `Module`: the `photos` library type.
+
 ### The server: the root package (`bookserver_backend`)
 - `src/main.rs` — entry point: tracing, the parts of each module compiled in, database, the modules' switches, scan jobs, the watch of the directories of the modules switched on, `start_server`.
 - `src/lib.rs` — module declarations.
@@ -274,7 +277,7 @@
 - No test reaches a real provider: a lookup test answers from `ProviderStub` (the core's test support) on a local port, through `MetadataProviders::at` or an `Endpoint` aimed at it, in real time — the paused clock would run a request's timeout ahead of its socket.
 
 ## Modules
-- The core (`bookserver_core`, `crates/core`) and each module — books (`bookserver_books`, `crates/books`), music (`bookserver_music`, `crates/music`), video (`bookserver_video`, `crates/video`) — are crates of their own: a module depends on the core, the core on no module, and the server's package (`src/`) on them all.
+- The core (`bookserver_core`, `crates/core`) and each module — books (`bookserver_books`, `crates/books`), music (`bookserver_music`, `crates/music`), video (`bookserver_video`, `crates/video`), photos (`bookserver_photos`, `crates/photos`) — are crates of their own: a module depends on the core, the core on no module, and the server's package (`src/`) on them all.
 - Every crate takes its version, edition and licence from `[workspace.package]` and each dependency's version from `[workspace.dependencies]`, both in the root `Cargo.toml`; a crate names only the features it needs.
 - Core code — auth, users, sessions, settings, email, config, migrations — never imports book-specific types (`BookMetadata`, `BookSeriesMetadata`, `BookFormat`, the filename parser); book code may use core, never the reverse.
 - A module reaches the core only through `Module` (`modules.rs`), held as `Arc<dyn Module>`, with no async methods; a library type belongs to at most one module (`Modules::owner_of`).
@@ -290,7 +293,7 @@
 - A module switched off is handed no folder by a scan, and its directories are not watched (`watched_directories`); scanning one alone answers 409 `module_off`; its rows stay, and still name their covers.
 - Switching a module off tells it (`Module::switched_off`) — video ends its watch rooms; switched on again, its directories are watched and a scan of them queued.
 - A module's own schema changes are its `Module::migrations`, numbered from 1 and run after the core's, module by module in the registry's order, each in its own transaction; what they add is named `<module>_…`, and they change nothing of the core's (`schema_trespasses`, run on the server's modules in `server.rs`).
-- A module is compiled into the server through the server's Cargo feature of its name — `books`, `music`, `video`, all on by default — and `server_modules` registers only those; the server's whole-app tests need all three.
+- A module is compiled into the server through the server's Cargo feature of its name — `books`, `music`, `video`, `photos`, all on by default — and `server_modules` registers only those; the server's whole-app tests need all four.
 - Audio code a module shares with another lives in the audio crate, `bookserver_audio` (`crates/audio`), which depends on nothing of the server's.
 - Per-user data references `users.id` through a declared foreign key, in the one SQLite database.
 - Format-specific behaviour — filename parsing, cover extraction, reading positions — is chosen by `LibraryType` / `BookFormat` in one place, never spread through core.

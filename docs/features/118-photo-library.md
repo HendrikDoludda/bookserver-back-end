@@ -1,32 +1,31 @@
 # Photo library
 
-State: not started
+State: in progress
 
 A photo library on the server: each image is a photo and each folder an album, shown as a timeline
 by the date taken, with thumbnails written at scan time. A folder of images is an image-folder book
 in every other library; in a Photos library it is an album.
 
 ## Build
-- [ ] 2 h · Migration: `photo_albums` — directory, path, parent album — and `photo_items` — album, path, taken at, width and height as shown, camera, whether it holds a location, fingerprint [DB]
-- [ ] 4 h · `LibraryType::Photos` (`photos`), and the scan of its directories through 94's split: each JPEG, PNG, WebP or GIF a photo — HEIC and RAW per their decisions — and each folder holding photos an album, nested as the folders are; only a changed file read again, by size and nanosecond time [BE]
-- [ ] 2 h · A photo's details from its EXIF through `kamadak-exif`: taken at (`DateTimeOriginal`, else the file's modified time), its orientation, the camera's make and model, whether it holds GPS coordinates; width and height through `imagesize`, swapped for an orientation that turns it [BE]
-- [ ] 3 h · A thumbnail per photo at scan time: 512 px on its longer side, turned by its EXIF orientation, a JPEG named by the photo's id in a `photo_thumbnails/` folder of the data folder, written under a temporary name as covers are, and deleted with its photo [BE]
-- [ ] 3 h · `GET /photos/albums` (the top albums), `GET /photos/albums/{id}` (its albums, and its photos by date taken, paged) and `GET /photos/timeline` (every photo, newest first, paged, with each month's count) [BE]
-- [ ] 1.5 h · `GET /photos/items/{id}` — its details, never its coordinates — `GET /photos/items/{id}/thumbnail`, and `GET /photos/items/{id}/file`, the original through `serve_file` [BE]
-- [ ] 1.5 h · Every photo route answers only albums and photos of a library the caller is assigned to, through 92's check — 404 for the rest, as for an unknown id [BE]
+- [x] ? h · The photos module: `crates/photos` (`bookserver_photos`), `ModuleId::Photos` (`photos`), `LibraryType::Photos` (`photos`), the server's Cargo feature and its registration, with no tables, routes or scanner yet [BE]
+- [ ] 2 h · The module's first migration: `photos_albums` — directory, path, parent album — and `photos_items` — album, directory, path, taken at, width and height as shown, camera, whether it holds a location, fingerprint, file hash [DB]
+- [ ] ? h · Check `heifer` on a few of your own HEIC files, before the scan is built on it: each decodes upright and in the right colours; pinned to an exact version, decoding features only [BE]
+- [ ] 4 h · The scan of its directories through the core's `Scanner`: each JPEG, PNG, WebP, GIF or HEIC (`.heic`, `.heif`) a photo — RAW files and videos, a Live Photo's `.mov` among them, skipped as any file that is no photo — and each folder holding photos an album, nested as the folders are; only a changed file read again, by size and nanosecond time [BE]
+- [ ] ? h · A moved or renamed photo keeps its row, found by its hash, and a photo whose file is gone is deleted, both through `ScanContext` as music's tracks are; an album left empty goes too, and `Module::removing_directory` removes a directory's photos and albums [BE]
+- [ ] 2 h · A photo's details from its EXIF through `kamadak-exif`: taken at (`DateTimeOriginal`, kept as the camera's local time without a time zone, else the file's modified time), its orientation, the camera's make and model, whether it holds GPS coordinates; width and height from the decoded picture, once turned [BE]
+- [ ] 3 h · A thumbnail per photo at scan time: 512 px on its longer side, turned by its EXIF orientation — not a HEIC, which `heifer` already turns —, a JPEG named by the file's hash in a `photos_thumbnails/` folder of the data folder, written under a temporary name as covers are, and deleted once no photo has that hash [BE]
+- [ ] ? h · A picture over 100 megapixels is not decoded but reported as a file the scan can't read, for every format: a small file can unpack to gigabytes [BE]
+- [ ] ? h · The timeline and an album answer without HEIC photos when the app asks (`heic=false`), month counts included, and always state how many photos there are in all and how many of them are listed [BE]
+- [ ] 3 h · `GET /photos/libraries/{id}/albums` (its top albums), `GET /photos/albums/{id}` (its albums, and its photos by date taken, paged) and `GET /photos/libraries/{id}/timeline` (the library's photos, newest first, with each month's count), paged in SQL: a library holds too many photos to sort in Rust for every page [BE]
+- [ ] 1.5 h · `GET /photos/items/{id}` — its details, never its coordinates, only that it holds some — `GET /photos/items/{id}/thumbnail`, and `GET /photos/items/{id}/file`, the original through `serve_file`, unchanged and with its coordinates [BE]
+- [ ] 1.5 h · Every photo route answers only albums and photos of a library the caller sees (`visible_libraries`) — 404 for the rest, as for an unknown id [BE]
 - [ ] 0.5 h · Texts for the timeline, albums, the viewer and the details, English and German [BE]
 - [ ] 1 h · `LibraryType.photos` in the app and a client for the photo routes [FE]
 - [ ] 5 h · Timeline: a grid of thumbnails under month headings, newest first, loaded page by page, with a scroll thumb that shows the month; a photo library in the sidebar opens it [FE]
 - [ ] 3 h · Albums: a grid of albums, each shown by its first photo; an album's albums, then its photos [FE]
+- [ ] ? h · The app finds out at start whether its device can display HEIC, by decoding a tiny one it ships with; where it can't, it asks for the photos without HEIC, and the top of the library and of an album says "120 of 340 photos shown — the rest are in a format this device can't display" [FE]
 - [ ] 4 h · The viewer: swipe between photos, pinch and double-tap zoom; the thumbnail at once, the original as it arrives; the date, camera and size in a sheet [FE]
-- [ ] 2 h · Check by hand: a Photos library scanned — albums as its folders, photos by date taken, a portrait photo upright in the grid and the viewer; an account not assigned to it sees neither the library nor a photo; swipe and zoom on the phone; a photo opened over the remote address
-
-## Open decisions
-- [ ] HEIC, an iPhone's format: `libheif` through `libheif-rs` — a C library (LGPL) shipped beside the server as PDFium is — the pure-Rust `heic` crate, or left out? — blocks: the scan. Suggested: left out until the formats item shows it is needed; a HEIC is then reported as a file the scan can't read.
-- [ ] RAW files (`.dng`, `.cr3`, `.nef`, `.arw`): left out, or shown through the JPEG preview most of them embed? — blocks: the scan. Suggested: left out, skipped as any file that is no photo.
-- [ ] Coordinates in a served original: sent as they are, or stripped? — blocks: the original's route. Suggested: as they are — only users assigned to the library reach the file, the details never send them, and stripping means rewriting each file as it is served, which breaks range requests.
-- [ ] Videos in a photo folder — a phone's `.mov` and `.mp4`: skipped, or played as they are with `media_kit`, as media-server videos are? — blocks: the scan. Suggested: skipped here; a feature of their own.
-- [ ] A preview between thumbnail and original for the viewer, written at scan time? — blocks: the viewer. Suggested: none — add one only if originals open too slowly over the remote address.
+- [ ] 2 h · Check by hand: a Photos library scanned — albums as its folders, photos by date taken, a portrait photo upright in the grid and the viewer, as JPEG and as HEIC; the count shown on a device without HEIC; an account not assigned to it sees neither the library nor a photo; swipe and zoom on the phone; a photo opened over the remote address
 
 ## Missing information
-- [ ] Which formats the photos are in — camera JPEGs, an iPhone's HEIC, RAW — and roughly how many — answered by: you, from your photo folders
+- [ ] Roughly how many photos the first scan reads, which holds up book and music scans meanwhile — answered by: you, from your photo folders

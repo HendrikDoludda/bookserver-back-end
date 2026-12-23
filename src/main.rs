@@ -32,6 +32,8 @@ use bookserver_core::scanner::folder_watch::FolderWatch;
 use bookserver_core::scanner::scan_jobs::ScanJobs;
 #[cfg(feature = "music")]
 use bookserver_music::{metadata::MusicMetadata, music_module::MusicModule};
+#[cfg(feature = "photos")]
+use bookserver_photos::photos_module::PhotosModule;
 #[cfg(feature = "video")]
 use bookserver_video::{
     routes::watch_rooms::{self, WatchRooms},
@@ -109,6 +111,8 @@ async fn main() -> anyhow::Result<()> {
         music,
         #[cfg(feature = "video")]
         video,
+        #[cfg(feature = "photos")]
+        photos: PhotosModule,
     })
     .context("The compiled-in modules conflict")?;
     tracing::info!(

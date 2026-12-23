@@ -216,6 +216,8 @@
   "@module_books": "On Manage → Modules: books, comics, manga, magazines, documents and audiobooks, with their readers, details found online and uploads.",
   "module_music": "Music",
   "@module_music": "On Manage → Modules: music libraries.",
+  "module_photos": "Photos",
+  "@module_photos": "On Manage → Modules: photo libraries.",
   "module_video": "Video",
   "@module_video": "On Manage → Modules: watching a media server's movies and episodes together.",
   "modules": "Modules",

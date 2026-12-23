@@ -35,7 +35,7 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
       - run: cargo test --workspace --locked
-      # Music and video compiled out: code behind their `#[cfg(feature)]` that a default build never compiles.
+      # Every module but books compiled out: code behind their `#[cfg(feature)]` that a default build never compiles.
       - run: cargo build --locked --no-default-features --features books
       - run: cargo test --locked -p bookserver_backend --no-default-features --features books
 

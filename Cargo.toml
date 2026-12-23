@@ -15,6 +15,7 @@ bookserver_audio = { path = "crates/audio" }
 bookserver_books = { path = "crates/books" }
 bookserver_music = { path = "crates/music" }
 bookserver_video = { path = "crates/video" }
+bookserver_photos = { path = "crates/photos" }
 
 axum = "0.8.9"
 # `axum::serve` has no TLS, no time limits on a connection and no stop for a signal.
@@ -83,16 +84,18 @@ publish.workspace = true
 
 [features]
 # Every module, so a plain `cargo build` builds the whole server.
-default = ["books", "music", "video"]
+default = ["books", "music", "video", "photos"]
 books = ["dep:bookserver_books"]
 music = ["dep:bookserver_music"]
 video = ["dep:bookserver_video"]
+photos = ["dep:bookserver_photos"]
 
 [dependencies]
 bookserver_core.workspace = true
 bookserver_books = { workspace = true, optional = true }
 bookserver_music = { workspace = true, optional = true }
 bookserver_video = { workspace = true, optional = true }
+bookserver_photos = { workspace = true, optional = true }
 axum.workspace = true
 tokio.workspace = true
 tracing.workspace = true

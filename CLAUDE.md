@@ -306,7 +306,7 @@ tests green — and what it would contain. The developer decides.
 Rust 2021 edition (rustc 1.100) · Axum 0.8 on Tokio, served by axum-server 0.9 with rustls · SQLite compiled in via rusqlite 0.43
 (`bundled`) with an r2d2 pool · Argon2 passwords, totp-rs, mail-send (SMTP) · pdfium-render, zip, quick-xml and image
 for covers · walkdir and notify for scanning and watching · unicode-normalization for series keys · fs4 for a drive's free space. Code lives in `crates/` — one crate each
-for the core, audio, books, music and video — and the server's own in `src/`; schema in `crates/core/migrations/`. Commands go in `commands.md`.
+for the core, audio, books, music, video and photos — and the server's own in `src/`; schema in `crates/core/migrations/`. Commands go in `commands.md`.
 
 ### Rules learned
 
@@ -322,3 +322,4 @@ on the situation, it is not a rule — ask the developer to sharpen it into one,
 | Never commit `data/` | The SQLite file holds local file paths and user rows; git history had to be rewritten once |
 | Hand-run SQL that deletes rows starts with `PRAGMA foreign_keys = ON` | `sqlite3` starts with foreign keys off: `ON DELETE` never fires, and an id left pointing at a deleted row fails the server's next insert |
 | A test that reads files the app writes waits for that write itself, never for the state change that started it | Listeners are notified before the write finishes: the slower CI runner saw a half-done `queue.json.tmp` that a Mac never showed |
+| A test that restarts something on the same folder waits until the old one has finished its clean-up | `dispose()` doesn't stop async work already running: the old controller deleted the new one's `staging/` |
