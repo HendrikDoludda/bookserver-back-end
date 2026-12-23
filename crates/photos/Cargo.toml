@@ -7,7 +7,13 @@ publish.workspace = true
 
 [dependencies]
 bookserver_core.workspace = true
+chrono.workspace = true
+heifer.workspace = true
+image = { workspace = true, features = ["jpeg", "png", "webp", "gif"] }
+kamadak-exif.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 bookserver_core = { workspace = true, features = ["test-support"] }
-rusqlite.workspace = true

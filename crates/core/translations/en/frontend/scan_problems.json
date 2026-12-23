@@ -6,6 +6,8 @@
   "folder_unreadable": "This folder can't be read. The rest was scanned.",
   "panicked": "Reading this book failed unexpectedly.",
   "@panicked": "A part of the server that reads one kind of file crashed on this book; the scan went on with the others.",
+  "picture_too_large": "The picture is too large: the server reads up to 100 megapixels.",
+  "picture_unreadable": "This isn't a picture the server can read. The file may be damaged.",
   "stalled": "The scan got no further here for 2 minutes and was given up on. A network share may have stopped answering.",
   "@stalled": "The 2 minutes are fixed in the server.",
   "store_failed": "The database didn't store this book."

@@ -130,6 +130,10 @@ pub enum ScanProblem {
     FolderUnreadable,
     /// The book's file can't be opened or read to its end.
     FileUnreadable,
+    /// The file opens, but isn't a picture the server reads.
+    PictureUnreadable,
+    /// The picture has more pixels than the server unpacks.
+    PictureTooLarge,
     /// The database didn't store the book; nothing of it was kept.
     StoreFailed,
     /// A library reading the book panicked.
@@ -309,6 +313,8 @@ mod tests {
             DirectoryUnreadable,
             FolderUnreadable,
             FileUnreadable,
+            PictureUnreadable,
+            PictureTooLarge,
             StoreFailed,
             Panicked,
             Stalled,
@@ -317,7 +323,7 @@ mod tests {
         for problem in &every {
             match problem {
                 DirectoryMissing | DirectoryUnreadable | FolderUnreadable | FileUnreadable
-                | StoreFailed | Panicked | Stalled => {}
+                | PictureUnreadable | PictureTooLarge | StoreFailed | Panicked | Stalled => {}
             }
         }
         every

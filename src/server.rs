@@ -559,12 +559,12 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_of_pictures_is_a_book_in_a_comics_library_and_none_in_a_photo_library() {
+    fn a_folder_of_pictures_is_a_book_in_a_comics_library_and_photos_in_a_photo_library() {
         use bookserver_core::{
             data_models::scan_model::ScanScope,
             modules::ModuleSwitches,
             scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
-            test_support::TempDir,
+            test_support::{encoded_image, TempDir},
         };
         let modules = the_servers_modules();
         let temp = TempDatabase::open_with(&modules);
@@ -572,7 +572,10 @@ mod tests {
         let covers = TempDir::new();
         for library_type in ["comics", "photos"] {
             for picture in ["1.jpg", "2.jpg"] {
-                files.write(&format!("{library_type}/Summer/{picture}"), b"a picture");
+                files.write(
+                    &format!("{library_type}/Summer/{picture}"),
+                    &encoded_image(image::ImageFormat::Jpeg, 6, 4),
+                );
             }
             let root = std::fs::canonicalize(files.path().join(library_type)).unwrap();
             temp.db
@@ -615,6 +618,16 @@ mod tests {
             .unwrap();
         assert_eq!(books.len(), 1, "{books:?}");
         assert!(books[0].contains("comics"), "{books:?}");
+        let photos: Vec<String> = temp
+            .db
+            .read_now(|conn| {
+                let mut rows = conn.prepare("SELECT file_path FROM photos_items").unwrap();
+                let paths = rows.query_map([], |row| row.get(0)).unwrap();
+                Ok(paths.map(Result::unwrap).collect())
+            })
+            .unwrap();
+        assert_eq!(photos.len(), 2, "{photos:?}");
+        assert!(photos.iter().all(|path| path.contains("photos/Summer")));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub mod cover_image_retriever;
+pub mod file_scan;
 pub mod folder_watch;
 pub mod found_files;
 pub mod heartbeat;

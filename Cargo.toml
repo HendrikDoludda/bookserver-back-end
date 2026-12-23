@@ -72,6 +72,10 @@ fs4 = "1.1.1"
 # Without `id3v2_compression_support`: zlib-compressed ID3v2 frames are rare, and their inflater
 # would be one more parser run on untrusted files.
 lofty = { version = "0.26.0", default-features = false }
+# Pinned: a young crate, checked against Apple's decoder in this version. `heic` alone, so its
+# encoder and its AVIF decoder aren't built in.
+heifer = { version = "=1.9.0", default-features = false, features = ["heic"] }
+kamadak-exif = "0.6.2"
 flate2 = "1.1.9"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 
@@ -114,3 +118,5 @@ bookserver_music = { workspace = true, features = ["test-support"] }
 bookserver_video = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true
+# The format of the pictures the whole server's tests make with the core's `encoded_image`.
+image.workspace = true

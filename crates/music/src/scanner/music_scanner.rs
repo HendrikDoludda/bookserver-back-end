@@ -6,14 +6,12 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{BufReader, Read},
-    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use rusqlite::Connection;
 use tracing::{info, warn};
-use walkdir::WalkDir;
 
 use crate::{
     database_related_scripts::db_music,
@@ -31,16 +29,17 @@ use bookserver_audio::{
 use bookserver_core::{
     data_models::{
         models::{QuerySeparator, WithId},
-        scan_model::{ScanFailure, ScanProblem, ScanProgress, ScanReport},
+        scan_model::{ScanProblem, ScanProgress, ScanReport},
     },
     db::Database,
     error_types::{AppErrors, DatabaseError},
     scanner::{
         cover_image_retriever::{Covers, Picture},
-        found_files::{file_fingerprint, hash_files, root_problem, ScanContext},
+        file_scan::{record, walk, Stored, Walk},
+        found_files::{file_fingerprint, hash_files, ScanContext},
         heartbeat::Heartbeat,
         measure::Measure,
-        scan::{self, is_hidden, ScanTarget},
+        scan::{self, ScanTarget},
     },
 };
 
@@ -82,18 +81,18 @@ pub fn scan(
             .iter()
             .map(|target| {
                 heartbeat.in_directory(target.directory_id, &target.root);
-                walk(&target.root, &target.folder, heartbeat)
+                walk(&target.root, &target.folder, is_track, heartbeat)
             })
             .collect()
     });
-    let found = walks.iter().map(|walk| walk.tracks.len()).sum();
+    let found = walks.iter().map(|walk| walk.files.len()).sum();
     progress(ScanProgress {
         found,
         ..ScanProgress::default()
     });
     let mut context = ScanContext::default();
     for (target, walk) in targets.iter().zip(&walks) {
-        let found = walk.tracks.iter().map(PathBuf::as_path);
+        let found = walk.files.iter().map(PathBuf::as_path);
         context.add(target, found, &walk.problems);
     }
     let mut report = ScanReport::default();
@@ -139,6 +138,11 @@ pub fn scan(
     Ok(report)
 }
 
+/// Whether music reads the file at `path`, by its name.
+fn is_track(path: &Path) -> bool {
+    media_type(path).is_some()
+}
+
 /// The log line a scan that ran to its end leaves: what it did, and where its time went.
 fn log_ended(report: &ScanReport, found: usize, took: Duration) {
     let measures = &report.measures;
@@ -160,93 +164,6 @@ fn log_ended(report: &ScanReport, found: usize, took: Duration) {
         measures.details_ms,
         measures.store_ms,
     );
-}
-
-/// What a walk found: the audio files, and the folders it couldn't read.
-#[derive(Debug, Default)]
-struct Walk {
-    tracks: Vec<PathBuf>,
-    problems: Vec<(PathBuf, ScanProblem)>,
-}
-
-/// The audio files in `folder` — the directory at `root`, or a folder inside it — in name order,
-/// and what couldn't be read on the way. A symlink is never followed and a hidden entry never read.
-fn walk(root: &Path, folder: &Path, heartbeat: &Heartbeat) -> Walk {
-    let mut walk = Walk::default();
-    if let Some(problem) = root_problem(root) {
-        walk.problems.push((root.to_path_buf(), problem));
-        return walk;
-    }
-    let entries = WalkDir::new(folder)
-        .min_depth(if folder == root { 1 } else { 0 })
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| !is_hidden(entry.file_name()));
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => {
-                heartbeat.at(entry.path());
-                entry
-            }
-            Err(error) => {
-                heartbeat.beat();
-                warn!("part of the directory {root:?} can't be read: {error}");
-                let path = error.path().unwrap_or(root).to_path_buf();
-                walk.problems.push((path, ScanProblem::FolderUnreadable));
-                continue;
-            }
-        };
-        // The entry's own type — `walkdir` follows no symlink: what one leads to may lie outside
-        // the directory.
-        if entry.file_type().is_file() && media_type(entry.path()).is_some() {
-            walk.tracks.push(entry.into_path());
-        }
-    }
-    walk
-}
-
-/// How a found track left the scan.
-#[derive(Debug, PartialEq)]
-enum Stored {
-    Added,
-    /// Its file's contents changed, and it was read again.
-    Updated,
-    /// Left as it was, or only its fingerprint renewed.
-    Unchanged,
-    /// A row whose file this scan lost took it over.
-    Moved,
-}
-
-/// Adds the walk's problems to `report`, then reads its tracks one at a time with `read`, telling
-/// `after_each` the report so far. A track that fails — or makes a library reading it panic —
-/// costs that track only.
-fn record(
-    report: &mut ScanReport,
-    target: &ScanTarget,
-    walk: Walk,
-    mut read: impl FnMut(&Path) -> Result<Stored, ScanProblem>,
-    mut after_each: impl FnMut(&ScanReport),
-) {
-    let failure =
-        |path: &Path, problem| ScanFailure::at(target.directory_id, &target.root, path, problem);
-    for (path, problem) in walk.problems {
-        report.failures.push(failure(&path, problem));
-    }
-    after_each(report);
-    for path in &walk.tracks {
-        let outcome = panic::catch_unwind(AssertUnwindSafe(|| read(path))).unwrap_or_else(|_| {
-            warn!("reading {path:?} panicked; the scan goes on");
-            Err(ScanProblem::Panicked)
-        });
-        match outcome {
-            Ok(Stored::Added) => report.added += 1,
-            Ok(Stored::Updated) => report.updated += 1,
-            Ok(Stored::Unchanged) => report.unchanged += 1,
-            Ok(Stored::Moved) => report.moved += 1,
-            Err(problem) => report.failures.push(failure(path, problem)),
-        }
-        after_each(report);
-    }
 }
 
 /// Where a found track lies, and what its file holds.
@@ -663,7 +580,7 @@ mod tests {
     };
     use bookserver_audio::test_support::{write_audio, Silence, Tagging};
     use bookserver_core::{
-        data_models::scan_model::ScanScope,
+        data_models::scan_model::{ScanFailure, ScanScope},
         error_types::ScanError,
         test_support::{capture_logs, encoded_image, insert_user, TempDir},
     };
@@ -1505,9 +1422,9 @@ mod tests {
         symlink(outside.path(), root.join("Linked")).unwrap();
         symlink(&root, root.join("Loop")).unwrap();
 
-        let walk = walk(&root, &root, &Heartbeat::default());
+        let walk = walk(&root, &root, is_track, &Heartbeat::default());
 
-        assert_eq!(walk.tracks, [root.join("a.flac"), root.join("b.MP3")]);
+        assert_eq!(walk.files, [root.join("a.flac"), root.join("b.MP3")]);
         assert!(walk.problems.is_empty());
     }
 

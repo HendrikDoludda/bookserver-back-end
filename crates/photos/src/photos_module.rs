@@ -1,9 +1,18 @@
 //! Photos as a module of the core: the libraries of photos.
 
+use crate::scanner::photo_scanner;
 use bookserver_core::{
+    data_models::scan_model::{ScanProgress, ScanReport},
     database_related_scripts::migrations::Migration,
+    db::Database,
+    error_types::AppErrors,
     models::LibraryType,
     modules::{Module, ModuleId},
+    scanner::{
+        cover_image_retriever::Covers,
+        heartbeat::Heartbeat,
+        scan::{ScanTarget, Scanner},
+    },
 };
 
 /// Photos' part of the server.
@@ -26,23 +35,37 @@ impl Module for PhotosModule {
         &[LibraryType::Photos]
     }
 
+    fn scanner(&self) -> Option<&dyn Scanner> {
+        Some(self)
+    }
+
     fn migrations(&self) -> &'static [Migration] {
         MIGRATIONS
     }
 }
 
+impl Scanner for PhotosModule {
+    fn scan(
+        &self,
+        db: &Database,
+        _covers: &Covers,
+        targets: &[ScanTarget],
+        // Every photo lies in a directory, so a full scan finds none outside them to delete.
+        _full: bool,
+        heartbeat: &Heartbeat,
+        progress: &mut dyn FnMut(ScanProgress),
+    ) -> Result<ScanReport, AppErrors> {
+        photo_scanner::scan(db, targets, heartbeat, progress)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use bookserver_core::{modules::Modules, test_support::migrated_with};
+    use bookserver_core::test_support::migrated_with;
     use rusqlite::{params, Connection};
 
     use super::*;
-
-    fn photos_modules() -> Modules {
-        Modules::new(vec![Arc::new(PhotosModule)]).unwrap()
-    }
+    use crate::test_support::photos_modules;
 
     /// A database migrated with the core's and photos' migrations, foreign keys on.
     fn photos_database() -> Connection {

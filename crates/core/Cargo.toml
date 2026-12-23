@@ -48,6 +48,7 @@ directories.workspace = true
 totp-rs.workspace = true
 notify.workspace = true
 unicode-normalization.workspace = true
+walkdir.workspace = true
 # Without a codec: `guess_format` reads a picture's type from its first bytes alone.
 image.workspace = true
 imagesize.workspace = true
