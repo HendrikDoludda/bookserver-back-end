@@ -21,11 +21,11 @@ in every other library; in a Photos library it is an album.
 - [x] 1.5 h · Every photo route answers only albums and photos of a library the caller sees (`visible_libraries`) — 404 for the rest, as for an unknown id [BE]
 - [x] ? h · Texts for the timeline, English and German [BE]
 - [x] ? h · Texts for the viewer and the details, English and German [BE]
-- [ ] ? h · Texts for albums, English and German [BE]
+- [x] ? h · Texts for albums, English and German [BE]
 - [ ] 1 h · The Scans screen and the scan's problem texts name no kind of file — "files", not "books" —, as a scan reads music and photos too, English and German, in the server's texts and the app's built-in English [BE+FE]
 - [x] 1 h · `LibraryType.photos` in the app and a client for the timeline's routes — the other photo routes join it with the screens that use them [FE]
 - [x] 5 h · Timeline: a grid of thumbnails under month headings, newest first, loaded page by page, with a scroll thumb that shows the month; a photo library on Home or in the sidebar opens it [FE]
-- [ ] 3 h · Albums: a grid of albums, each shown by its first photo; an album's albums, then its photos, without HEIC and with the timeline's count line where the device can't display it [FE]
+- [x] 3 h · Albums: a grid of albums, each shown by its first photo; an album's albums, then its photos, without HEIC and with the timeline's count line where the device can't display it [FE]
 - [x] ? h · The app finds out as the first photo library opens whether its device can display HEIC, by decoding a tiny one it ships with; where it can't, it asks for the timeline without HEIC, and the top of the library says "120 of 340 photos shown — the rest are in a format this device can't display" [FE]
 - [x] 4 h · The viewer: swipe between photos, pinch and double-tap zoom; the thumbnail at once, the original as it arrives; the date, camera, size in pixels, file, album and whether the file holds a location in a sheet [FE]
 - [ ] 2 h · Check by hand: a Photos library scanned — albums as its folders, photos by date taken, a portrait photo upright in the grid and the viewer, as JPEG and as HEIC; the count shown on a device without HEIC; an account not assigned to it sees neither the library nor a photo; swipe and zoom on the phone; a photo opened over the remote address

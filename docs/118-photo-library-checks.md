@@ -9,4 +9,8 @@
 - [ ] The viewer on the phone and on the Mac: swiping is smooth, also when fast, and each photo turns sharp
 - [ ] Pinch and double-tap zoom, and a zoomed photo dragged to its edges
 - [ ] The details sheet matches the photo
+- [ ] Your folders appear on the Albums tab, each with the right picture, name and count
+- [ ] A folder inside a folder opens from its album, and Back leads up again
+- [ ] Switching the tabs on the phone keeps the timeline's place
+- [ ] A photo opened from an album: swiping stays within the album, and Back shows the photo looked at last
 - [ ] A photo opened over the remote address, on mobile data

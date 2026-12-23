@@ -1,6 +1,13 @@
 {
   "album": "Album",
   "@album": "In a photo's details: the album, its folder's name.",
+  "album_count": {
+    "one": "{count} album",
+    "other": "{count} albums",
+    "@other": "Over a photo library's albums, and over an album that holds others; {count} is how many."
+  },
+  "albums": "Albums",
+  "@albums": "A photo library's tab of albums, each a folder of the disk.",
   "camera": "Camera",
   "details": "Details",
   "@details": "The viewer's button that opens a photo's details, and their heading.",
@@ -16,7 +23,7 @@
   "photo_count": {
     "one": "{count} photo",
     "other": "{count} photos",
-    "@other": "Over a photo library's timeline; {count} is how many photos it holds."
+    "@other": "Over a photo library's timeline and over an album, and on an album's card, where it counts the albums inside too; {count} is how many photos there are."
   },
   "photo_from": "Photo from {date}",
   "@photo_from": "What a screen reader says for a photo in the timeline; {date} is the day it was taken.",
@@ -26,10 +33,12 @@
   "shown_of": {
     "one": "{listed} of {count} photo shown — it is in a format this device can't display",
     "other": "{listed} of {count} photos shown — the rest are in a format this device can't display",
-    "@other": "Over a photo library's timeline in place of the count, on a device that can't display HEIC photos; {listed} is how many of the library's {count} photos it shows."
+    "@other": "Over a photo library's timeline and over an album in place of the count, on a device that can't display HEIC photos; {listed} is how many of the {count} photos it shows."
   },
   "size": "Size",
   "@size": "In a photo's details: its width and height in pixels.",
   "taken": "Taken",
-  "@taken": "In a photo's details: the day and time on the camera's clock."
+  "@taken": "In a photo's details: the day and time on the camera's clock.",
+  "timeline": "Timeline",
+  "@timeline": "A photo library's tab of all its photos under their months."
 }

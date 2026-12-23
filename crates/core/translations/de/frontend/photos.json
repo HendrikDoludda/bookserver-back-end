@@ -1,5 +1,10 @@
 {
   "album": "Album",
+  "album_count": {
+    "one": "{count} Album",
+    "other": "{count} Alben"
+  },
+  "albums": "Alben",
   "camera": "Kamera",
   "details": "Details",
   "empty": "In dieser Bibliothek gibt es noch keine Fotos.",
@@ -20,5 +25,6 @@
     "other": "{listed} von {count} Fotos angezeigt – die übrigen haben ein Format, das dieses Gerät nicht darstellen kann"
   },
   "size": "Größe",
-  "taken": "Aufgenommen"
+  "taken": "Aufgenommen",
+  "timeline": "Zeitleiste"
 }
