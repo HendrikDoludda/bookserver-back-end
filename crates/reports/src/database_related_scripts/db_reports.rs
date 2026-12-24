@@ -5,10 +5,14 @@ use rusqlite::{params, types::Type, Connection, OptionalExtension, Row};
 
 use crate::{
     api_models::Version,
-    lines::{Lines, StoredLine},
+    lines::{Lines, StoredLine, UnknownLine},
     report_models::{LogEntry, Op},
 };
 use bookserver_core::{database_related_scripts::db::logged, error_types::DatabaseError};
+
+/// What a log entry takes up besides its edit: its ids, its time and its place in two indexes,
+/// about. Migration 2 counts with it too.
+const ENTRY_BYTES: i64 = 100;
 
 /// How many reports the user `user_id` has.
 pub fn count_of(conn: &Connection, user_id: i64) -> Result<i64, DatabaseError> {
@@ -91,14 +95,15 @@ pub fn revision_of(
         .map_err(failed())
 }
 
-/// Adds `entry` to the log of the report `report_id`, under the id its device gave the edit.
+/// Adds `entry` to the log of the report `report_id`, under the id its device gave the edit;
+/// answers the bytes it takes up.
 pub fn add_to_log(
     conn: &Connection,
     report_id: i64,
     op_id: &str,
     entry: &LogEntry,
     now: i64,
-) -> Result<(), DatabaseError> {
+) -> Result<i64, DatabaseError> {
     let failed = || {
         logged(
             "inserting into",
@@ -117,7 +122,7 @@ pub fn add_to_log(
     .map_err(failed())?
     .execute(params![report_id, entry.revision, op_id, op, now])
     .map_err(failed())?;
-    Ok(())
+    Ok(op.len() as i64 + ENTRY_BYTES)
 }
 
 /// The log of the report `report_id` after the revision `after`: the oldest `limit` entries.
@@ -144,28 +149,120 @@ pub fn log_after(
     .map_err(failed())
 }
 
-/// What the report `report_id` showed at `revision`, played back from its log.
+/// What the report `report_id` showed at `revision`, played back from its history's start.
 pub fn lines_at(conn: &Connection, report_id: i64, revision: i64) -> Result<Lines, DatabaseError> {
     let failed = || logged("reading", "reports_ops", DatabaseError::QueryFailure);
-    let mut query = conn
+    let broken = |_: UnknownLine| {
+        tracing::error!("The log of report {report_id} names a line not shown at that point");
+        DatabaseError::QueryFailure
+    };
+    let mut lines = Lines::default();
+    let mut above = None;
+    let mut start = conn
+        .prepare_cached(
+            "SELECT line_id, text FROM reports_history_start WHERE report_id = ?1 ORDER BY position",
+        )
+        .map_err(failed())?;
+    let start = start
+        .query_map([report_id], |row| {
+            Ok((row.get("line_id")?, row.get("text")?))
+        })
+        .map_err(failed())?;
+    for line in start {
+        let (line, text): (String, String) = line.map_err(failed())?;
+        let after = above.replace(line.clone());
+        let insert = Op::Insert { line, after, text };
+        lines.follow(insert).map_err(broken)?;
+    }
+    let mut log = conn
         .prepare_cached(
             "SELECT op FROM reports_ops WHERE report_id = ?1 AND revision <= ?2 ORDER BY revision",
         )
         .map_err(failed())?;
-    let ops = query
+    let log = log
         .query_map([report_id, revision], stored_op)
         .map_err(failed())?;
-    let mut lines = Lines::default();
-    for op in ops {
-        lines.follow(op.map_err(failed())?).map_err(|_| {
-            tracing::error!("The log of report {report_id} names a line not shown at that point");
-            DatabaseError::QueryFailure
-        })?;
+    for op in log {
+        lines.follow(op.map_err(failed())?).map_err(broken)?;
     }
     Ok(lines)
 }
 
-/// The history of the report `report_id`: edits less than `gap` seconds apart are one version.
+/// Drops the oldest entries of the log of the report `report_id`, which takes up `bytes`, until
+/// it takes up `keep` at most, and stores what the report showed there as its history's start.
+/// Answers the revision of the last one dropped and what is left.
+pub fn drop_oldest(
+    conn: &Connection,
+    report_id: i64,
+    mut bytes: i64,
+    keep: i64,
+) -> Result<(i64, i64), DatabaseError> {
+    let failed = || logged("shortening", "reports_ops", DatabaseError::UpdatingFailure);
+    let mut start = 0;
+    let mut sizes = conn
+        .prepare_cached(
+            "SELECT revision, octet_length(op) FROM reports_ops WHERE report_id = ?1 \
+             ORDER BY revision",
+        )
+        .map_err(failed())?;
+    let mut sizes = sizes
+        .query_map([report_id], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?)))
+        .map_err(failed())?;
+    while bytes > keep {
+        let Some(entry) = sizes.next() else { break };
+        let (revision, op) = entry.map_err(failed())?;
+        start = revision;
+        bytes -= op + ENTRY_BYTES;
+    }
+    let lines = lines_at(conn, report_id, start)?.shown();
+    conn.execute(
+        "DELETE FROM reports_history_start WHERE report_id = ?1",
+        [report_id],
+    )
+    .map_err(failed())?;
+    let mut insert = conn
+        .prepare_cached(
+            "INSERT INTO reports_history_start (report_id, position, line_id, text) \
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .map_err(failed())?;
+    for (position, line) in lines.iter().enumerate() {
+        insert
+            .execute(params![report_id, position as i64, line.id, line.text])
+            .map_err(failed())?;
+    }
+    conn.execute(
+        "DELETE FROM reports_ops WHERE report_id = ?1 AND revision <= ?2",
+        [report_id, start],
+    )
+    .map_err(failed())?;
+    Ok((start, bytes))
+}
+
+/// Deletes the rows of the lines `ids` of the report `report_id`.
+pub fn delete_lines(
+    conn: &Connection,
+    report_id: i64,
+    ids: &[String],
+) -> Result<(), DatabaseError> {
+    let failed = || {
+        logged(
+            "deleting from",
+            "reports_lines",
+            DatabaseError::UpdatingFailure,
+        )
+    };
+    let mut delete = conn
+        .prepare_cached("DELETE FROM reports_lines WHERE report_id = ?1 AND line_id = ?2")
+        .map_err(failed())?;
+    for id in ids {
+        delete.execute(params![report_id, id]).map_err(failed())?;
+    }
+    Ok(())
+}
+
+/// The history of the report `report_id`: edits less than `gap` seconds apart are one version,
+/// but none runs on into the next hour, so a long day of writing has more than one.
 /// The latest `limit`, the newest first.
 pub fn versions(
     conn: &Connection,
@@ -179,7 +276,8 @@ pub fn versions(
              SELECT revision, created_at, \
                  LEAD(created_at) OVER (ORDER BY revision) AS next FROM reports_ops \
              WHERE report_id = ?1 \
-         ) WHERE next IS NULL OR next - created_at >= ?2 ORDER BY revision DESC LIMIT ?3",
+         ) WHERE next IS NULL OR next - created_at >= ?2 \
+             OR next / 3600 <> created_at / 3600 ORDER BY revision DESC LIMIT ?3",
     )
     .map_err(failed())?
     .query_map([report_id, gap, limit], |row| {

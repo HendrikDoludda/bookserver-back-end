@@ -22,6 +22,7 @@ test-support = [
 axum.workspace = true
 axum-server.workspace = true
 rustls.workspace = true
+futures.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 serde.workspace = true
@@ -57,7 +58,6 @@ tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-futures.workspace = true
 walkdir.workspace = true
 flate2.workspace = true
 rcgen.workspace = true

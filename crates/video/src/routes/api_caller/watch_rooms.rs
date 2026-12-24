@@ -1,19 +1,13 @@
 //! Watching together: rooms that keep their members' players at one place, and each room's event
 //! stream.
 
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::sync::Arc;
 
 use axum::{
     body::Body,
     extract::State,
-    http::{HeaderName, Response, StatusCode},
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse,
-    },
+    http::{Response, StatusCode},
+    response::sse::Event,
     Json,
 };
 use futures::StreamExt;
@@ -25,15 +19,10 @@ use crate::{
 use bookserver_core::{db::Database, error_types::AppErrors};
 
 use bookserver_core::routes::api_caller::{
+    event_stream::event_stream,
     extractors::{AuthSession, JsonBody, PathParams},
     helpers::no_store,
 };
-
-/// Well inside the app's 45 s without a byte before it calls the stream dead.
-const KEEP_ALIVE: Duration = Duration::from_secs(10);
-
-/// nginx, in front of a server, would otherwise hold the events back to fill its buffer.
-const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 
 /// `POST /api/v1/watch_rooms` with `{"server_id", "server_name", "item", "position_ms"}`: 201 with
 /// the new room, the caller its one member; they leave any room they were in.
@@ -103,16 +92,7 @@ pub async fn watch_room_events(
     PathParams(id): PathParams<String>,
 ) -> Result<Response<Body>, AppErrors> {
     let events = rooms.subscribe(&id, session.user_id)?;
-    let left = session
-        .session_token_expiration_date
-        .duration_since(SystemTime::now())
-        .unwrap_or_default();
-    let stream = events
-        .into_stream()
-        .map(sse_event)
-        .take_until(tokio::time::sleep(left));
-    let sse = Sse::new(stream).keep_alive(KeepAlive::new().interval(KEEP_ALIVE));
-    Ok(([(X_ACCEL_BUFFERING, "no")], sse).into_response())
+    Ok(event_stream(&session, events.into_stream().map(sse_event)))
 }
 
 fn sse_event(event: RoomEvent) -> Result<Event, axum::Error> {

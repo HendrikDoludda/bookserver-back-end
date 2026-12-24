@@ -11,6 +11,10 @@ pub struct Report {
     /// Unix seconds, as `updated_at`.
     pub created_at: i64,
     pub updated_at: i64,
+    /// The revision its log starts after: what came before was dropped.
+    pub history_start: i64,
+    /// What its log takes up, as [`crate::database_related_scripts::db_reports`] counts it.
+    pub history_bytes: i64,
 }
 
 pub enum ReportColumns {
@@ -18,6 +22,8 @@ pub enum ReportColumns {
     Title,
     Revision,
     UpdatedAt,
+    HistoryStart,
+    HistoryBytes,
 }
 
 impl AsRef<str> for ReportColumns {
@@ -27,6 +33,8 @@ impl AsRef<str> for ReportColumns {
             ReportColumns::Title => "title",
             ReportColumns::Revision => "revision",
             ReportColumns::UpdatedAt => "updated_at",
+            ReportColumns::HistoryStart => "history_start",
+            ReportColumns::HistoryBytes => "history_bytes",
         }
     }
 }

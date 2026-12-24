@@ -32,6 +32,13 @@ pub const MAX_OPS: usize = 500;
 /// The most log entries one answer carries.
 pub const MAX_ENTRIES: usize = 1_000;
 
+/// What a report's log takes up at most, about ten times the longest report: past it, its oldest
+/// edits go.
+pub const MAX_HISTORY_BYTES: i64 = 20 * 1024 * 1024;
+/// What is kept of a log that got too long: well under the most, so not every batch after shortens
+/// it again.
+const KEPT_HISTORY_BYTES: i64 = MAX_HISTORY_BYTES / 4 * 3;
+
 /// Edits less than this many seconds apart are one version of a report's history.
 pub const VERSION_GAP: i64 = 5 * 60;
 pub const MAX_VERSIONS: i64 = 1_000;
@@ -85,6 +92,8 @@ pub async fn create(
             revision: 0,
             created_at: now,
             updated_at: now,
+            history_start: 0,
+            history_bytes: 0,
         };
         let id = Database::insert_with_connection(conn, &report)?;
         text(conn, id, report)
@@ -180,11 +189,13 @@ fn apply_in(
     now: i64,
 ) -> Result<BatchAnswer, AppErrors> {
     let EditBatch { based_on, ops } = batch;
-    let start = owned(conn, user_id, id)?.revision;
+    let report = owned(conn, user_id, id)?;
+    let start = report.revision;
     if !(0..=start).contains(&based_on) {
         return Err(AppErrors::InvalidRequest);
     }
     let mut revision = start;
+    let mut added = 0;
     let mut lines = db_reports::lines(conn, id)?;
     for SentOp { id: op_id, op } in ops {
         if let Some(known) = db_reports::revision_of(conn, id, &op_id)? {
@@ -196,7 +207,7 @@ fn apply_in(
             .map_err(|_| AppErrors::InvalidRequest)?;
         if let Some(op) = came_of_it {
             revision += 1;
-            db_reports::add_to_log(conn, id, &op_id, &LogEntry { revision, op }, now)?;
+            added += db_reports::add_to_log(conn, id, &op_id, &LogEntry { revision, op }, now)?;
         }
     }
     if revision > start {
@@ -204,12 +215,26 @@ fn apply_in(
         if count > MAX_LINES || bytes > MAX_BYTES {
             return Err(ReportError::Full.into());
         }
-        store(conn, id, &lines, revision, now)?;
+        store(conn, id, report, lines, (revision, added), now)?;
     }
-    Ok(BatchAnswer {
-        revision,
-        ops: db_reports::log_after(conn, id, based_on, MAX_ENTRIES)?,
-    })
+    news(conn, user_id, id, based_on).map(|(_, news)| news)
+}
+
+/// The report `id` of the user `user_id`: its title, its revision and its log after `after`, which
+/// is left out when the log starts later.
+pub(crate) fn news(
+    conn: &Connection,
+    user_id: i64,
+    id: i64,
+    after: i64,
+) -> Result<(String, BatchAnswer), AppErrors> {
+    let report = owned(conn, user_id, id)?;
+    let ops = match after < report.history_start {
+        true => Vec::new(),
+        false => db_reports::log_after(conn, id, after, MAX_ENTRIES)?,
+    };
+    let revision = report.revision;
+    Ok((report.title, BatchAnswer { revision, ops }))
 }
 
 /// The history of the report `id` of the user `user_id`, the newest version first; 404 `not_found`
@@ -223,14 +248,14 @@ pub async fn versions(db: Arc<Database>, user_id: i64, id: i64) -> Result<Vec<Ve
 }
 
 /// The report `id` of the user `user_id` as it was at `revision`; 404 `not_found` for a report
-/// that isn't theirs or a revision it never had.
+/// that isn't theirs, a revision it never had or one its history no longer goes back to.
 pub async fn version(
     db: Arc<Database>,
     user_id: i64,
     id: i64,
     revision: i64,
 ) -> Result<VersionText, AppErrors> {
-    db.read(move |conn| {
+    snapshot(db, move |conn| {
         known_revision(&owned(conn, user_id, id)?, revision)?;
         Ok(VersionText {
             revision,
@@ -255,14 +280,15 @@ pub async fn restore(
         known_revision(&report, revision)?;
         let target = db_reports::lines_at(conn, id, revision)?.shown();
         let mut lines = db_reports::lines(conn, id)?;
-        let mut last = report.revision;
+        let first = report.revision;
+        let (mut last, mut added) = (first, 0);
         for op in lines.restore(target, last + 1) {
             last += 1;
             let entry = LogEntry { revision: last, op };
-            db_reports::add_to_log(conn, id, &Uuid::new_v4().to_string(), &entry, now)?;
+            added += db_reports::add_to_log(conn, id, &Uuid::new_v4().to_string(), &entry, now)?;
         }
-        if last > report.revision {
-            store(conn, id, &lines, last, now)?;
+        if last > first {
+            store(conn, id, report, lines, (last, added), now)?;
         }
         text(conn, id, owned(conn, user_id, id)?)
     })
@@ -270,25 +296,41 @@ pub async fn restore(
 }
 
 fn known_revision(report: &Report, revision: i64) -> Result<(), DatabaseError> {
-    match (0..=report.revision).contains(&revision) {
+    match (report.history_start..=report.revision).contains(&revision) {
         true => Ok(()),
         false => Err(DatabaseError::EntryNotFound),
     }
 }
 
-/// Stores `lines`, changed up to `revision`.
+/// Stores `lines`, those of `report` changed up to `revision` by edits that added `added` bytes to
+/// its log, and shortens a log that got too long.
 fn store(
     conn: &Connection,
     id: i64,
-    lines: &Lines,
-    revision: i64,
+    report: Report,
+    mut lines: Lines,
+    (revision, added): (i64, i64),
     now: i64,
 ) -> Result<(), DatabaseError> {
-    db_reports::store_lines(conn, id, lines)?;
+    let (mut history_start, mut history_bytes) =
+        (report.history_start, report.history_bytes + added);
+    if history_bytes > MAX_HISTORY_BYTES {
+        (history_start, history_bytes) =
+            db_reports::drop_oldest(conn, id, history_bytes, KEPT_HISTORY_BYTES)?;
+        // Kept for good, the lines deleted would pile up as the log no longer does.
+        let forgotten = lines.forget_deleted(history_start);
+        db_reports::delete_lines(conn, id, &forgotten)?;
+    }
+    db_reports::store_lines(conn, id, &lines)?;
     Database::update_multiple_values_with_connection::<Report>(
         conn,
-        &[ReportColumns::Revision, ReportColumns::UpdatedAt],
-        &[&revision, &now],
+        &[
+            ReportColumns::Revision,
+            ReportColumns::UpdatedAt,
+            ReportColumns::HistoryStart,
+            ReportColumns::HistoryBytes,
+        ],
+        &[&revision, &now, &history_start, &history_bytes],
         id,
     )?;
     Ok(())
@@ -318,7 +360,7 @@ async fn change<T: Send + 'static>(
 
 /// Reads by `operation` from one snapshot: a batch between two queries would give the lines of one
 /// revision under the number of another.
-async fn snapshot<T: Send + 'static>(
+pub(crate) async fn snapshot<T: Send + 'static>(
     db: Arc<Database>,
     operation: impl FnOnce(&Connection) -> Result<T, AppErrors> + Send + 'static,
 ) -> Result<T, AppErrors> {
@@ -809,12 +851,26 @@ mod tests {
             versions(db(), user, id).await.unwrap(),
             [version_at(3, 1_599), version_at(2, 1_299)]
         );
+        for (n, at) in [(4, 7_100), (5, 7_199), (6, 7_200)] {
+            let ops = vec![(format!("op-{n}"), edit("a", "x"))];
+            let ops = ops.into_iter().map(|(id, op)| SentOp { id, op }).collect();
+            let sent = EditBatch { based_on: 3, ops };
+            temp.db
+                .setup_new_transaction(|conn| apply_in(conn, user, id, sent, at))
+                .unwrap();
+        }
+        let listed = versions(db(), user, id).await.unwrap();
+        assert_eq!(
+            listed[..2],
+            [version_at(6, 7_200), version_at(5, 7_199)],
+            "a new hour is a new version"
+        );
         for (revision, expected) in [(0, None), (1, Some("0")), (2, Some("1")), (3, Some("2"))] {
             let read = version(db(), user, id, revision).await.unwrap();
             let texts: Vec<&str> = read.lines.iter().map(|line| line.text.as_str()).collect();
             assert_eq!(texts, Vec::from_iter(expected));
         }
-        for unknown in [-1, 4] {
+        for unknown in [-1, 7] {
             assert!(version(db(), user, id, unknown).await.is_err());
         }
     }
@@ -852,5 +908,85 @@ mod tests {
         for unknown in [-1, now.data.revision + 1] {
             assert!(restore(db(), open(), user, id, unknown).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn a_log_too_long_loses_its_oldest_edits_and_the_report_nothing() {
+        let temp = reports_database();
+        let (user, id) = report(&temp).await;
+        let db = || Arc::clone(&temp.db);
+        let open = OpenReports::default;
+        let ops = vec![
+            ("s1", insert("a", None, "")),
+            ("s2", insert("old", Some("a"), "deleted early")),
+            ("s3", insert("z", Some("old"), "end")),
+            ("s4", gone("old")),
+        ];
+        apply(db(), open(), user, id, batch(0, ops)).await.unwrap();
+        let mut revision = 4;
+        let mut round = 0;
+        let stored = || {
+            temp.db
+                .read_now(|conn| Ok(owned(conn, user, id).unwrap()))
+                .unwrap()
+        };
+        while stored().history_start == 0 {
+            round += 1;
+            let ops = (0..150)
+                .map(|n| SentOp {
+                    id: format!("op-{round}-{n}"),
+                    op: edit("a", &format!("{round} {n} {}", "x".repeat(9_900))),
+                })
+                .collect();
+            let sent = EditBatch {
+                based_on: revision,
+                ops,
+            };
+            let answer = apply(db(), open(), user, id, sent).await.unwrap();
+            assert_eq!(answer.ops.len(), 150);
+            revision = answer.revision;
+            assert!(round < 20, "it never got shorter");
+        }
+
+        let after = stored();
+        assert!(after.history_bytes <= KEPT_HISTORY_BYTES);
+        let counted: i64 = temp
+            .db
+            .read_now(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT SUM(octet_length(op) + 100) FROM reports_ops",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap();
+        assert_eq!(counted, after.history_bytes);
+
+        let now = texts(&temp, user, id).await;
+        assert!(now[0].starts_with(&format!("{round} 149 ")));
+        assert_eq!(now[1], "end");
+        let last = version(db(), user, id, revision).await.unwrap().lines;
+        assert_eq!(last, read(db(), user, id).await.unwrap().data.lines);
+        let first = version(db(), user, id, after.history_start).await.unwrap();
+        assert_eq!(first.lines.len(), 2);
+        assert!(version(db(), user, id, after.history_start - 1)
+            .await
+            .is_err());
+
+        // A device gone since before: told to read anew, its edit of a line still there taken.
+        let ops = vec![("late", edit("z", "from offline"))];
+        let answer = apply(db(), open(), user, id, batch(4, ops)).await.unwrap();
+        assert_eq!((answer.revision, answer.ops), (revision + 1, vec![]));
+        assert_eq!(texts(&temp, user, id).await[1], "from offline");
+        let ops = vec![("later", edit("old", "x"))];
+        let refused = apply(db(), open(), user, id, batch(4, ops)).await;
+        assert!(matches!(refused, Err(AppErrors::InvalidRequest)));
+
+        restore(db(), open(), user, id, after.history_start)
+            .await
+            .unwrap();
+        assert_eq!(read(db(), user, id).await.unwrap().data.lines, first.lines);
     }
 }

@@ -15,6 +15,11 @@
     "other": "It also signs out of the {count} media servers added with your account and removes them from this device.",
     "@other": "After the explanation above the new server address in Settings, while Plex, Jellyfin or Emby servers are added; {count} is how many."
   },
+  "change_public_reports": {
+    "one": "{count} report has changes the server doesn't have yet; if they can't be sent now, they are lost.",
+    "other": "{count} reports have changes the server doesn't have yet; if they can't be sent now, they are lost.",
+    "@other": "After the explanation above the new server address in Settings, while changes to reports still wait to be sent; {count} is how many reports."
+  },
   "device_language": "Device language",
   "device_language_explanation": "Follows your device's language where the server offers it.",
   "@device_language_explanation": "Under \"Device language\" in the language list: the choice of someone who hasn't picked a language.",

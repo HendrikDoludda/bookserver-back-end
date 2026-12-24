@@ -61,7 +61,7 @@ pub struct SentOp {
 pub struct BatchAnswer {
     pub revision: i64,
     /// The oldest first, and at most `MAX_ENTRIES`: a device that gets fewer than lead to
-    /// `revision` reads the report anew.
+    /// `revision`, none among them when the log starts later, reads the report anew.
     pub ops: Vec<LogEntry>,
 }
 

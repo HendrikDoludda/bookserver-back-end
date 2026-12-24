@@ -13,6 +13,10 @@
     "one": "{count} Medienserver wird abgemeldet und von diesem Gerät entfernt.",
     "other": "{count} Medienserver werden abgemeldet und von diesem Gerät entfernt."
   },
+  "sign_out_reports": {
+    "one": "{count} Bericht hat Änderungen, die der Server noch nicht hat. Sie gehen verloren.",
+    "other": "{count} Berichte haben Änderungen, die der Server noch nicht hat. Sie gehen verloren."
+  },
   "sign_out_title": "Abmelden?",
   "statistics": "Statistik",
   "user": "Konto"

@@ -133,6 +133,8 @@
 - A playlist answers 404 `not_found` on every route to anyone but its owner, as if it didn't exist (`playlists::owned`); its owner is always the session's user, never a field of the request.
 - A report answers 404 `not_found` on every route to anyone but its owner, admins included (`reports::owned`).
 - Every change to a report goes through `reports::change`, which wakes its streams after the commit, even when the device that sent it hangs up.
+- A report's log takes up 20 MiB at most: past it its oldest edits go, what they led to stored in `reports_history_start` (`db_reports::drop_oldest`); a device that last saw the report before that gets no edits but the revision, and reads it anew.
+- An answer that streams is built by `event_stream` (`crates/core/src/routes/api_caller/event_stream.rs`), which ends it with the session's token.
 - A report's log holds what came of an edit, never the edit as sent, and names only lines shown at that point: replayed from empty, it gives the report's lines.
 - An album's main artists are its album artist, else each of its tracks' first artist (`db_music::MAIN_ARTISTS`): music's artist lists, an artist's albums and the artists a search finds hold main artists alone; an album answers its one main artist as `artist`, else `various_artists: true` for several.
 - A series' current book (`GET /series/{id}/current_book`) is the entry of `GET /series/{id}/books` the caller read last — reached a place in (`last_read_at`), never only marked — while unfinished, else the first unfinished one that list shows after it, or from its start when they read none there, else its first (`browse::book_on`): `null` for a series without books, 404 only for an unknown series.

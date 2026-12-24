@@ -49,12 +49,20 @@ pub struct ReportsModule {
 }
 
 /// Reports' migrations, numbered from 1; an applied one is never edited.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "reports",
-    sql: include_str!("../migrations/0001_reports.sql"),
-    step: None,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "reports",
+        sql: include_str!("../migrations/0001_reports.sql"),
+        step: None,
+    },
+    Migration {
+        version: 2,
+        name: "history_limit",
+        sql: include_str!("../migrations/0002_history_limit.sql"),
+        step: None,
+    },
+];
 
 /// Reports' routes, as the core nests them under `/api/v1/reports`.
 fn report_routes() -> Router<ReportsState> {
@@ -223,5 +231,30 @@ mod tests {
             let (status, _, _) = call(&app, authorized("GET", &uri, "alice", None)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         }
+    }
+
+    #[test]
+    fn the_history_limit_counts_the_edits_already_there() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (1)",
+        )
+        .unwrap();
+        conn.execute_batch(MIGRATIONS[0].sql).unwrap();
+        conn.execute_batch(
+            "INSERT INTO reports_documents (id, user_id, title, created_at, updated_at)
+             VALUES (1, 1, 'Trip', 0, 0), (2, 1, 'Empty', 0, 0);
+             INSERT INTO reports_ops VALUES (1, 1, 'a', 'é', 0), (1, 2, 'b', 'xyz', 0);",
+        )
+        .unwrap();
+        conn.execute_batch(MIGRATIONS[1].sql).unwrap();
+        let bytes: Vec<i64> = conn
+            .prepare("SELECT history_bytes FROM reports_documents ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(bytes, [205, 0]);
     }
 }

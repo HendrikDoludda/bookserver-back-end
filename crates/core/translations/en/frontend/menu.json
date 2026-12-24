@@ -19,8 +19,13 @@
     "other": "{count} media servers are signed out and removed from this device.",
     "@other": "In the question before signing out, while Plex, Jellyfin or Emby servers are added; {count} is how many."
   },
+  "sign_out_reports": {
+    "one": "{count} report has changes the server doesn't have yet. They are lost.",
+    "other": "{count} reports have changes the server doesn't have yet. They are lost.",
+    "@other": "In the question before signing out, while changes to reports still wait to be sent; {count} is how many reports."
+  },
   "sign_out_title": "Sign out?",
-  "@sign_out_title": "Asked before signing out while books, albums or playlists are downloaded or media servers added.",
+  "@sign_out_title": "Asked before signing out while books, albums or playlists are downloaded, media servers added or changes to reports not sent yet.",
   "statistics": "Statistics",
   "user": "Account",
   "@user": "The button at the top right of the browse screens that opens Settings, Statistics, Manage for admins, and Sign out."

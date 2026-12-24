@@ -34,24 +34,29 @@ impl FromRow for Report {
             revision: row.get("revision")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
+            history_start: row.get("history_start")?,
+            history_bytes: row.get("history_bytes")?,
         })
     }
 }
 
 impl Extract for Report {
-    const COLUMNS: &'static str = "id, user_id, title, revision, created_at, updated_at";
+    const COLUMNS: &'static str = "id, user_id, title, revision, created_at, updated_at, \
+        history_start, history_bytes";
 }
 
 impl Insert for Report {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO reports_documents (user_id, title, revision, created_at, \
-            updated_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+            updated_at, history_start, history_bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
         let params = params![
             self.user_id,
             self.title,
             self.revision,
             self.created_at,
-            self.updated_at
+            self.updated_at,
+            self.history_start,
+            self.history_bytes
         ];
         conn.execute(query, params).map_err(logged(
             "inserting into",
@@ -93,6 +98,8 @@ mod tests {
             revision: 3,
             created_at: 10,
             updated_at: 20,
+            history_start: 1,
+            history_bytes: 300,
         };
         let id = Database::insert_with_connection(&conn, &report).unwrap();
         assert_eq!(

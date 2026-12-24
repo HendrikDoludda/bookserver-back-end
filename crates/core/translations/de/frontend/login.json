@@ -9,6 +9,10 @@
     "one": "{count} mit einem Konto auf diesem Server hinzugefügter Medienserver wird abgemeldet und von diesem Gerät entfernt.",
     "other": "{count} mit einem Konto auf diesem Server hinzugefügte Medienserver werden abgemeldet und von diesem Gerät entfernt."
   },
+  "change_server_reports": {
+    "one": "{count} Bericht hat Änderungen, die dieser Server noch nicht hat. Sie gehen verloren.",
+    "other": "{count} Berichte haben Änderungen, die dieser Server noch nicht hat. Sie gehen verloren."
+  },
   "change_server_title": "Server wechseln?",
   "create_account": "Konto erstellen",
   "forgot_password": "Passwort vergessen?",

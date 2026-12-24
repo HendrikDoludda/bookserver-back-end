@@ -183,18 +183,28 @@ impl Lines {
                 self.nodes[index].text = text;
             }
             Op::Delete { line } => {
-                let index = self.by_id.remove(&line).ok_or(UnknownLine)?;
-                let Node { previous, next, .. } = self.nodes[index];
-                match previous {
-                    Some(above) => self.nodes[above].next = next,
-                    None => self.first = next,
-                }
-                if let Some(below) = next {
-                    self.nodes[below].previous = previous;
-                }
+                let index = self.find(&line)?;
+                self.unlink(index);
             }
         }
         Ok(())
+    }
+
+    /// Forgets the lines deleted at `until` or before, for good; answers their ids. Only a device
+    /// that last saw the report before then can still name one.
+    pub fn forget_deleted(&mut self, until: i64) -> Vec<String> {
+        let old: Vec<usize> = (0..self.nodes.len())
+            .filter(|&index| {
+                let node = &self.nodes[index];
+                node.deleted && node.revision <= until && self.by_id.contains_key(&node.id)
+            })
+            .collect();
+        old.into_iter()
+            .map(|index| {
+                self.unlink(index);
+                self.nodes[index].id.clone()
+            })
+            .collect()
     }
 
     /// The lines the report shows, in order.
@@ -222,7 +232,7 @@ impl Lines {
     pub fn changed_rows(&self) -> impl Iterator<Item = StoredLine> + '_ {
         self.nodes
             .iter()
-            .filter(|node| node.changed)
+            .filter(|node| node.changed && self.by_id.contains_key(&node.id))
             .map(|node| StoredLine {
                 id: node.id.clone(),
                 previous: node.previous.map(|index| self.nodes[index].id.clone()),
@@ -251,6 +261,19 @@ impl Lines {
             at = self.nodes[index].previous;
         }
         at
+    }
+
+    fn unlink(&mut self, index: usize) {
+        let Node { previous, next, .. } = self.nodes[index];
+        match previous {
+            Some(above) => self.nodes[above].next = next,
+            None => self.first = next,
+        }
+        if let Some(below) = next {
+            self.nodes[below].previous = previous;
+            self.nodes[below].changed = true;
+        }
+        self.by_id.remove(&self.nodes[index].id);
     }
 
     fn set_text(&mut self, index: usize, text: String, revision: i64) -> Op {
@@ -490,6 +513,22 @@ mod tests {
         );
         assert_eq!(lines.shown(), then);
         assert_eq!(lines.restore(then, 10), []);
+    }
+
+    #[test]
+    fn a_line_long_deleted_is_forgotten_and_the_others_keep_their_order() {
+        let mut lines = abc();
+        lines.apply(delete("a"), 3, 4).unwrap();
+        lines.apply(delete("b"), 3, 5).unwrap();
+        let mut lines = reloaded(&lines);
+        assert_eq!(lines.forget_deleted(4), ["a"]);
+        let changed: Vec<StoredLine> = lines.changed_rows().collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!((changed[0].id.as_str(), &changed[0].previous), ("b", &None));
+        assert_eq!(lines.apply(edit("a", "x"), 3, 6), Err(UnknownLine));
+        lines.apply(edit("b", "back"), 3, 6).unwrap();
+        assert_eq!(texts(&lines), ["back", "c"]);
+        assert!(lines.forget_deleted(9).is_empty());
     }
 
     #[test]

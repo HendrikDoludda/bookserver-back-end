@@ -12,8 +12,13 @@
     "other": "{count} media servers added with an account on this server are signed out and removed from this device.",
     "@other": "In the question before changing the server, while Plex, Jellyfin or Emby servers added with an account on it are on this device; {count} is how many."
   },
+  "change_server_reports": {
+    "one": "{count} report has changes this server doesn't have yet. They are lost.",
+    "other": "{count} reports have changes this server doesn't have yet. They are lost.",
+    "@other": "In the question before changing the server, while changes to reports still wait to be sent to it; {count} is how many reports."
+  },
   "change_server_title": "Change the server?",
-  "@change_server_title": "Asked before changing the server while books, albums or playlists downloaded from it, or media servers added with an account on it, are on this device.",
+  "@change_server_title": "Asked before changing the server while books, albums or playlists downloaded from it, media servers added with an account on it, or changes to reports it doesn't have yet are on this device.",
   "create_account": "Create an account",
   "forgot_password": "Forgot your password?",
   "password": "Password",

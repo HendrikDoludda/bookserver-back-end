@@ -8,13 +8,11 @@ use std::{
 };
 
 use futures::{stream, Stream};
-use rusqlite::Connection;
 use tokio::sync::watch;
 
 use crate::{
     api_models::BatchAnswer,
-    database_related_scripts::db_reports,
-    routes::reports::{owned, MAX_ENTRIES},
+    routes::reports::{news, owned, snapshot, MAX_ENTRIES},
 };
 use bookserver_core::{
     db::Database,
@@ -162,9 +160,10 @@ impl Reading {
     /// Reads what changed since the last event into `waiting`.
     async fn read(&mut self) {
         let (user_id, id, after) = (self.user_id, self.id, self.after);
-        let read = Arc::clone(&self.db)
-            .read(move |conn| news(conn, user_id, id, after))
-            .await;
+        let read = snapshot(Arc::clone(&self.db), move |conn| {
+            news(conn, user_id, id, after)
+        })
+        .await;
         match read {
             Ok((title, news)) => {
                 self.more = news.ops.len() == MAX_ENTRIES;
@@ -172,8 +171,9 @@ impl Reading {
                     self.title = Some(title.clone());
                     self.waiting.push_back(ReportEvent::Title(title));
                 }
-                if let Some(last) = news.ops.last() {
-                    self.after = last.revision;
+                // Without edits when the log starts later: the device reads the report anew.
+                if news.revision > self.after {
+                    self.after = news.ops.last().map_or(news.revision, |last| last.revision);
                     self.waiting.push_back(ReportEvent::Ops(news));
                 }
             }
@@ -185,21 +185,6 @@ impl Reading {
             Err(_) => self.ended = true,
         }
     }
-}
-
-fn news(
-    conn: &Connection,
-    user_id: i64,
-    id: i64,
-    after: i64,
-) -> Result<(String, BatchAnswer), AppErrors> {
-    let report = owned(conn, user_id, id)?;
-    let ops = db_reports::log_after(conn, id, after, MAX_ENTRIES)?;
-    // An edit stored between the two queries may be in the log already.
-    let revision = ops
-        .last()
-        .map_or(report.revision, |last| last.revision.max(report.revision));
-    Ok((report.title, BatchAnswer { revision, ops }))
 }
 
 #[cfg(test)]
@@ -282,6 +267,34 @@ mod tests {
         send(4, 1, 1501).await;
         assert_eq!(revisions(events.next().await), [1501, 1502]);
         assert!(events.next().now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stream_from_before_the_logs_start_says_only_the_revision_and_goes_on_from_there() {
+        let temp = reports_database();
+        let (user, id) = report(&temp).await;
+        let (db, open) = (|| Arc::clone(&temp.db), OpenReports::default());
+        reports::apply(db(), open.clone(), user, id, batch(0, 5, 0))
+            .await
+            .unwrap();
+        temp.db
+            .setup_new_transaction(|conn| {
+                conn.execute("UPDATE reports_documents SET history_start = 3", [])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let mut events = Box::pin(events(db(), open.clone(), user, id, 2).await.unwrap());
+        events.next().await;
+        let (revision, ops) = (5, vec![]);
+        assert_eq!(
+            events.next().await,
+            Some(ReportEvent::Ops(BatchAnswer { revision, ops }))
+        );
+        reports::apply(db(), open.clone(), user, id, batch(1, 1, 5))
+            .await
+            .unwrap();
+        assert_eq!(revisions(events.next().await), [6]);
     }
 
     #[tokio::test]

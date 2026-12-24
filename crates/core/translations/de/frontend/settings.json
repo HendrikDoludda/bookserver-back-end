@@ -10,6 +10,10 @@
     "one": "Außerdem wird der {count} mit deinem Konto hinzugefügte Medienserver abgemeldet und von diesem Gerät entfernt.",
     "other": "Außerdem werden die {count} mit deinem Konto hinzugefügten Medienserver abgemeldet und von diesem Gerät entfernt."
   },
+  "change_public_reports": {
+    "one": "{count} Bericht hat Änderungen, die der Server noch nicht hat; lassen sie sich jetzt nicht senden, gehen sie verloren.",
+    "other": "{count} Berichte haben Änderungen, die der Server noch nicht hat; lassen sie sich jetzt nicht senden, gehen sie verloren."
+  },
   "device_language": "Gerätesprache",
   "device_language_explanation": "Folgt der Sprache deines Geräts, wenn der Server sie anbietet.",
   "handedness": "Händigkeit",

@@ -4,6 +4,7 @@ pub mod account;
 pub mod authentication;
 pub mod directories;
 pub mod email;
+pub mod event_stream;
 pub mod extractors;
 pub mod helpers;
 pub mod invites;

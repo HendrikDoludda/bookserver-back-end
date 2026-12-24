@@ -1,18 +1,12 @@
 //! Reports' handlers.
 
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::sync::Arc;
 
 use axum::{
     body::Body,
     extract::State,
-    http::{HeaderName, Response, StatusCode},
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse,
-    },
+    http::{Response, StatusCode},
+    response::sse::Event,
     Json,
 };
 use futures::StreamExt;
@@ -31,14 +25,11 @@ use bookserver_core::{
     db::Database,
     error_types::AppErrors,
     models::WithId,
-    routes::api_caller::extractors::{AuthSession, JsonBody, PathParams, QueryParams},
+    routes::api_caller::{
+        event_stream::event_stream,
+        extractors::{AuthSession, JsonBody, PathParams, QueryParams},
+    },
 };
-
-/// Well inside the app's 45 s without a byte before it calls the stream dead.
-const KEEP_ALIVE: Duration = Duration::from_secs(10);
-
-/// nginx, in front of a server, would otherwise hold the events back to fill its buffer.
-const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 
 /// `GET /api/v1/reports`: the caller's reports, the last changed first.
 pub async fn get_reports(
@@ -97,7 +88,8 @@ pub async fn delete_report(
 
 /// `POST /api/v1/reports/{id}/ops` with `{"based_on", "ops": [{"id", "op"}, …]}`: the edits a
 /// device made on the revision `based_on`, applied all or none; answers the report's revision and
-/// its log after `based_on`. 400 `invalid_request` for more than 500 edits, a line over 10,000
+/// its log after `based_on` — without edits when the log no longer goes back that far, and the
+/// device reads the report anew. 400 `invalid_request` for more than 500 edits, a line over 10,000
 /// characters or with a line break, or a line the report never had; 409 `report_full` past 10,000
 /// lines or 2 MiB.
 pub async fn send_ops(
@@ -124,13 +116,7 @@ pub async fn report_events(
     QueryParams(EventsQuery { after }): QueryParams<EventsQuery>,
 ) -> Result<Response<Body>, AppErrors> {
     let events = live::events(db, open, session.user_id, id, after).await?;
-    let left = session
-        .session_token_expiration_date
-        .duration_since(SystemTime::now())
-        .unwrap_or_default();
-    let stream = events.map(sse_event).take_until(tokio::time::sleep(left));
-    let sse = Sse::new(stream).keep_alive(KeepAlive::new().interval(KEEP_ALIVE));
-    Ok(([(X_ACCEL_BUFFERING, "no")], sse).into_response())
+    Ok(event_stream(&session, events.map(sse_event)))
 }
 
 fn sse_event(event: ReportEvent) -> Result<Event, axum::Error> {
@@ -145,7 +131,8 @@ fn sse_event(event: ReportEvent) -> Result<Event, axum::Error> {
 }
 
 /// `GET /api/v1/reports/{id}/versions`: the report's history, the newest first and 1,000 at most:
-/// edits less than 5 minutes apart are one version, named by its last revision.
+/// edits less than 5 minutes apart and in
+/// the same hour are one version, named by its last revision.
 pub async fn get_versions(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -155,7 +142,7 @@ pub async fn get_versions(
 }
 
 /// `GET /api/v1/reports/{id}/versions/{revision}`: the report's lines as they were at that
-/// revision; 404 `not_found` for one it never had.
+/// revision; 404 `not_found` for one it never had, or older than its history goes back.
 pub async fn get_version(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -167,7 +154,7 @@ pub async fn get_version(
 }
 
 /// `POST /api/v1/reports/{id}/restorations` with `{"revision"}`: the report, its lines as they
-/// were at that revision, by edits added to its history; 404 `not_found` for one it never had.
+/// were at that revision, by edits added to its history; 404 `not_found` as [`get_version`].
 pub async fn restore_version(
     session: AuthSession,
     State(db): State<Arc<Database>>,
