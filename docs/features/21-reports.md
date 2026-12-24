@@ -20,4 +20,4 @@ server puts in one order and keeps in a log.
 - [x] 0.2 h · Reports on Home and in the sidebar while the module is on, on Home also without a library or a connection: the list, a new report, renaming and deleting one [FE]
 - [x] 0.3 h · The editor and its markdown preview — HTML in a report shown as text, no picture loaded from the internet —, another device's edits taken in live, the cursor kept in place [FE]
 - [x] 0.2 h · The history, with restoring a version [FE]
-- [ ] 0.5 h · Check by hand: two devices with the same report open see each other's edits, the same line edited on both while one is offline ends as two lines, and another account finds no trace of the report
+- [ ] 0.5 h · The [checks by hand](../21-reports-checks.md)
