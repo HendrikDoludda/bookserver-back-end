@@ -116,7 +116,7 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(feature = "photos")]
         photos: PhotosModule,
         #[cfg(feature = "reports")]
-        reports: ReportsModule,
+        reports: ReportsModule::default(),
     })
     .context("The compiled-in modules conflict")?;
     tracing::info!(

@@ -4,6 +4,7 @@
 use rusqlite::{params, types::Type, Connection, OptionalExtension, Row};
 
 use crate::{
+    api_models::Version,
     lines::{Lines, StoredLine},
     report_models::{LogEntry, Op},
 };
@@ -137,6 +138,54 @@ pub fn log_after(
         Ok(LogEntry {
             revision: row.get("revision")?,
             op: stored_op(row)?,
+        })
+    })
+    .and_then(Iterator::collect)
+    .map_err(failed())
+}
+
+/// What the report `report_id` showed at `revision`, played back from its log.
+pub fn lines_at(conn: &Connection, report_id: i64, revision: i64) -> Result<Lines, DatabaseError> {
+    let failed = || logged("reading", "reports_ops", DatabaseError::QueryFailure);
+    let mut query = conn
+        .prepare_cached(
+            "SELECT op FROM reports_ops WHERE report_id = ?1 AND revision <= ?2 ORDER BY revision",
+        )
+        .map_err(failed())?;
+    let ops = query
+        .query_map([report_id, revision], stored_op)
+        .map_err(failed())?;
+    let mut lines = Lines::default();
+    for op in ops {
+        lines.follow(op.map_err(failed())?).map_err(|_| {
+            tracing::error!("The log of report {report_id} names a line not shown at that point");
+            DatabaseError::QueryFailure
+        })?;
+    }
+    Ok(lines)
+}
+
+/// The history of the report `report_id`: edits less than `gap` seconds apart are one version.
+/// The latest `limit`, the newest first.
+pub fn versions(
+    conn: &Connection,
+    report_id: i64,
+    gap: i64,
+    limit: i64,
+) -> Result<Vec<Version>, DatabaseError> {
+    let failed = || logged("reading", "reports_ops", DatabaseError::QueryFailure);
+    conn.prepare_cached(
+        "SELECT revision, created_at FROM ( \
+             SELECT revision, created_at, \
+                 LEAD(created_at) OVER (ORDER BY revision) AS next FROM reports_ops \
+             WHERE report_id = ?1 \
+         ) WHERE next IS NULL OR next - created_at >= ?2 ORDER BY revision DESC LIMIT ?3",
+    )
+    .map_err(failed())?
+    .query_map([report_id, gap, limit], |row| {
+        Ok(Version {
+            revision: row.get("revision")?,
+            created_at: row.get("created_at")?,
         })
     })
     .and_then(Iterator::collect)

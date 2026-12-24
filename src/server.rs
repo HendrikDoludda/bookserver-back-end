@@ -92,7 +92,7 @@ pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Rout
         music: music_for_tests(),
         video: VideoModule::new(WatchRooms::new()),
         photos: PhotosModule,
-        reports: ReportsModule,
+        reports: ReportsModule::default(),
     };
     let modules = server_modules(built).expect("the server's modules register");
     app(CoreState { modules, ..core })
@@ -122,7 +122,7 @@ fn built_for_tests() -> BuiltModules {
         #[cfg(feature = "photos")]
         photos: PhotosModule,
         #[cfg(feature = "reports")]
-        reports: ReportsModule,
+        reports: ReportsModule::default(),
     }
 }
 
@@ -449,6 +449,10 @@ mod tests {
         ("PATCH", "/api/v1/reports/1"),
         ("DELETE", "/api/v1/reports/1"),
         ("POST", "/api/v1/reports/1/ops"),
+        ("GET", "/api/v1/reports/1/events"),
+        ("GET", "/api/v1/reports/1/versions"),
+        ("GET", "/api/v1/reports/1/versions/1"),
+        ("POST", "/api/v1/reports/1/restorations"),
     ];
 
     /// Every route of video's.
@@ -525,7 +529,7 @@ mod tests {
         let photos =
             || -> Arc<dyn Module> { Arc::new(bookserver_photos::photos_module::PhotosModule) };
 
-        let reports = || -> Arc<dyn Module> { Arc::new(ReportsModule) };
+        let reports = || -> Arc<dyn Module> { Arc::new(ReportsModule::default()) };
 
         for (modules, with_books, with_music, with_video, with_photos, with_reports) in [
             (vec![], false, false, false, false, false),

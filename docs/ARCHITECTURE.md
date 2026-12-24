@@ -81,7 +81,7 @@
 - `crates/reports/src/report_models.rs` — `Report`, `Op` (what came of an edit, as stored and sent) and `LogEntry`; `api_models.rs` — what its routes read and answer; `report_errors.rs` — `ReportError`.
 - `crates/reports/src/lines.rs` — `Lines`: a report's lines in memory and what each edit does to them, two devices' clashes included; no database in it.
 - `crates/reports/src/database_related_scripts/` — `report_rows.rs` (`Report`'s traits) and `db_reports.rs` (the lines and the log).
-- `crates/reports/src/routes/` — `api_caller.rs` (the handlers) and `reports.rs` (a user's reports, a batch of edits and the limits).
+- `crates/reports/src/routes/` — `api_caller.rs` (the handlers), `reports.rs` (a user's reports, a batch of edits, the history and the limits) and `live.rs` (`OpenReports` and a report's event stream).
 - `crates/reports/src/test_support.rs` — reports' test fixtures, `replay` of a log among them.
 - `crates/reports/migrations/` — reports' numbered SQL files, embedded at compile time.
 
@@ -126,12 +126,13 @@
 - Photos' routes answer names, never paths, and of a photo's place only `has_location`; the original (`GET /photos/items/{id}/file`) is sent unchanged, as the media type of the format the scan found.
 - A place `PATCH /books/{id}/progress` gets with `read_at` — when it was reached, for one the app kept while the server was out of reach — is stored with its `finished` only while no place reached later is, and stamps `last_read_at` with that moment, never with its arrival; a moment later than now counts as now.
 - A book's next (`GET /books/{id}/next`) is the entry `GET /series/{id}/books` lists after it, found through that list's own function (`browse::next_book`): `null` for a series' last book and a book in no series, 404 only for an unknown book.
-- A watch room's events (`GET /watch_rooms/{id}/events`) are the one answer that streams: axum's `Sse` over the room's `broadcast`, a keep-alive every 10 s, `X-Accel-Buffering: no`, ending when the caller's session token runs out.
+- A watch room's events (`GET /watch_rooms/{id}/events`) and a report's (`GET /reports/{id}/events`) are the answers that stream: axum's `Sse` — over the room's `broadcast`, or over the report's log, read after the revision last sent each time its `watch` wakes the stream —, a keep-alive every 10 s, `X-Accel-Buffering: no`, ending when the caller's session token runs out.
 - A watch room answers 404 `not_found` to anyone not in it, as if it didn't exist; its code travels in a body, never in an address.
 - What a user read when — `finished_books`, `reading_sessions`, `music_listening_sessions` — is kept beside read state and never changed after: a book, a track or a library taken away leaves the time in place. Statistics answer numbers alone, never a title.
 - A session or a finish counts on the local day of the UTC offset stored with it, in minutes; days, weeks, months and years come from `time_spent.rs` alone.
 - A playlist answers 404 `not_found` on every route to anyone but its owner, as if it didn't exist (`playlists::owned`); its owner is always the session's user, never a field of the request.
 - A report answers 404 `not_found` on every route to anyone but its owner, admins included (`reports::owned`).
+- Every change to a report goes through `reports::change`, which wakes its streams after the commit, even when the device that sent it hangs up.
 - A report's log holds what came of an edit, never the edit as sent, and names only lines shown at that point: replayed from empty, it gives the report's lines.
 - An album's main artists are its album artist, else each of its tracks' first artist (`db_music::MAIN_ARTISTS`): music's artist lists, an artist's albums and the artists a search finds hold main artists alone; an album answers its one main artist as `artist`, else `various_artists: true` for several.
 - A series' current book (`GET /series/{id}/current_book`) is the entry of `GET /series/{id}/books` the caller read last — reached a place in (`last_read_at`), never only marked — while unfinished, else the first unfinished one that list shows after it, or from its start when they read none there, else its first (`browse::book_on`): `null` for a series without books, 404 only for an unknown series.
@@ -318,7 +319,7 @@
 - An admin switches a compiled-in module off and on (`PATCH /modules/{name}`): stored in `modules` — no row is on — and held in `ModuleSwitches`, changed after the commit, one change at a time; a row of a module not compiled in stays, unread.
 - A module switched off answers as one not compiled in: its routes 404 `not_found` whatever the method (`while_on`), its libraries are left out of `GET /libraries`, and a directory books reads without a library is not added while books is off — 409 `module_off`.
 - A module switched off is handed no folder by a scan, and its directories are not watched (`watched_directories`); scanning one alone answers 409 `module_off`; its rows stay, and still name their covers.
-- Switching a module off tells it (`Module::switched_off`) — video ends its watch rooms; switched on again, its directories are watched and a scan of them queued.
+- Switching a module off tells it (`Module::switched_off`) — video ends its watch rooms, reports its streams; switched on again, its directories are watched and a scan of them queued.
 - A module's own schema changes are its `Module::migrations`, numbered from 1 and run after the core's, module by module in the registry's order, each in its own transaction; what they add is named `<module>_…`, and they change nothing of the core's (`schema_trespasses`, run on the server's modules in `server.rs`).
 - A module is compiled into the server through the server's Cargo feature of its name — `books`, `music`, `video`, `photos`, `reports`, all on by default — and `server_modules` registers only those; the server's whole-app tests need all five.
 - Audio code a module shares with another lives in the audio crate, `bookserver_audio` (`crates/audio`), which depends on nothing of the server's.

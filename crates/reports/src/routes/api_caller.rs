@@ -1,19 +1,44 @@
 //! Reports' handlers.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    body::Body,
+    extract::State,
+    http::{HeaderName, Response, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
+    Json,
+};
+use futures::StreamExt;
 
 use crate::{
-    api_models::{BatchAnswer, EditBatch, ReportEntry, ReportText, ReportTitle},
-    routes::reports,
+    api_models::{
+        BatchAnswer, EditBatch, EventsQuery, ReportEntry, ReportText, ReportTitle, Restoration,
+        Version, VersionText,
+    },
+    routes::{
+        live::{self, OpenReports, ReportEvent},
+        reports,
+    },
 };
 use bookserver_core::{
     db::Database,
     error_types::AppErrors,
     models::WithId,
-    routes::api_caller::extractors::{AuthSession, JsonBody, PathParams},
+    routes::api_caller::extractors::{AuthSession, JsonBody, PathParams, QueryParams},
 };
+
+/// Well inside the app's 45 s without a byte before it calls the stream dead.
+const KEEP_ALIVE: Duration = Duration::from_secs(10);
+
+/// nginx, in front of a server, would otherwise hold the events back to fill its buffer.
+const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 
 /// `GET /api/v1/reports`: the caller's reports, the last changed first.
 pub async fn get_reports(
@@ -50,11 +75,12 @@ pub async fn get_report(
 pub async fn rename_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
+    State(open): State<OpenReports>,
     PathParams(id): PathParams<i64>,
     JsonBody(body): JsonBody<ReportTitle>,
 ) -> Result<Json<WithId<ReportEntry>>, AppErrors> {
     Ok(Json(
-        reports::rename(db, session.0.user_id, id, &body.title).await?,
+        reports::rename(db, open, session.0.user_id, id, &body.title).await?,
     ))
 }
 
@@ -62,9 +88,10 @@ pub async fn rename_report(
 pub async fn delete_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
+    State(open): State<OpenReports>,
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
-    reports::delete(db, session.0.user_id, id).await?;
+    reports::delete(db, open, session.0.user_id, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -76,11 +103,80 @@ pub async fn delete_report(
 pub async fn send_ops(
     session: AuthSession,
     State(db): State<Arc<Database>>,
+    State(open): State<OpenReports>,
     PathParams(id): PathParams<i64>,
     JsonBody(batch): JsonBody<EditBatch>,
 ) -> Result<Json<BatchAnswer>, AppErrors> {
     Ok(Json(
-        reports::apply(db, session.0.user_id, id, batch).await?,
+        reports::apply(db, open, session.0.user_id, id, batch).await?,
+    ))
+}
+
+/// `GET /api/v1/reports/{id}/events?after=<revision>`: `text/event-stream` of the report's
+/// `title` — first as it is —, its `ops` after that revision, answered as `POST …/ops` does, and
+/// `deleted`, the last. It closes when the caller's session token runs out, so a signed-out or
+/// disabled account stops hearing the report. 400 `invalid_request` for a revision it never had.
+pub async fn report_events(
+    AuthSession(session): AuthSession,
+    State(db): State<Arc<Database>>,
+    State(open): State<OpenReports>,
+    PathParams(id): PathParams<i64>,
+    QueryParams(EventsQuery { after }): QueryParams<EventsQuery>,
+) -> Result<Response<Body>, AppErrors> {
+    let events = live::events(db, open, session.user_id, id, after).await?;
+    let left = session
+        .session_token_expiration_date
+        .duration_since(SystemTime::now())
+        .unwrap_or_default();
+    let stream = events.map(sse_event).take_until(tokio::time::sleep(left));
+    let sse = Sse::new(stream).keep_alive(KeepAlive::new().interval(KEEP_ALIVE));
+    Ok(([(X_ACCEL_BUFFERING, "no")], sse).into_response())
+}
+
+fn sse_event(event: ReportEvent) -> Result<Event, axum::Error> {
+    match event {
+        ReportEvent::Title(title) => Event::default()
+            .event("title")
+            .json_data(ReportTitle { title }),
+        ReportEvent::Ops(news) => Event::default().event("ops").json_data(news),
+        // An event without data is never handed to a browser's EventSource.
+        ReportEvent::Deleted => Ok(Event::default().event("deleted").data("{}")),
+    }
+}
+
+/// `GET /api/v1/reports/{id}/versions`: the report's history, the newest first and 1,000 at most:
+/// edits less than 5 minutes apart are one version, named by its last revision.
+pub async fn get_versions(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<Vec<Version>>, AppErrors> {
+    Ok(Json(reports::versions(db, session.0.user_id, id).await?))
+}
+
+/// `GET /api/v1/reports/{id}/versions/{revision}`: the report's lines as they were at that
+/// revision; 404 `not_found` for one it never had.
+pub async fn get_version(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams((id, revision)): PathParams<(i64, i64)>,
+) -> Result<Json<VersionText>, AppErrors> {
+    Ok(Json(
+        reports::version(db, session.0.user_id, id, revision).await?,
+    ))
+}
+
+/// `POST /api/v1/reports/{id}/restorations` with `{"revision"}`: the report, its lines as they
+/// were at that revision, by edits added to its history; 404 `not_found` for one it never had.
+pub async fn restore_version(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    State(open): State<OpenReports>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(Restoration { revision }): JsonBody<Restoration>,
+) -> Result<Json<WithId<ReportText>>, AppErrors> {
+    Ok(Json(
+        reports::restore(db, open, session.0.user_id, id, revision).await?,
     ))
 }
 
@@ -240,6 +336,10 @@ mod tests {
         .await;
         let one = format!("{REPORTS}/{}", made["id"]);
         let ops = format!("{one}/ops");
+        let events = format!("{one}/events?after=0");
+        let versions = format!("{one}/versions");
+        let version = format!("{one}/versions/0");
+        let restorations = format!("{one}/restorations");
 
         for token in [&admin, &bob] {
             for (method, uri, body) in [
@@ -247,6 +347,10 @@ mod tests {
                 ("PATCH", &one, Some(json!({ "title": "Mine" }))),
                 ("DELETE", &one, None),
                 ("POST", &ops, Some(json!({ "based_on": 0, "ops": [] }))),
+                ("GET", &events, None),
+                ("GET", &versions, None),
+                ("GET", &version, None),
+                ("POST", &restorations, Some(json!({ "revision": 0 }))),
             ] {
                 assert_eq!(
                     send(&app, token, method, uri, body).await,
@@ -259,5 +363,51 @@ mod tests {
         }
         let (_, still) = send(&app, &alice, "GET", &one, None).await;
         assert_eq!(still["title"], "Diary");
+    }
+
+    #[tokio::test]
+    async fn the_history_is_listed_read_and_restored_through_the_routes() {
+        let temp = reports_database();
+        let alice = logged_in(&temp, "alice", "member");
+        let app = reports_app(&temp);
+        let (_, made) = send(
+            &app,
+            &alice,
+            "POST",
+            REPORTS,
+            Some(json!({ "title": "Trip" })),
+        )
+        .await;
+        let one = format!("{REPORTS}/{}", made["id"]);
+        let sent = json!({ "based_on": 0, "ops": [
+            { "id": "1", "op": { "type": "insert", "line": "a", "after": null, "text": "old" } },
+            { "id": "2", "op": { "type": "edit", "line": "a", "text": "new" } },
+        ] });
+        send(&app, &alice, "POST", &format!("{one}/ops"), Some(sent)).await;
+
+        let (_, versions) = send(&app, &alice, "GET", &format!("{one}/versions"), None).await;
+        assert_eq!(versions.as_array().unwrap().len(), 1);
+        assert_eq!(versions[0]["revision"], 2);
+        assert!(versions[0]["created_at"].is_i64());
+        let old = json!([{ "id": "a", "text": "old" }]);
+        assert_eq!(
+            send(&app, &alice, "GET", &format!("{one}/versions/1"), None).await,
+            (StatusCode::OK, json!({ "revision": 1, "lines": old }))
+        );
+        let restorations = format!("{one}/restorations");
+        let back = Some(json!({ "revision": 1 }));
+        let (status, restored) = send(&app, &alice, "POST", &restorations, back).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&restored["revision"], &restored["lines"]),
+            (&json!(3), &old)
+        );
+        for (method, uri, body) in [
+            ("GET", format!("{one}/versions/4"), None),
+            ("POST", restorations, Some(json!({ "revision": 4 }))),
+        ] {
+            let (status, _) = send(&app, &alice, method, &uri, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        }
     }
 }

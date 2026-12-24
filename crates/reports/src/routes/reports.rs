@@ -4,12 +4,15 @@
 use std::{sync::Arc, time::SystemTime};
 
 use rusqlite::Connection;
+use uuid::Uuid;
 
 use crate::{
-    api_models::{BatchAnswer, EditBatch, ReportEntry, ReportText, SentOp},
+    api_models::{BatchAnswer, EditBatch, ReportEntry, ReportText, SentOp, Version, VersionText},
     database_related_scripts::db_reports,
+    lines::Lines,
     report_errors::ReportError,
     report_models::{LogEntry, Op, Report, ReportColumns},
+    routes::live::OpenReports,
 };
 use bookserver_core::{
     database_related_scripts::db::{convert_system_time_to_unix_time, logged},
@@ -28,6 +31,10 @@ pub const MAX_LINE_CHARS: usize = 10_000;
 pub const MAX_OPS: usize = 500;
 /// The most log entries one answer carries.
 pub const MAX_ENTRIES: usize = 1_000;
+
+/// Edits less than this many seconds apart are one version of a report's history.
+pub const VERSION_GAP: i64 = 5 * 60;
+pub const MAX_VERSIONS: i64 = 1_000;
 
 /// The ids devices make up are UUIDs, 36 characters long.
 const MAX_ID_LENGTH: usize = 36;
@@ -92,16 +99,9 @@ pub async fn read(
     user_id: i64,
     id: i64,
 ) -> Result<WithId<ReportText>, AppErrors> {
-    db.read(move |conn| {
-        // One snapshot for both queries: a batch between them would give the lines of one
-        // revision under the number of another.
-        let snapshot = conn.unchecked_transaction().map_err(logged(
-            "opening",
-            "a read transaction",
-            DatabaseError::TransactionFailure,
-        ))?;
-        let report = owned(&snapshot, user_id, id)?;
-        text(&snapshot, id, report)
+    snapshot(db, move |conn| {
+        let report = owned(conn, user_id, id)?;
+        text(conn, id, report)
     })
     .await
 }
@@ -110,13 +110,14 @@ pub async fn read(
 /// [`create`], 404 `not_found` for one that isn't theirs.
 pub async fn rename(
     db: Arc<Database>,
+    open: OpenReports,
     user_id: i64,
     id: i64,
     title: &str,
 ) -> Result<WithId<ReportEntry>, AppErrors> {
     let title = checked_name(title)?;
     let now = unix_now();
-    db.transact(move |conn| {
+    change(db, open, id, move |conn| {
         owned(conn, user_id, id)?;
         Database::update_multiple_values_with_connection::<Report>(
             conn,
@@ -134,8 +135,13 @@ pub async fn rename(
 
 /// Deletes the report `id` of the user `user_id` with its lines and its log; 404 `not_found` for
 /// one that isn't theirs.
-pub async fn delete(db: Arc<Database>, user_id: i64, id: i64) -> Result<(), AppErrors> {
-    db.transact(move |conn| {
+pub async fn delete(
+    db: Arc<Database>,
+    open: OpenReports,
+    user_id: i64,
+    id: i64,
+) -> Result<(), AppErrors> {
+    change(db, open, id, move |conn| {
         owned(conn, user_id, id)?;
         Database::remove_entry_with_connection::<Report>(conn, id)?;
         Ok(())
@@ -149,6 +155,7 @@ pub async fn delete(db: Arc<Database>, user_id: i64, id: i64) -> Result<(), AppE
 /// one, 409 `report_full` past [`MAX_LINES`] or [`MAX_BYTES`].
 pub async fn apply(
     db: Arc<Database>,
+    open: OpenReports,
     user_id: i64,
     id: i64,
     batch: EditBatch,
@@ -159,8 +166,10 @@ pub async fn apply(
     let now = unix_now();
     // The transaction takes the write lock before it reads, so two devices' batches follow one
     // another and never read the same revision.
-    db.transact(move |conn| apply_in(conn, user_id, id, batch, now))
-        .await
+    change(db, open, id, move |conn| {
+        apply_in(conn, user_id, id, batch, now)
+    })
+    .await
 }
 
 fn apply_in(
@@ -195,18 +204,133 @@ fn apply_in(
         if count > MAX_LINES || bytes > MAX_BYTES {
             return Err(ReportError::Full.into());
         }
-        db_reports::store_lines(conn, id, &lines)?;
-        Database::update_multiple_values_with_connection::<Report>(
-            conn,
-            &[ReportColumns::Revision, ReportColumns::UpdatedAt],
-            &[&revision, &now],
-            id,
-        )?;
+        store(conn, id, &lines, revision, now)?;
     }
     Ok(BatchAnswer {
         revision,
         ops: db_reports::log_after(conn, id, based_on, MAX_ENTRIES)?,
     })
+}
+
+/// The history of the report `id` of the user `user_id`, the newest version first; 404 `not_found`
+/// for a report that isn't theirs.
+pub async fn versions(db: Arc<Database>, user_id: i64, id: i64) -> Result<Vec<Version>, AppErrors> {
+    db.read(move |conn| {
+        owned(conn, user_id, id)?;
+        Ok(db_reports::versions(conn, id, VERSION_GAP, MAX_VERSIONS)?)
+    })
+    .await
+}
+
+/// The report `id` of the user `user_id` as it was at `revision`; 404 `not_found` for a report
+/// that isn't theirs or a revision it never had.
+pub async fn version(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+    revision: i64,
+) -> Result<VersionText, AppErrors> {
+    db.read(move |conn| {
+        known_revision(&owned(conn, user_id, id)?, revision)?;
+        Ok(VersionText {
+            revision,
+            lines: db_reports::lines_at(conn, id, revision)?.shown(),
+        })
+    })
+    .await
+}
+
+/// Makes the report `id` of the user `user_id` what it was at `revision`, by adding edits: nothing
+/// leaves its history, so a restoration can be undone by another. 404 as [`version`].
+pub async fn restore(
+    db: Arc<Database>,
+    open: OpenReports,
+    user_id: i64,
+    id: i64,
+    revision: i64,
+) -> Result<WithId<ReportText>, AppErrors> {
+    let now = unix_now();
+    change(db, open, id, move |conn| {
+        let report = owned(conn, user_id, id)?;
+        known_revision(&report, revision)?;
+        let target = db_reports::lines_at(conn, id, revision)?.shown();
+        let mut lines = db_reports::lines(conn, id)?;
+        let mut last = report.revision;
+        for op in lines.restore(target, last + 1) {
+            last += 1;
+            let entry = LogEntry { revision: last, op };
+            db_reports::add_to_log(conn, id, &Uuid::new_v4().to_string(), &entry, now)?;
+        }
+        if last > report.revision {
+            store(conn, id, &lines, last, now)?;
+        }
+        text(conn, id, owned(conn, user_id, id)?)
+    })
+    .await
+}
+
+fn known_revision(report: &Report, revision: i64) -> Result<(), DatabaseError> {
+    match (0..=report.revision).contains(&revision) {
+        true => Ok(()),
+        false => Err(DatabaseError::EntryNotFound),
+    }
+}
+
+/// Stores `lines`, changed up to `revision`.
+fn store(
+    conn: &Connection,
+    id: i64,
+    lines: &Lines,
+    revision: i64,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    db_reports::store_lines(conn, id, lines)?;
+    Database::update_multiple_values_with_connection::<Report>(
+        conn,
+        &[ReportColumns::Revision, ReportColumns::UpdatedAt],
+        &[&revision, &now],
+        id,
+    )?;
+    Ok(())
+}
+
+/// Changes the report `id` by `operation`, in a transaction, and then wakes its streams.
+async fn change<T: Send + 'static>(
+    db: Arc<Database>,
+    open: OpenReports,
+    id: i64,
+    operation: impl FnOnce(&Connection) -> Result<T, AppErrors> + Send + 'static,
+) -> Result<T, AppErrors> {
+    // A task of its own: a device that hangs up ends its handler, while the transaction still
+    // commits, and the other devices would hear nothing of it.
+    let changing = tokio::spawn(async move {
+        let changed = db.transact(operation).await;
+        if changed.is_ok() {
+            open.wake(id);
+        }
+        changed
+    });
+    changing.await.map_err(|err| {
+        tracing::error!("The task changing a report did not finish: {err}");
+        DatabaseError::TransactionFailure
+    })?
+}
+
+/// Reads by `operation` from one snapshot: a batch between two queries would give the lines of one
+/// revision under the number of another.
+async fn snapshot<T: Send + 'static>(
+    db: Arc<Database>,
+    operation: impl FnOnce(&Connection) -> Result<T, AppErrors> + Send + 'static,
+) -> Result<T, AppErrors> {
+    db.read(move |conn| {
+        let snapshot = conn.unchecked_transaction().map_err(logged(
+            "opening",
+            "a read transaction",
+            DatabaseError::TransactionFailure,
+        ))?;
+        operation(&snapshot)
+    })
+    .await
 }
 
 /// Whether the ids in `sent` look like ids and its text is one line of an allowed length.
@@ -233,7 +357,7 @@ fn well_formed(sent: &SentOp) -> bool {
 
 /// The report `id`, when the user `user_id` owns it; `not_found` otherwise, as for one that
 /// doesn't exist, so nobody learns which ids others' reports have.
-fn owned(conn: &Connection, user_id: i64, id: i64) -> Result<Report, AppErrors> {
+pub(crate) fn owned(conn: &Connection, user_id: i64, id: i64) -> Result<Report, AppErrors> {
     let report = Database::get_entry_with_connection::<Report>(conn, id)?;
     if report.user_id != user_id {
         return Err(DatabaseError::EntryNotFound.into());
@@ -311,8 +435,24 @@ mod tests {
                 ],
             )
         };
-        let first = apply(Arc::clone(&temp.db), user, id, sent()).await.unwrap();
-        let again = apply(Arc::clone(&temp.db), user, id, sent()).await.unwrap();
+        let first = apply(
+            Arc::clone(&temp.db),
+            OpenReports::default(),
+            user,
+            id,
+            sent(),
+        )
+        .await
+        .unwrap();
+        let again = apply(
+            Arc::clone(&temp.db),
+            OpenReports::default(),
+            user,
+            id,
+            sent(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(first, again);
         assert_eq!(first.revision, 3);
@@ -330,13 +470,17 @@ mod tests {
             ("s2", insert("b", Some("a"), "b")),
             ("s3", insert("c", Some("b"), "c")),
         ];
-        apply(db(), user, id, batch(0, start)).await.unwrap();
+        apply(db(), OpenReports::default(), user, id, batch(0, start))
+            .await
+            .unwrap();
         let phone = vec![
             ("p1", edit("a", "phone")),
             ("p2", gone("b")),
             ("p3", edit("c", "changed")),
         ];
-        apply(db(), user, id, batch(3, phone)).await.unwrap();
+        apply(db(), OpenReports::default(), user, id, batch(3, phone))
+            .await
+            .unwrap();
 
         let mac = vec![
             ("m1", edit("a", "mac")),
@@ -344,7 +488,9 @@ mod tests {
             ("m3", gone("c")),
             ("m4", insert("d", Some("c"), "end")),
         ];
-        let answer = apply(db(), user, id, batch(3, mac)).await.unwrap();
+        let answer = apply(db(), OpenReports::default(), user, id, batch(3, mac))
+            .await
+            .unwrap();
 
         assert_eq!(
             texts(&temp, user, id).await,
@@ -373,7 +519,14 @@ mod tests {
             insert("", None, "x"),
         ] {
             let ops = vec![("ok", insert("a", None, "a")), ("bad", bad)];
-            let refused = apply(Arc::clone(&temp.db), user, id, batch(0, ops)).await;
+            let refused = apply(
+                Arc::clone(&temp.db),
+                OpenReports::default(),
+                user,
+                id,
+                batch(0, ops),
+            )
+            .await;
             assert!(
                 matches!(refused, Err(AppErrors::InvalidRequest)),
                 "{refused:?}"
@@ -401,7 +554,14 @@ mod tests {
             batch(1, vec![]),
             batch(-1, vec![]),
         ] {
-            let refused = apply(Arc::clone(&temp.db), user, id, refused).await;
+            let refused = apply(
+                Arc::clone(&temp.db),
+                OpenReports::default(),
+                user,
+                id,
+                refused,
+            )
+            .await;
             assert!(
                 matches!(refused, Err(AppErrors::InvalidRequest)),
                 "{refused:?}"
@@ -424,21 +584,47 @@ mod tests {
                 .collect(),
         };
         for from in (0..MAX_LINES).step_by(MAX_OPS) {
-            apply(db(), user, id, lines(from, MAX_OPS, ""))
-                .await
-                .unwrap();
+            apply(
+                db(),
+                OpenReports::default(),
+                user,
+                id,
+                lines(from, MAX_OPS, ""),
+            )
+            .await
+            .unwrap();
         }
-        let refused = apply(db(), user, id, lines(MAX_LINES, 1, "")).await;
+        let refused = apply(
+            db(),
+            OpenReports::default(),
+            user,
+            id,
+            lines(MAX_LINES, 1, ""),
+        )
+        .await;
         assert_eq!(module_error(&refused), Some(&ReportError::Full));
         assert_eq!(texts(&temp, user, id).await.len(), MAX_LINES);
 
         let heavy = create(db(), user, "Heavy").await.unwrap().id;
         let text = "x".repeat(MAX_LINE_CHARS);
         let fitting = MAX_BYTES / (MAX_LINE_CHARS + 1);
-        apply(db(), user, heavy, lines(0, fitting, &text))
-            .await
-            .unwrap();
-        let refused = apply(db(), user, heavy, lines(fitting, 1, &text)).await;
+        apply(
+            db(),
+            OpenReports::default(),
+            user,
+            heavy,
+            lines(0, fitting, &text),
+        )
+        .await
+        .unwrap();
+        let refused = apply(
+            db(),
+            OpenReports::default(),
+            user,
+            heavy,
+            lines(fitting, 1, &text),
+        )
+        .await;
         assert_eq!(module_error(&refused), Some(&ReportError::Full));
     }
 
@@ -447,9 +633,15 @@ mod tests {
         let temp = reports_database();
         let (user, id) = report(&temp).await;
         let db = || Arc::clone(&temp.db);
-        apply(db(), user, id, batch(0, vec![("s", insert("a", None, ""))]))
-            .await
-            .unwrap();
+        apply(
+            db(),
+            OpenReports::default(),
+            user,
+            id,
+            batch(0, vec![("s", insert("a", None, ""))]),
+        )
+        .await
+        .unwrap();
         for round in 0..3 {
             let ops = (0..MAX_OPS)
                 .map(|n| SentOp {
@@ -458,11 +650,19 @@ mod tests {
                 })
                 .collect();
             let based_on = 1 + (round * MAX_OPS) as i64;
-            apply(db(), user, id, EditBatch { based_on, ops })
-                .await
-                .unwrap();
+            apply(
+                db(),
+                OpenReports::default(),
+                user,
+                id,
+                EditBatch { based_on, ops },
+            )
+            .await
+            .unwrap();
         }
-        let answer = apply(db(), user, id, batch(1, vec![])).await.unwrap();
+        let answer = apply(db(), OpenReports::default(), user, id, batch(1, vec![]))
+            .await
+            .unwrap();
         assert_eq!(answer.ops.len(), MAX_ENTRIES);
         assert_eq!(answer.ops[0].revision, 2);
         assert_eq!(answer.revision, 1 + 3 * MAX_OPS as i64);
@@ -481,7 +681,13 @@ mod tests {
                     })
                     .collect();
                 let sent = EditBatch { based_on: 0, ops };
-                tokio::spawn(apply(Arc::clone(&temp.db), user, id, sent))
+                tokio::spawn(apply(
+                    Arc::clone(&temp.db),
+                    OpenReports::default(),
+                    user,
+                    id,
+                    sent,
+                ))
             })
             .collect();
         for sent in sending {
@@ -536,7 +742,9 @@ mod tests {
         let second = create(db(), user, "Second").await.unwrap().id;
         for id in [first, second] {
             let ops = vec![("s", insert("a", None, "a"))];
-            apply(db(), user, id, batch(0, ops)).await.unwrap();
+            apply(db(), OpenReports::default(), user, id, batch(0, ops))
+                .await
+                .unwrap();
         }
         let rows = || {
             temp.db
@@ -555,7 +763,9 @@ mod tests {
                 })
                 .unwrap()
         };
-        delete(db(), user, first).await.unwrap();
+        delete(db(), OpenReports::default(), user, first)
+            .await
+            .unwrap();
         assert_eq!(rows(), [1, 1, 1]);
         temp.db
             .setup_new_transaction(|conn| {
@@ -565,5 +775,82 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rows(), [0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn the_history_joins_edits_close_together_and_a_version_reads_as_it_was() {
+        let temp = reports_database();
+        let (user, id) = report(&temp).await;
+        let db = || Arc::clone(&temp.db);
+        assert_eq!(versions(db(), user, id).await.unwrap(), []);
+        // 299 s after the one before, the second is one version with it; 300 s on, the third isn't.
+        for (n, at) in [1_000, 1_299, 1_599].into_iter().enumerate() {
+            let op = match n {
+                0 => insert("a", None, "0"),
+                _ => edit("a", &n.to_string()),
+            };
+            let ops = vec![SentOp {
+                id: format!("op-{n}"),
+                op,
+            }];
+            let sent = EditBatch {
+                based_on: n as i64,
+                ops,
+            };
+            temp.db
+                .setup_new_transaction(|conn| apply_in(conn, user, id, sent, at))
+                .unwrap();
+        }
+        let version_at = |revision, created_at| Version {
+            revision,
+            created_at,
+        };
+        assert_eq!(
+            versions(db(), user, id).await.unwrap(),
+            [version_at(3, 1_599), version_at(2, 1_299)]
+        );
+        for (revision, expected) in [(0, None), (1, Some("0")), (2, Some("1")), (3, Some("2"))] {
+            let read = version(db(), user, id, revision).await.unwrap();
+            let texts: Vec<&str> = read.lines.iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(texts, Vec::from_iter(expected));
+        }
+        for unknown in [-1, 4] {
+            assert!(version(db(), user, id, unknown).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restored_version_is_new_edits_and_can_be_undone_by_another() {
+        let temp = reports_database();
+        let (user, id) = report(&temp).await;
+        let db = || Arc::clone(&temp.db);
+        let open = OpenReports::default;
+        let written = vec![
+            ("1", insert("a", None, "a")),
+            ("2", insert("b", Some("a"), "b")),
+            ("3", edit("a", "A")),
+            ("4", gone("b")),
+            ("5", insert("c", Some("a"), "c")),
+        ];
+        apply(db(), open(), user, id, batch(0, written))
+            .await
+            .unwrap();
+
+        let back = restore(db(), open(), user, id, 2).await.unwrap();
+        assert_eq!(texts(&temp, user, id).await, ["a", "b"]);
+        assert_eq!(back.data.revision, 8);
+        assert_eq!(back.data.lines.len(), 2);
+
+        restore(db(), open(), user, id, 5).await.unwrap();
+        assert_eq!(texts(&temp, user, id).await, ["A", "c"]);
+        let ops: Vec<Op> = log(&temp, id).into_iter().map(|entry| entry.op).collect();
+        let now = read(db(), user, id).await.unwrap();
+        assert_eq!(replay(&ops), now.data.lines);
+
+        let same = restore(db(), open(), user, id, now.data.revision).await;
+        assert_eq!(same.unwrap().data.revision, now.data.revision);
+        for unknown in [-1, now.data.revision + 1] {
+            assert!(restore(db(), open(), user, id, unknown).await.is_err());
+        }
     }
 }

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::report_models::{LogEntry, Op, Report};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ReportTitle {
     pub title: String,
 }
@@ -57,10 +57,37 @@ pub struct SentOp {
 }
 
 /// The report's revision after a batch, and the log from the batch's `based_on` on.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BatchAnswer {
     pub revision: i64,
     /// The oldest first, and at most `MAX_ENTRIES`: a device that gets fewer than lead to
     /// `revision` reads the report anew.
     pub ops: Vec<LogEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EventsQuery {
+    /// The revision the device has.
+    pub after: i64,
+}
+
+/// A stretch of writing in a report's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Version {
+    /// Its last edit.
+    pub revision: i64,
+    /// When that was made, in unix seconds.
+    pub created_at: i64,
+}
+
+/// A report's lines as they were at `revision`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VersionText {
+    pub revision: i64,
+    pub lines: Vec<LineEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Restoration {
+    pub revision: i64,
 }

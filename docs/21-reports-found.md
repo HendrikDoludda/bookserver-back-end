@@ -1,0 +1,1 @@
+- `crates/video/src/routes/api_caller/watch_rooms.rs`, `crates/reports/src/routes/api_caller.rs` · both turn a stream into the same SSE answer: keep-alive, `X-Accel-Buffering`, the end with the session's token · a fix to one, such as when a stream must end, is easily forgotten in the other; a helper in the core would hold it once

@@ -469,6 +469,7 @@ version = "0.1.15"
 dependencies = [
  "axum",
  "bookserver_core",
+ "futures",
  "rusqlite",
  "serde",
  "serde_json",

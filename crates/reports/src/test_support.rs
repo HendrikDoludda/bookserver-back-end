@@ -14,7 +14,7 @@ use bookserver_core::{
 
 /// Reports alone.
 pub fn reports_modules() -> Modules {
-    Modules::new(vec![Arc::new(ReportsModule)]).expect("reports registers")
+    Modules::new(vec![Arc::new(ReportsModule::default())]).expect("reports registers")
 }
 
 /// A temp-file database migrated with the core's and reports' migrations.
@@ -24,9 +24,14 @@ pub fn reports_database() -> TempDatabase {
 
 /// Reports' routes alone, mounted as the server mounts them.
 pub fn reports_app(temp: &TempDatabase) -> Router {
+    reports_app_of(temp, &ReportsModule::default())
+}
+
+/// [`reports_app`] of `module`, for a test that also steers it.
+pub fn reports_app_of(temp: &TempDatabase, module: &ReportsModule) -> Router {
     Router::new().nest(
         "/api/v1/reports",
-        ReportsModule.router(&temp.core_state(Mailer::Disabled)),
+        module.router(&temp.core_state(Mailer::Disabled)),
     )
 }
 

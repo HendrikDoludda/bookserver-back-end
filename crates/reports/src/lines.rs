@@ -120,25 +120,13 @@ impl Lines {
             Op::Edit { line, text } => {
                 let index = self.find(&line)?;
                 let clashes = self.changed_since(index, based_on);
-                let node = &mut self.nodes[index];
+                let node = &self.nodes[index];
                 if node.deleted {
-                    node.deleted = false;
-                    node.text = text.clone();
-                    node.revision = revision;
-                    node.changed = true;
-                    let after = self.shown_from(self.nodes[index].previous);
-                    Op::Insert {
-                        line,
-                        after: after.map(|above| self.nodes[above].id.clone()),
-                        text,
-                    }
+                    self.revive(index, text, revision)
                 } else if clashes && node.text != text {
                     self.insert(Uuid::new_v4().to_string(), Some(index), text, revision)
                 } else {
-                    node.text = text.clone();
-                    node.revision = revision;
-                    node.changed = true;
-                    Op::Edit { line, text }
+                    self.set_text(index, text, revision)
                 }
             }
             Op::Delete { line } => {
@@ -146,16 +134,67 @@ impl Lines {
                 if self.nodes[index].deleted || self.changed_since(index, based_on) {
                     return Ok(None);
                 }
-                let node = &mut self.nodes[index];
-                node.deleted = true;
-                node.text = String::new();
-                node.revision = revision;
-                node.changed = true;
-                Op::Delete { line }
+                self.delete(index, revision)
             }
         };
         self.own(revision);
         Ok(Some(came_of_it))
+    }
+
+    /// Makes `target`, what the report showed at an earlier revision, what it shows again, by
+    /// changes numbered from `first` on; answers them for the log.
+    pub fn restore(&mut self, target: Vec<LineEntry>, first: i64) -> Vec<Op> {
+        let mut target: HashMap<String, String> = target
+            .into_iter()
+            .map(|line| (line.id, line.text))
+            .collect();
+        // A line never moves among the others, deleted ones counted, so `target` has them in this
+        // order too.
+        let order: Vec<usize> =
+            std::iter::successors(self.first, |&index| self.nodes[index].next).collect();
+        let mut ops = Vec::new();
+        for index in order {
+            let revision = first + ops.len() as i64;
+            let node = &self.nodes[index];
+            let op = match target.remove(&node.id) {
+                Some(text) if node.deleted => self.revive(index, text, revision),
+                Some(text) if node.text != text => self.set_text(index, text, revision),
+                None if !node.deleted => self.delete(index, revision),
+                _ => continue,
+            };
+            ops.push(op);
+        }
+        ops
+    }
+
+    /// Follows the log by one entry, its edits taken as they stand. Such lines are only shown, not
+    /// edited or stored: a deleted one is forgotten, for the log to add it again elsewhere.
+    pub fn follow(&mut self, op: Op) -> Result<(), UnknownLine> {
+        match op {
+            Op::Insert { line, after, text } => {
+                if self.by_id.contains_key(&line) {
+                    return Err(UnknownLine);
+                }
+                let after = after.map(|id| self.find(&id)).transpose()?;
+                self.insert(line, after, text, 0);
+            }
+            Op::Edit { line, text } => {
+                let index = self.find(&line)?;
+                self.nodes[index].text = text;
+            }
+            Op::Delete { line } => {
+                let index = self.by_id.remove(&line).ok_or(UnknownLine)?;
+                let Node { previous, next, .. } = self.nodes[index];
+                match previous {
+                    Some(above) => self.nodes[above].next = next,
+                    None => self.first = next,
+                }
+                if let Some(below) = next {
+                    self.nodes[below].previous = previous;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The lines the report shows, in order.
@@ -212,6 +251,41 @@ impl Lines {
             at = self.nodes[index].previous;
         }
         at
+    }
+
+    fn set_text(&mut self, index: usize, text: String, revision: i64) -> Op {
+        let node = &mut self.nodes[index];
+        node.text = text.clone();
+        node.revision = revision;
+        node.changed = true;
+        Op::Edit {
+            line: node.id.clone(),
+            text,
+        }
+    }
+
+    fn delete(&mut self, index: usize, revision: i64) -> Op {
+        let node = &mut self.nodes[index];
+        node.deleted = true;
+        node.text = String::new();
+        node.revision = revision;
+        node.changed = true;
+        Op::Delete {
+            line: node.id.clone(),
+        }
+    }
+
+    /// Shows the deleted line `index` again, with `text`. To the devices, which forgot it, it is
+    /// a new line.
+    fn revive(&mut self, index: usize, text: String, revision: i64) -> Op {
+        self.set_text(index, text.clone(), revision);
+        self.nodes[index].deleted = false;
+        let above = self.shown_from(self.nodes[index].previous);
+        Op::Insert {
+            line: self.nodes[index].id.clone(),
+            after: above.map(|above| self.nodes[above].id.clone()),
+            text,
+        }
     }
 
     fn insert(&mut self, id: String, after: Option<usize>, text: String, revision: i64) -> Op {
@@ -404,6 +478,21 @@ mod tests {
     }
 
     #[test]
+    fn restoring_changes_only_what_differs() {
+        let mut lines = abc();
+        let then = lines.shown();
+        lines.apply(edit("a", "A"), 3, 4).unwrap();
+        lines.apply(delete("b"), 3, 5).unwrap();
+        lines.apply(insert("x", Some("c"), "x"), 3, 6).unwrap();
+        assert_eq!(
+            lines.restore(then.clone(), 7),
+            [edit("a", "a"), insert("b", Some("a"), "b"), delete("x")]
+        );
+        assert_eq!(lines.shown(), then);
+        assert_eq!(lines.restore(then, 10), []);
+    }
+
+    #[test]
     fn rows_that_form_no_list_are_refused() {
         let row = |id: &str, previous: Option<&str>| StoredLine {
             id: id.to_string(),
@@ -459,5 +548,19 @@ mod tests {
         assert!(log.len() > 1_000);
         assert_eq!(replay(&log), lines.shown());
         assert_eq!(reloaded(&lines).shown(), lines.shown());
+
+        for _ in 0..40 {
+            let at = pick(log.len() + 1);
+            let mut then = Lines::default();
+            for op in &log[..at] {
+                then.follow(op.clone()).unwrap();
+            }
+            assert_eq!(then.shown(), replay(&log[..at]), "at {at}");
+            let ops = lines.restore(then.shown(), log.len() as i64 + 1);
+            assert_eq!(lines.shown(), then.shown(), "restored to {at}");
+            log.extend(ops);
+            assert_eq!(replay(&log), lines.shown());
+            assert_eq!(reloaded(&lines).shown(), lines.shown());
+        }
     }
 }
