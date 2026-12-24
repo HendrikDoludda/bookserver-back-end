@@ -38,5 +38,5 @@
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
 | Database server instead of SQLite | — | blocked | [125-database-server](features/125-database-server.md) |
-| Replace chrono | cross-cutting | not started | [127-replace-chrono](features/127-replace-chrono.md) |
+| Replace chrono | cross-cutting | in progress | [127-replace-chrono](features/127-replace-chrono.md) |
 | Bugfixes | ongoing | in progress | [99-bugfixes](features/99-bugfixes.md) |

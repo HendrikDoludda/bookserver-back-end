@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::prelude::*;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error_types::ApplicationSetUpErrors;
@@ -21,7 +21,7 @@ use rand::TryRng;
 pub struct Secrets {
     token_signing_key: String,
     previous_token_signing_key: Option<String>,
-    previous_token_signing_key_expiration_date: Option<DateTime<Utc>>,
+    previous_token_signing_key_expiration_date: Option<Timestamp>,
 }
 
 impl Secrets {
@@ -671,6 +671,37 @@ mod tests {
         let first = signing_key_in(&dir);
         assert_eq!(signing_key_in(&dir), first);
         assert_ne!(first, [0; 32]);
+    }
+
+    #[test]
+    fn a_previous_keys_expiry_date_is_read_and_written_in_the_same_form() {
+        let dir = TempDir::new();
+        let stored = "token_signing_key = \"new\"\n\
+            previous_token_signing_key = \"old\"\n\
+            previous_token_signing_key_expiration_date = \"2027-01-15T08:00:00Z\"\n";
+        dir.write("secrets.toml", stored.as_bytes());
+
+        let secrets = load_or_create_secrets(dir.path()).unwrap();
+
+        assert_eq!(
+            secrets.previous_token_signing_key_expiration_date,
+            Some(Timestamp::from_second(1_800_000_000).unwrap())
+        );
+        assert_eq!(toml::to_string(&*secrets).unwrap(), stored);
+    }
+
+    #[test]
+    fn an_expiry_date_that_is_no_date_is_refused() {
+        let dir = TempDir::new();
+        dir.write(
+            "secrets.toml",
+            b"token_signing_key = \"new\"\n\
+            previous_token_signing_key_expiration_date = \"soon\"\n",
+        );
+        assert!(matches!(
+            load_or_create_secrets(dir.path()),
+            Err(ApplicationSetUpErrors::SecretDeserializingError)
+        ));
     }
 
     #[test]

@@ -8,9 +8,12 @@ use std::{
     time::SystemTime,
 };
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime};
 use exif::{Exif, In, Tag, Value};
 use image::{metadata::Orientation, ImageDecoder, ImageError, ImageFormat, ImageReader};
+use jiff::{
+    civil::{date, DateTime},
+    Zoned,
+};
 use tracing::{debug, warn};
 
 use crate::photo_models::PhotoFormat;
@@ -87,15 +90,11 @@ pub fn read(path: &Path) -> Result<PhotoDetails, ScanProblem> {
     }
     let exif = header.exif.and_then(|block| parse_exif(path, block));
     let exif = exif.as_ref();
-    let taken_at = exif
-        .and_then(date_taken)
-        .or_else(|| local_time(modified.ok()?))
-        .unwrap_or_default();
     Ok(PhotoDetails {
         format: header.format,
         width: header.width,
         height: header.height,
-        taken_at: taken_at.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        taken_at: taken_at(exif.and_then(date_taken), modified.ok()),
         camera: exif.and_then(camera),
         has_location: exif.is_some_and(has_location),
     })
@@ -213,26 +212,37 @@ fn parse_exif(path: &Path, block: Vec<u8>) -> Option<Exif> {
         .ok()
 }
 
-fn date_taken(exif: &Exif) -> Option<NaiveDateTime> {
+/// The date a photo is stored with: the one it `stated`, else when its file was last `modified`,
+/// else the start of 1970.
+fn taken_at(stated: Option<DateTime>, modified: Option<SystemTime>) -> String {
+    stated
+        .or_else(|| local_time(modified?))
+        // Not `unwrap_or_default`: jiff's default date is in year 0.
+        .unwrap_or_else(|| date(1970, 1, 1).at(0, 0, 0, 0))
+        .strftime("%Y-%m-%dT%H:%M:%S")
+        .to_string()
+}
+
+fn date_taken(exif: &Exif) -> Option<DateTime> {
     let Value::Ascii(texts) = &exif.get_field(Tag::DateTimeOriginal, In::PRIMARY)?.value else {
         return None;
     };
     let stated = exif::DateTime::from_ascii(texts.first()?).ok()?;
-    let date = NaiveDate::from_ymd_opt(
-        i32::from(stated.year),
-        u32::from(stated.month),
-        u32::from(stated.day),
-    )?;
-    date.and_hms_opt(
-        u32::from(stated.hour),
-        u32::from(stated.minute),
-        u32::from(stated.second),
+    DateTime::new(
+        stated.year.try_into().ok()?,
+        stated.month.try_into().ok()?,
+        stated.day.try_into().ok()?,
+        stated.hour.try_into().ok()?,
+        stated.minute.try_into().ok()?,
+        stated.second.try_into().ok()?,
+        0,
     )
+    .ok()
 }
 
 /// `time` by the server's clock; `None` in a year the stored form's four digits can't hold.
-fn local_time(time: SystemTime) -> Option<NaiveDateTime> {
-    let local = DateTime::<Local>::from(time).naive_local();
+fn local_time(time: SystemTime) -> Option<DateTime> {
+    let local = Zoned::try_from(time).ok()?.datetime();
     (0..=9999).contains(&local.year()).then_some(local)
 }
 
@@ -281,8 +291,8 @@ mod tests {
     };
 
     use bookserver_core::test_support::{capture_logs, encoded_image, TempDir};
-    use chrono::TimeZone;
     use exif::Field;
+    use jiff::tz::TimeZone;
 
     use super::*;
     use crate::test_support::{
@@ -303,7 +313,10 @@ mod tests {
     /// A file holding `contents`, last changed at 10:00 on 1 May 2020 by the server's clock.
     fn write_dated(dir: &TempDir, contents: &[u8]) -> PathBuf {
         let path = dir.write("1.jpg", contents);
-        let time = Local.with_ymd_and_hms(2020, 5, 1, 10, 0, 0).unwrap();
+        let time = date(2020, 5, 1)
+            .at(10, 0, 0, 0)
+            .to_zoned(TimeZone::system())
+            .unwrap();
         File::options()
             .write(true)
             .open(&path)
@@ -462,6 +475,12 @@ mod tests {
     fn a_year_beyond_four_digits_is_no_date() {
         let far = UNIX_EPOCH + Duration::from_secs(9000 * 366 * 24 * 60 * 60);
         assert_eq!(local_time(far), None);
+        assert_eq!(taken_at(None, Some(far)), "1970-01-01T00:00:00");
+    }
+
+    #[test]
+    fn a_photo_without_any_date_is_stored_at_the_start_of_1970() {
+        assert_eq!(taken_at(None, None), "1970-01-01T00:00:00");
     }
 
     #[test]

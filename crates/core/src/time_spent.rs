@@ -1,7 +1,7 @@
 //! Time users spent reading or listening, as their apps measured it: checking a session an app
 //! sends, and which local days, months and years its seconds fall on. Books and music share it.
 
-use chrono::{DateTime, Datelike, Utc};
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use serde::Deserialize;
 
 use crate::error_types::AppErrors;
@@ -25,7 +25,7 @@ impl LocalDay {
     /// Its year, and its month counted from 0.
     pub fn year_and_month(self) -> (i32, usize) {
         let date = self.date();
-        (date.year(), date.month0() as usize)
+        (i32::from(date.year()), date.month() as usize - 1)
     }
 
     /// The Monday of its week.
@@ -35,15 +35,18 @@ impl LocalDay {
     }
 
     pub fn first_of_month(self) -> Self {
-        LocalDay(self.0 - i64::from(self.date().day0()))
+        LocalDay(self.0 - i64::from(self.date().day() - 1))
     }
 
     pub fn first_of_year(self) -> Self {
-        LocalDay(self.0 - i64::from(self.date().ordinal0()))
+        LocalDay(self.0 - i64::from(self.date().day_of_year() - 1))
     }
 
-    fn date(self) -> DateTime<Utc> {
-        DateTime::from_timestamp(self.0.saturating_mul(DAY), 0).unwrap_or_default()
+    fn date(self) -> Date {
+        Timestamp::from_second(self.0.saturating_mul(DAY))
+            .unwrap_or_default()
+            .to_zoned(TimeZone::UTC)
+            .date()
     }
 }
 

@@ -19,6 +19,7 @@ open internet came with public hosting.
 - [ ] ? h · Open served files, and place uploads, through folder handles on Unix (`openat`/`renameat`), so a folder swapped for a symlink between the check and the open can't redirect a read or a write; Windows keeps today's check (`served_files.rs` `inside`) [BE]
 - [ ] ? h · Answer only requests whose `Host` is allowed — `localhost`, the server's own addresses, its Tailscale name — so a site that rebinds its name to the server's address (DNS rebinding) can't call it from an admin's browser [BE]
 - [ ] 1.5 h · At start, check that the stored two-factor secrets open with the key derived from `token_signing_key`, and stop with an error naming that setting when one doesn't — a changed key otherwise locks every two-factor user out without a word [BE]
-- [ ] ? h · A way to change `token_signing_key` that first re-encrypts every stored two-factor secret under the new key [BE]
+- [ ] ? h · A way to change `token_signing_key` that first re-encrypts every stored two-factor secret under the new key; it uses `previous_token_signing_key` and its expiry date in `Secrets` (`config.rs`), today only written empty and never read, or removes them [BE]
+- [ ] ? h · Drop the unmaintained `paste` (RUSTSEC-2024-0436), which only `lofty` brings in: update `lofty` once a version without it is out, so `cargo audit` no longer names it [BE]
 - [ ] ? h · Check by hand: `ls -l` shows `-rw-------` on the SQLite file, and another local user can't read it
 - [x] 0.25 h · Check by hand: after the dependency update, a CBZ and an EPUB still open and turn pages, and the test mail arrives

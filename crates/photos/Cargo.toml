@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 bookserver_core.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 heifer.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp", "gif"] }
 kamadak-exif.workspace = true

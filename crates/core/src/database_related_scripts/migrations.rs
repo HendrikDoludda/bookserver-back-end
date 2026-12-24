@@ -1,7 +1,7 @@
 use crate::database_related_scripts::db::logged;
 use crate::error_types::DatabaseError;
 use crate::modules::Modules;
-use chrono::{DateTime, Local, NaiveDateTime};
+use jiff::{civil::DateTime, Zoned};
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::fs;
@@ -408,12 +408,12 @@ pub fn first_pending(
 
 /// The name of the backup taken before `pending` runs, at the local time `at`. No `:`: Windows
 /// refuses it in a file name.
-fn backup_file_name(pending: Pending, at: NaiveDateTime) -> String {
+fn backup_file_name(pending: Pending, at: DateTime) -> String {
     format!(
         "app_data-before-{}-{:04}-{}.sqlite",
         pending.module,
         pending.version,
-        at.format("%Y%m%d-%H%M%S")
+        at.strftime("%Y%m%d-%H%M%S")
     )
 }
 
@@ -432,7 +432,12 @@ pub fn back_up(
         );
         DatabaseError::BackupFailure
     })?;
-    let at = DateTime::<Local>::from(now).naive_local();
+    let at = Zoned::try_from(now)
+        .map_err(|cause| {
+            tracing::error!("naming the backup by the server's clock failed: {cause}");
+            DatabaseError::BackupFailure
+        })?
+        .datetime();
     let path = folder.join(backup_file_name(pending, at));
     let Some(target) = path.to_str() else {
         tracing::error!("the backup path {} isn't UTF-8", path.display());
@@ -573,7 +578,7 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use crate::database_related_scripts::db::{configure, Database};
     use crate::models::LibraryType;
@@ -582,7 +587,7 @@ mod tests {
         capture_logs, insert_language, insert_texts, insert_user, memory_connection,
         migrated_connection, migrated_with, schema_trespasses, TempDir,
     };
-    use chrono::NaiveDate;
+    use jiff::civil::date;
     use rusqlite::{params, OptionalExtension};
 
     /// The newest core schema this server knows.
@@ -2984,7 +2989,7 @@ mod tests {
             .and_then(|rest| rest.strip_suffix(".sqlite"))
             .unwrap_or_else(|| panic!("{name}"));
         assert!(
-            NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").is_ok(),
+            DateTime::strptime("%Y%m%d-%H%M%S", stamp).is_ok(),
             "{stamp}"
         );
         assert_eq!(latest_in(&backups[0]), Some(older));
@@ -3104,10 +3109,7 @@ mod tests {
 
     #[test]
     fn a_backup_is_named_by_the_schema_and_migration_it_precedes_and_its_time_without_colons() {
-        let at = NaiveDate::from_ymd_opt(2026, 12, 9)
-            .unwrap()
-            .and_hms_opt(14, 30, 5)
-            .unwrap();
+        let at = date(2026, 12, 9).at(14, 30, 5, 0);
 
         let pending = |module, version| Pending { module, version };
         assert_eq!(
@@ -3118,6 +3120,25 @@ mod tests {
             backup_file_name(pending("music", 1), at),
             "app_data-before-music-0001-20261209-143005.sqlite"
         );
+    }
+
+    #[test]
+    fn a_clock_past_the_last_date_there_is_fails_the_backup_and_leaves_no_file() {
+        let dir = TempDir::new();
+        let pending = Pending {
+            module: CORE,
+            version: 28,
+        };
+        let far = SystemTime::UNIX_EPOCH + Duration::from_secs(9000 * 366 * 24 * 60 * 60);
+
+        let mut backup = None;
+        let logs = capture_logs(|| {
+            backup = Some(back_up(&memory_connection(), dir.path(), pending, far));
+        });
+
+        assert!(matches!(backup, Some(Err(DatabaseError::BackupFailure))));
+        assert!(logs.contains("the server's clock"), "{logs}");
+        assert!(backups_in(dir.path()).is_empty());
     }
 
     /// A module with nothing but its migrations.
