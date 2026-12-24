@@ -16,6 +16,7 @@ bookserver_books = { path = "crates/books" }
 bookserver_music = { path = "crates/music" }
 bookserver_video = { path = "crates/video" }
 bookserver_photos = { path = "crates/photos" }
+bookserver_reports = { path = "crates/reports" }
 
 axum = "0.8.9"
 # `axum::serve` has no TLS, no time limits on a connection and no stop for a signal.
@@ -88,11 +89,12 @@ publish.workspace = true
 
 [features]
 # Every module, so a plain `cargo build` builds the whole server.
-default = ["books", "music", "video", "photos"]
+default = ["books", "music", "video", "photos", "reports"]
 books = ["dep:bookserver_books"]
 music = ["dep:bookserver_music"]
 video = ["dep:bookserver_video"]
 photos = ["dep:bookserver_photos"]
+reports = ["dep:bookserver_reports"]
 
 [dependencies]
 bookserver_core.workspace = true
@@ -100,6 +102,7 @@ bookserver_books = { workspace = true, optional = true }
 bookserver_music = { workspace = true, optional = true }
 bookserver_video = { workspace = true, optional = true }
 bookserver_photos = { workspace = true, optional = true }
+bookserver_reports = { workspace = true, optional = true }
 axum.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -116,6 +119,7 @@ bookserver_core = { workspace = true, features = ["test-support"] }
 bookserver_books = { workspace = true, features = ["test-support"] }
 bookserver_music = { workspace = true, features = ["test-support"] }
 bookserver_video = { workspace = true, features = ["test-support"] }
+bookserver_reports = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true
 # The format of the pictures the whole server's tests make with the core's `encoded_image`.

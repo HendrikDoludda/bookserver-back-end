@@ -112,7 +112,7 @@ pub fn app(core: CoreState) -> Router {
             match module.id() {
                 // The apps already released call books' and video's paths without a module's name.
                 ModuleId::Books | ModuleId::Video => api.merge(routes),
-                ModuleId::Music | ModuleId::Photos => {
+                ModuleId::Music | ModuleId::Photos | ModuleId::Reports => {
                     api.nest(&format!("/{}", module.id()), routes)
                 }
             }

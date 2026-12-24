@@ -76,6 +76,15 @@
 - `crates/photos/src/test_support.rs` — photos' test fixtures: pictures with an EXIF block of their own, and the two generated HEICs in `crates/photos/tests/fixtures/`.
 - `crates/photos/migrations/` — photos' numbered SQL files, embedded at compile time.
 
+### Reports: `crates/reports` (`bookserver_reports`)
+- `crates/reports/src/reports_module.rs` — reports' `Module`: its routes and its migrations; it owns no library type.
+- `crates/reports/src/report_models.rs` — `Report`, `Op` (what came of an edit, as stored and sent) and `LogEntry`; `api_models.rs` — what its routes read and answer; `report_errors.rs` — `ReportError`.
+- `crates/reports/src/lines.rs` — `Lines`: a report's lines in memory and what each edit does to them, two devices' clashes included; no database in it.
+- `crates/reports/src/database_related_scripts/` — `report_rows.rs` (`Report`'s traits) and `db_reports.rs` (the lines and the log).
+- `crates/reports/src/routes/` — `api_caller.rs` (the handlers) and `reports.rs` (a user's reports, a batch of edits and the limits).
+- `crates/reports/src/test_support.rs` — reports' test fixtures, `replay` of a log among them.
+- `crates/reports/migrations/` — reports' numbered SQL files, embedded at compile time.
+
 ### The server: the root package (`bookserver_backend`)
 - `src/main.rs` — entry point: tracing, the parts of each module compiled in, database, the modules' switches, scan jobs, the watch of the directories of the modules switched on, `start_server`.
 - `src/lib.rs` — module declarations.
@@ -122,6 +131,8 @@
 - What a user read when — `finished_books`, `reading_sessions`, `music_listening_sessions` — is kept beside read state and never changed after: a book, a track or a library taken away leaves the time in place. Statistics answer numbers alone, never a title.
 - A session or a finish counts on the local day of the UTC offset stored with it, in minutes; days, weeks, months and years come from `time_spent.rs` alone.
 - A playlist answers 404 `not_found` on every route to anyone but its owner, as if it didn't exist (`playlists::owned`); its owner is always the session's user, never a field of the request.
+- A report answers 404 `not_found` on every route to anyone but its owner, admins included (`reports::owned`).
+- A report's log holds what came of an edit, never the edit as sent, and names only lines shown at that point: replayed from empty, it gives the report's lines.
 - An album's main artists are its album artist, else each of its tracks' first artist (`db_music::MAIN_ARTISTS`): music's artist lists, an artist's albums and the artists a search finds hold main artists alone; an album answers its one main artist as `artist`, else `various_artists: true` for several.
 - A series' current book (`GET /series/{id}/current_book`) is the entry of `GET /series/{id}/books` the caller read last — reached a place in (`last_read_at`), never only marked — while unfinished, else the first unfinished one that list shows after it, or from its start when they read none there, else its first (`browse::book_on`): `null` for a series without books, 404 only for an unknown series.
 - Names and titles sort folded — lowercased, decomposed, their marks dropped — the names under `#` (digits, signs, other scripts) before A–Z, also in `GET /series`, never by SQLite's `NOCASE`, which folds A–Z only; each series in a library's list carries the `initial` it is listed under, and each in `GET /series` its `folded_name`, which the app searches.
@@ -293,7 +304,7 @@
 - No test reaches a real provider: a lookup test answers from `ProviderStub` (the core's test support) on a local port, through `MetadataProviders::at` or an `Endpoint` aimed at it, in real time — the paused clock would run a request's timeout ahead of its socket.
 
 ## Modules
-- The core (`bookserver_core`, `crates/core`) and each module — books (`bookserver_books`, `crates/books`), music (`bookserver_music`, `crates/music`), video (`bookserver_video`, `crates/video`), photos (`bookserver_photos`, `crates/photos`) — are crates of their own: a module depends on the core, the core on no module, and the server's package (`src/`) on them all.
+- The core (`bookserver_core`, `crates/core`) and each module — books (`bookserver_books`, `crates/books`), music (`bookserver_music`, `crates/music`), video (`bookserver_video`, `crates/video`), photos (`bookserver_photos`, `crates/photos`), reports (`bookserver_reports`, `crates/reports`) — are crates of their own: a module depends on the core, the core on no module, and the server's package (`src/`) on them all.
 - Every crate takes its version, edition and licence from `[workspace.package]` and each dependency's version from `[workspace.dependencies]`, both in the root `Cargo.toml`; a crate names only the features it needs.
 - Core code — auth, users, sessions, settings, email, config, migrations — never imports book-specific types (`BookMetadata`, `BookSeriesMetadata`, `BookFormat`, the filename parser); book code may use core, never the reverse.
 - A module reaches the core only through `Module` (`modules.rs`), held as `Arc<dyn Module>`, with no async methods; a library type belongs to at most one module (`Modules::owner_of`).
@@ -309,7 +320,7 @@
 - A module switched off is handed no folder by a scan, and its directories are not watched (`watched_directories`); scanning one alone answers 409 `module_off`; its rows stay, and still name their covers.
 - Switching a module off tells it (`Module::switched_off`) — video ends its watch rooms; switched on again, its directories are watched and a scan of them queued.
 - A module's own schema changes are its `Module::migrations`, numbered from 1 and run after the core's, module by module in the registry's order, each in its own transaction; what they add is named `<module>_…`, and they change nothing of the core's (`schema_trespasses`, run on the server's modules in `server.rs`).
-- A module is compiled into the server through the server's Cargo feature of its name — `books`, `music`, `video`, `photos`, all on by default — and `server_modules` registers only those; the server's whole-app tests need all four.
+- A module is compiled into the server through the server's Cargo feature of its name — `books`, `music`, `video`, `photos`, `reports`, all on by default — and `server_modules` registers only those; the server's whole-app tests need all five.
 - Audio code a module shares with another lives in the audio crate, `bookserver_audio` (`crates/audio`), which depends on nothing of the server's.
 - Per-user data references `users.id` through a declared foreign key, in the one SQLite database.
 - Format-specific behaviour — filename parsing, cover extraction, reading positions — is chosen by `LibraryType` / `BookFormat` in one place, never spread through core.

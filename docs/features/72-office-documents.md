@@ -2,7 +2,7 @@
 
 State: blocked
 
-**Blocked:** builds on the markdown documents in [21](21-documents.md), which come first.
+**Blocked:** builds on the markdown [reports](21-reports.md), which come first.
 
 Editing docx / xlsx / pptx in the app. These are zipped XML trees, not text, so an edit is an
 XML-tree change rather than a text op — meaningfully more work than markdown. The zip half is

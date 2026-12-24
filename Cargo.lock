@@ -341,6 +341,7 @@ dependencies = [
  "bookserver_core",
  "bookserver_music",
  "bookserver_photos",
+ "bookserver_reports",
  "bookserver_video",
  "image",
  "serde_json",
@@ -460,6 +461,22 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bookserver_reports"
+version = "0.1.15"
+dependencies = [
+ "axum",
+ "bookserver_core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

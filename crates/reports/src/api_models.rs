@@ -1,0 +1,66 @@
+//! What reports' routes read from a request and answer.
+
+use serde::{Deserialize, Serialize};
+
+use crate::report_models::{LogEntry, Op, Report};
+
+#[derive(Debug, Deserialize)]
+pub struct ReportTitle {
+    pub title: String,
+}
+
+/// A report as the caller's list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportEntry {
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<Report> for ReportEntry {
+    fn from(report: Report) -> Self {
+        ReportEntry {
+            title: report.title,
+            created_at: report.created_at,
+            updated_at: report.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineEntry {
+    pub id: String,
+    pub text: String,
+}
+
+/// A report opened: its lines in order, as they are at `revision`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportText {
+    #[serde(flatten)]
+    pub entry: ReportEntry,
+    pub revision: i64,
+    pub lines: Vec<LineEntry>,
+}
+
+/// A device's edits, made on the report as it was at `based_on`.
+#[derive(Debug, Deserialize)]
+pub struct EditBatch {
+    pub based_on: i64,
+    pub ops: Vec<SentOp>,
+}
+
+/// One edit, under an id the device made up: sent again, it isn't applied again.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SentOp {
+    pub id: String,
+    pub op: Op,
+}
+
+/// The report's revision after a batch, and the log from the batch's `based_on` on.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct BatchAnswer {
+    pub revision: i64,
+    /// The oldest first, and at most `MAX_ENTRIES`: a device that gets fewer than lead to
+    /// `revision` reads the report anew.
+    pub ops: Vec<LogEntry>,
+}

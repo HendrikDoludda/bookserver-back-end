@@ -1,0 +1,86 @@
+//! Reports' test fixtures: a database with reports' tables, reports' routes, edits, and a log
+//! played back as a device does.
+
+use std::sync::Arc;
+
+use axum::Router;
+
+use crate::{api_models::LineEntry, report_models::Op, reports_module::ReportsModule};
+use bookserver_core::{
+    modules::{Module, Modules},
+    routes::email_helper::Mailer,
+    test_support::TempDatabase,
+};
+
+/// Reports alone.
+pub fn reports_modules() -> Modules {
+    Modules::new(vec![Arc::new(ReportsModule)]).expect("reports registers")
+}
+
+/// A temp-file database migrated with the core's and reports' migrations.
+pub fn reports_database() -> TempDatabase {
+    TempDatabase::open_with(&reports_modules())
+}
+
+/// Reports' routes alone, mounted as the server mounts them.
+pub fn reports_app(temp: &TempDatabase) -> Router {
+    Router::new().nest(
+        "/api/v1/reports",
+        ReportsModule.router(&temp.core_state(Mailer::Disabled)),
+    )
+}
+
+pub fn insert(line: &str, after: Option<&str>, text: &str) -> Op {
+    Op::Insert {
+        line: line.to_string(),
+        after: after.map(str::to_string),
+        text: text.to_string(),
+    }
+}
+
+pub fn edit(line: &str, text: &str) -> Op {
+    Op::Edit {
+        line: line.to_string(),
+        text: text.to_string(),
+    }
+}
+
+pub fn delete(line: &str) -> Op {
+    Op::Delete {
+        line: line.to_string(),
+    }
+}
+
+/// The lines `log` leads to from none, by a list that knows nothing of deleted lines.
+pub fn replay(log: &[Op]) -> Vec<LineEntry> {
+    let mut lines: Vec<LineEntry> = Vec::new();
+    for op in log {
+        let at = |id: &str| {
+            lines
+                .iter()
+                .position(|line| line.id == id)
+                .unwrap_or_else(|| panic!("the log names a line not shown: {id}"))
+        };
+        match op {
+            Op::Insert { line, after, text } => {
+                let place = after.as_deref().map_or(0, |id| at(id) + 1);
+                lines.insert(
+                    place,
+                    LineEntry {
+                        id: line.clone(),
+                        text: text.clone(),
+                    },
+                );
+            }
+            Op::Edit { line, text } => {
+                let place = at(line);
+                lines[place].text = text.clone();
+            }
+            Op::Delete { line } => {
+                let place = at(line);
+                lines.remove(place);
+            }
+        }
+    }
+    lines
+}

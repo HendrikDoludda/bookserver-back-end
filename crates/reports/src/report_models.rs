@@ -1,0 +1,58 @@
+//! A report, and what its log holds.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub user_id: i64,
+    pub title: String,
+    /// The revision of the last edit in its log; 0 for a report never written in.
+    pub revision: i64,
+    /// Unix seconds, as `updated_at`.
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub enum ReportColumns {
+    UserId,
+    Title,
+    Revision,
+    UpdatedAt,
+}
+
+impl AsRef<str> for ReportColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            ReportColumns::UserId => "user_id",
+            ReportColumns::Title => "title",
+            ReportColumns::Revision => "revision",
+            ReportColumns::UpdatedAt => "updated_at",
+        }
+    }
+}
+
+/// What came of an edit, as the log stores it and the devices are sent it. It names only lines
+/// the report shows at that point, so a device that never saw the deleted ones can follow it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Op {
+    /// The new line `line` directly below `after`, or as the first.
+    Insert {
+        line: String,
+        after: Option<String>,
+        text: String,
+    },
+    Edit {
+        line: String,
+        text: String,
+    },
+    Delete {
+        line: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogEntry {
+    pub revision: i64,
+    pub op: Op,
+}

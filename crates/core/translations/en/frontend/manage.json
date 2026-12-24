@@ -218,6 +218,8 @@
   "@module_music": "On Manage → Modules: music libraries.",
   "module_photos": "Photos",
   "@module_photos": "On Manage → Modules: photo libraries.",
+  "module_reports": "Reports",
+  "@module_reports": "On Manage → Modules: the texts users write in the app.",
   "module_video": "Video",
   "@module_video": "On Manage → Modules: watching a media server's movies and episodes together.",
   "modules": "Modules",

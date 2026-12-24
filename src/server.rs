@@ -7,7 +7,8 @@ use std::sync::Arc;
     feature = "books",
     feature = "music",
     feature = "video",
-    feature = "photos"
+    feature = "photos",
+    feature = "reports"
 ))]
 use axum::Router;
 #[cfg(feature = "books")]
@@ -17,6 +18,8 @@ use bookserver_core::modules::{Module, ModuleConflict, Modules};
 use bookserver_music::music_module::MusicModule;
 #[cfg(feature = "photos")]
 use bookserver_photos::photos_module::PhotosModule;
+#[cfg(feature = "reports")]
+use bookserver_reports::reports_module::ReportsModule;
 #[cfg(feature = "video")]
 use bookserver_video::video_module::VideoModule;
 
@@ -30,6 +33,8 @@ pub struct BuiltModules {
     pub video: VideoModule,
     #[cfg(feature = "photos")]
     pub photos: PhotosModule,
+    #[cfg(feature = "reports")]
+    pub reports: ReportsModule,
 }
 
 /// The modules compiled into the server, each behind its Cargo feature, in the order their
@@ -44,6 +49,8 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
         video,
         #[cfg(feature = "photos")]
         photos,
+        #[cfg(feature = "reports")]
+        reports,
     } = built;
     let modules: Vec<Arc<dyn Module>> = vec![
         #[cfg(feature = "books")]
@@ -54,6 +61,8 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
         Arc::new(video),
         #[cfg(feature = "photos")]
         Arc::new(photos),
+        #[cfg(feature = "reports")]
+        Arc::new(reports),
     ];
     Modules::new(modules)
 }
@@ -65,7 +74,8 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
     feature = "books",
     feature = "music",
     feature = "video",
-    feature = "photos"
+    feature = "photos",
+    feature = "reports"
 ))]
 pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Router {
     use bookserver_books::book_module::BooksState;
@@ -82,6 +92,7 @@ pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Rout
         music: music_for_tests(),
         video: VideoModule::new(WatchRooms::new()),
         photos: PhotosModule,
+        reports: ReportsModule,
     };
     let modules = server_modules(built).expect("the server's modules register");
     app(CoreState { modules, ..core })
@@ -110,6 +121,8 @@ fn built_for_tests() -> BuiltModules {
         video: VideoModule::new(bookserver_video::routes::watch_rooms::WatchRooms::new()),
         #[cfg(feature = "photos")]
         photos: PhotosModule,
+        #[cfg(feature = "reports")]
+        reports: ReportsModule,
     }
 }
 
@@ -136,6 +149,7 @@ mod registered {
             (cfg!(feature = "music"), ModuleId::Music),
             (cfg!(feature = "video"), ModuleId::Video),
             (cfg!(feature = "photos"), ModuleId::Photos),
+            (cfg!(feature = "reports"), ModuleId::Reports),
         ];
         let expected: Vec<ModuleId> = compiled_in
             .into_iter()
@@ -151,7 +165,8 @@ mod registered {
     feature = "books",
     feature = "music",
     feature = "video",
-    feature = "photos"
+    feature = "photos",
+    feature = "reports"
 ))]
 mod tests {
     use axum::http::StatusCode;
@@ -426,6 +441,16 @@ mod tests {
         ("GET", "/api/v1/photos/items/1/file"),
     ];
 
+    /// Every route of reports'.
+    const REPORTS_GUARDED_ROUTES: &[(&str, &str)] = &[
+        ("GET", "/api/v1/reports"),
+        ("POST", "/api/v1/reports"),
+        ("GET", "/api/v1/reports/1"),
+        ("PATCH", "/api/v1/reports/1"),
+        ("DELETE", "/api/v1/reports/1"),
+        ("POST", "/api/v1/reports/1/ops"),
+    ];
+
     /// Every route of video's.
     const VIDEO_GUARDED_ROUTES: &[(&str, &str)] = &[
         ("POST", "/api/v1/watch_rooms"),
@@ -458,7 +483,8 @@ mod tests {
             .chain(BOOKS_GUARDED_ROUTES)
             .chain(MUSIC_GUARDED_ROUTES)
             .chain(VIDEO_GUARDED_ROUTES)
-            .chain(PHOTOS_GUARDED_ROUTES);
+            .chain(PHOTOS_GUARDED_ROUTES)
+            .chain(REPORTS_GUARDED_ROUTES);
         for &(method, uri) in routes {
             for token in [None, Some("expired")] {
                 let request = match token {
@@ -499,12 +525,15 @@ mod tests {
         let photos =
             || -> Arc<dyn Module> { Arc::new(bookserver_photos::photos_module::PhotosModule) };
 
-        for (modules, with_books, with_music, with_video, with_photos) in [
-            (vec![], false, false, false, false),
-            (vec![books()], true, false, false, false),
-            (vec![music()], false, true, false, false),
-            (vec![video()], false, false, true, false),
-            (vec![photos()], false, false, false, true),
+        let reports = || -> Arc<dyn Module> { Arc::new(ReportsModule) };
+
+        for (modules, with_books, with_music, with_video, with_photos, with_reports) in [
+            (vec![], false, false, false, false, false),
+            (vec![books()], true, false, false, false, false),
+            (vec![music()], false, true, false, false, false),
+            (vec![video()], false, false, true, false, false),
+            (vec![photos()], false, false, false, true, false),
+            (vec![reports()], false, false, false, false, true),
         ] {
             let app = app(CoreState {
                 modules: Modules::new(modules).unwrap(),
@@ -516,6 +545,7 @@ mod tests {
                 (MUSIC_GUARDED_ROUTES, with_music),
                 (VIDEO_GUARDED_ROUTES, with_video),
                 (PHOTOS_GUARDED_ROUTES, with_photos),
+                (REPORTS_GUARDED_ROUTES, with_reports),
             ] {
                 let (expected, key) = match served {
                     true => (StatusCode::UNAUTHORIZED, "unauthorized"),
@@ -524,7 +554,7 @@ mod tests {
                 for &(method, uri) in routes {
                     let (status, _, body) = call(&app, bare(method, uri)).await;
                     let mounted = format!(
-                        "{method} {uri}, books {with_books}, music {with_music}, video {with_video}, photos {with_photos}"
+                        "{method} {uri}, books {with_books}, music {with_music}, video {with_video}, photos {with_photos}, reports {with_reports}"
                     );
                     assert_eq!(status, expected, "{mounted}");
                     assert_eq!(
@@ -664,7 +694,8 @@ mod tests {
                 ModuleId::Books,
                 ModuleId::Music,
                 ModuleId::Video,
-                ModuleId::Photos
+                ModuleId::Photos,
+                ModuleId::Reports
             ]
         );
         for library_type in LibraryType::ALL {
