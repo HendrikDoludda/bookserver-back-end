@@ -189,7 +189,7 @@
   "remove_email_explanation": "E-Mails gehen dann über die Einstellungen raus, mit denen der Server gestartet wurde, falls es welche gibt; ohne sie sendet der Server keine E-Mails.",
   "remove_email_question": "Die E-Mail-Einstellungen entfernen?",
   "remove_folder": "Diesen Ordner entfernen?",
-  "remove_folder_explanation": "Alles darin verschwindet aus dem Katalog, ebenso die Serien und Alben, die dann leer sind. Die Dateien bleiben auf dem Server, und auch seine Bibliothek bleibt.",
+  "remove_folder_explanation": "Alles darin verschwindet aus dem Katalog, ebenso die Serien und Alben, die dann leer sind. Die Dateien bleiben auf dem Server, und auch seine Bibliothek bleibt. Der Verlauf von Berichten darin wird endgültig gelöscht: Den Ordner wieder hinzuzufügen bringt ihn nicht zurück.",
   "remove_key": "Schlüssel entfernen",
   "remove_key_explanation": "Suchen über {provider} werden abgelehnt, bis ein neuer Schlüssel eingetragen ist.",
   "remove_key_question": "Den Schlüssel für {provider} entfernen?",

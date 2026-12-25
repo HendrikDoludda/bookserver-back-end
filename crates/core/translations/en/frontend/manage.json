@@ -267,7 +267,7 @@
   "remove_email_explanation": "Mail then goes out through the settings the server was started with, if there are any; without them, the server sends no email.",
   "remove_email_question": "Remove the email settings?",
   "remove_folder": "Remove this folder?",
-  "remove_folder_explanation": "Everything in it leaves the catalog, and so do the series and albums left empty. The files stay on the server, and so does its library.",
+  "remove_folder_explanation": "Everything in it leaves the catalog, and so do the series and albums left empty. The files stay on the server, and so does its library. The history of reports in it is deleted for good: adding the folder again doesn't bring it back.",
   "remove_key": "Remove key",
   "remove_key_explanation": "Lookups through {provider} are refused until a new key is set.",
   "remove_key_question": "Remove the key for {provider}?",

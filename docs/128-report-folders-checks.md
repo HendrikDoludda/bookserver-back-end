@@ -11,3 +11,4 @@ Use a **copy** of a real notes folder: the server changes and deletes files in i
 - [ ] Unplug the drive, or make the folder read-only, while writing: the editor says it isn't in its file yet; once it is back, the message goes and the file has the text
 - [ ] Without a connection: reports opened before lie in their folders, open and can be edited
 - [ ] Manage → New library no longer offers Reports
+- [ ] Manage → Folders → remove a reports folder: the question says its reports' history is deleted; the files are still there afterwards
