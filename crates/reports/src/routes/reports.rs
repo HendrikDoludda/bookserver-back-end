@@ -7,7 +7,9 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use crate::{
-    api_models::{BatchAnswer, EditBatch, ReportEntry, ReportText, SentOp, Version, VersionText},
+    api_models::{
+        BatchAnswer, EditBatch, ReportEntry, ReportState, ReportText, SentOp, Version, VersionText,
+    },
     database_related_scripts::db_reports,
     files::{self, Folder},
     lines::Lines,
@@ -263,12 +265,11 @@ pub(crate) fn check_size(lines: &Lines) -> Result<(), AppErrors> {
 
 /// What a report's stream tells of it.
 pub(crate) struct News {
-    pub title: String,
-    pub file_failed: bool,
+    pub state: ReportState,
     pub answer: BatchAnswer,
 }
 
-/// The report `id`: its title, the state of its file, its revision and its log after `after`, which
+/// The report `id`: its title and the state of its file, its revision and its log after `after`, which
 /// is left out when the log starts later.
 pub(crate) fn news(
     conn: &Connection,
@@ -282,9 +283,14 @@ pub(crate) fn news(
         false => db_reports::log_after(conn, id, after, MAX_ENTRIES)?,
     };
     let revision = report.revision;
+    // Whether the caller may manage it is no part of its state.
+    let entry = entry(conn, report, false)?;
     Ok(News {
-        title: report.title,
-        file_failed: report.file_failed,
+        state: ReportState {
+            title: entry.title,
+            file: entry.file,
+            file_failed: entry.file_failed,
+        },
         answer: BatchAnswer { revision, ops },
     })
 }

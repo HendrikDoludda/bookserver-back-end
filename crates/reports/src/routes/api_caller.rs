@@ -13,8 +13,8 @@ use futures::StreamExt;
 
 use crate::{
     api_models::{
-        BatchAnswer, EditBatch, EventsQuery, FileStatus, NewReport, ReportEntry, ReportText,
-        ReportTitle, Restoration, Version, VersionText,
+        BatchAnswer, EditBatch, EventsQuery, NewReport, ReportEntry, ReportText, ReportTitle,
+        Restoration, Version, VersionText,
     },
     routes::{
         live::{self, OpenReports, ReportEvent},
@@ -113,9 +113,8 @@ pub async fn send_ops(
 }
 
 /// `GET /api/v1/reports/{id}/events?after=<revision>`: `text/event-stream` of the report's
-/// `title` — first as it is —, a `file` with `{"failed"}` when its file can't be written and when it
-/// can again, its `ops` after that revision, answered as `POST …/ops` does, and
-/// `deleted`, the last. It closes when the caller's session token runs out, so a signed-out or
+/// `title` with `{"title", "file", "file_failed"}` — first as they are, then whenever one of them
+/// changes —, its `ops` after that revision, answered as `POST …/ops` does, and `deleted`, the last. It closes when the caller's session token runs out, so a signed-out or
 /// disabled account stops hearing the report, and at the next change once the caller no longer sees
 /// its library. 400 `invalid_request` for a revision it never had.
 pub async fn report_events(
@@ -131,13 +130,8 @@ pub async fn report_events(
 
 fn sse_event(event: ReportEvent) -> Result<Event, axum::Error> {
     match event {
-        ReportEvent::Title(title) => Event::default()
-            .event("title")
-            .json_data(ReportTitle { title }),
+        ReportEvent::State(state) => Event::default().event("title").json_data(state),
         ReportEvent::Ops(news) => Event::default().event("ops").json_data(news),
-        ReportEvent::FileFailed(failed) => Event::default()
-            .event("file")
-            .json_data(FileStatus { failed }),
         // An event without data is never handed to a browser's EventSource.
         ReportEvent::Deleted => Ok(Event::default().event("deleted").data("{}")),
     }

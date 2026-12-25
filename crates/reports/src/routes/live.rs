@@ -11,7 +11,7 @@ use futures::{stream, Stream};
 use tokio::sync::watch;
 
 use crate::{
-    api_models::BatchAnswer,
+    api_models::{BatchAnswer, ReportState},
     file_writer::WaitingFiles,
     report_models::Report,
     routes::reports::{news, readable, snapshot, News, MAX_ENTRIES},
@@ -104,10 +104,8 @@ impl Drop for Listener {
 /// What a report's stream sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportEvent {
-    Title(String),
+    State(ReportState),
     Ops(BatchAnswer),
-    /// Whether the last write of its file failed.
-    FileFailed(bool),
     Deleted,
 }
 
@@ -118,8 +116,7 @@ struct Reading {
     listener: Listener,
     /// The last revision sent.
     after: i64,
-    title: Option<String>,
-    file_failed: bool,
+    state: Option<ReportState>,
     waiting: VecDeque<ReportEvent>,
     /// The log may hold more than was read.
     more: bool,
@@ -127,8 +124,9 @@ struct Reading {
 }
 
 /// The events of the report `id` for the user `user_id`, from the revision `after` on: its title
-/// first — and that its file couldn't be written, if so —, then the edits since and each change as it comes, until the report is deleted or
-/// the user no longer sees its library. 404 `not_found` unless they see it, 400 `invalid_request` for a revision it never had.
+/// and the state of its file first, then the edits since and each change as it comes, until the
+/// report is deleted or the user no longer sees its library. 404 `not_found` unless they see it,
+/// 400 `invalid_request` for a revision it never had.
 pub async fn events(
     db: Arc<Database>,
     open: OpenReports,
@@ -150,8 +148,7 @@ pub async fn events(
         id,
         listener,
         after,
-        title: None,
-        file_failed: false,
+        state: None,
         waiting: VecDeque::new(),
         more: true,
         ended: false,
@@ -192,18 +189,13 @@ impl Reading {
         .await;
         match read {
             Ok(Some(News {
-                title,
-                file_failed,
+                state,
                 answer: news,
             })) => {
                 self.more = news.ops.len() == MAX_ENTRIES;
-                if self.title.as_ref() != Some(&title) {
-                    self.title = Some(title.clone());
-                    self.waiting.push_back(ReportEvent::Title(title));
-                }
-                if self.file_failed != file_failed {
-                    self.file_failed = file_failed;
-                    self.waiting.push_back(ReportEvent::FileFailed(file_failed));
+                if self.state.as_ref() != Some(&state) {
+                    self.state = Some(state.clone());
+                    self.waiting.push_back(ReportEvent::State(state));
                 }
                 // Without edits when the log starts later: the device reads the report anew.
                 if news.revision > self.after {
@@ -261,6 +253,14 @@ mod tests {
         }
     }
 
+    fn titled(title: &str) -> ReportEvent {
+        ReportEvent::State(ReportState {
+            title: title.to_string(),
+            file: None,
+            file_failed: false,
+        })
+    }
+
     fn revisions(event: Option<ReportEvent>) -> Vec<i64> {
         match event {
             Some(ReportEvent::Ops(news)) => news.ops.iter().map(|entry| entry.revision).collect(),
@@ -283,10 +283,7 @@ mod tests {
         send(2, 500, 1000).await;
 
         let mut events = Box::pin(events(db(), open.clone(), user, id, 2).await.unwrap());
-        assert_eq!(
-            events.next().await,
-            Some(ReportEvent::Title("Trip".to_string()))
-        );
+        assert_eq!(events.next().await, Some(titled("Trip")));
         assert_eq!(
             revisions(events.next().await),
             (3..=1002).collect::<Vec<i64>>()
@@ -343,10 +340,7 @@ mod tests {
         reports::rename(db(), open.clone(), user, id, "Journey")
             .await
             .unwrap();
-        assert_eq!(
-            events.next().await,
-            Some(ReportEvent::Title("Journey".to_string()))
-        );
+        assert_eq!(events.next().await, Some(titled("Journey")));
         reports::delete(db(), open.clone(), user, id).await.unwrap();
         assert_eq!(events.next().await, Some(ReportEvent::Deleted));
         assert_eq!(events.next().await, None);

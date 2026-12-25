@@ -202,7 +202,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        api_models::{EditBatch, SentOp},
+        api_models::{EditBatch, ReportState, SentOp},
         routes::{
             live::{self, ReportEvent},
             reports,
@@ -290,13 +290,24 @@ mod tests {
         let db = Arc::clone(&files.temp.db);
         let events = live::events(db, open.clone(), files.user, id, 1).await;
         let mut events = Box::pin(events.unwrap());
-        assert!(matches!(events.next().await, Some(ReportEvent::Title(_))));
+        let state = |file_failed| {
+            Some(ReportEvent::State(ReportState {
+                title: "Broken".to_string(),
+                file: Some("Broken.md".to_string()),
+                file_failed,
+            }))
+        };
+        assert_eq!(events.next().await, state(false));
 
         for _ in 0..2 {
             write_files(&core, &open, vec![id, fine]).await;
         }
-        assert_eq!(events.next().await, Some(ReportEvent::FileFailed(true)));
+        assert_eq!(events.next().await, state(true));
         assert!(events.next().now_or_never().is_none(), "once");
+        let db = Arc::clone(&files.temp.db);
+        let opened = live::events(db, open.clone(), files.user, id, 1).await;
+        let mut opened = Box::pin(opened.unwrap());
+        assert_eq!(opened.next().await, state(true), "a stream opened since");
         assert_eq!(
             files.read("Fine.md"),
             "two\n",
@@ -305,7 +316,7 @@ mod tests {
 
         fs::write(&path, "one\n").unwrap();
         write_files(&core, &open, vec![id]).await;
-        assert_eq!(events.next().await, Some(ReportEvent::FileFailed(false)));
+        assert_eq!(events.next().await, state(false));
         assert_eq!(files.read("Broken.md"), "two\n");
     }
 }

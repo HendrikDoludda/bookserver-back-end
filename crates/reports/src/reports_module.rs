@@ -251,7 +251,9 @@ mod tests {
         let mut frames = response.into_body().into_data_stream();
         assert_eq!(
             next(&mut frames).await.as_deref(),
-            Some("event: title\ndata: {\"title\":\"Trip\"}\n\n")
+            Some(
+                "event: title\ndata: {\"title\":\"Trip\",\"file\":null,\"file_failed\":false}\n\n"
+            )
         );
         (app, one, frames)
     }

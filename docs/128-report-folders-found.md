@@ -1,0 +1,1 @@
+- `crates/core/translations/{en,de}/frontend/manage.json` · `remove_folder_explanation` doesn't say that a reports folder's removal deletes its reports' history · the files stay, but the history can't be brought back by adding the folder again

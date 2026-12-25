@@ -90,10 +90,12 @@ pub struct BatchAnswer {
     pub ops: Vec<LogEntry>,
 }
 
-/// Whether the last write of the report's file failed.
-#[derive(Debug, Serialize)]
-pub struct FileStatus {
-    pub failed: bool,
+/// What a report's stream tells of it besides its text, as [`ReportEntry`] has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportState {
+    pub title: String,
+    pub file: Option<String>,
+    pub file_failed: bool,
 }
 
 #[derive(Debug, Deserialize)]
