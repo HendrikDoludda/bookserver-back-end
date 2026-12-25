@@ -13,8 +13,8 @@ use futures::StreamExt;
 
 use crate::{
     api_models::{
-        BatchAnswer, EditBatch, EventsQuery, ReportEntry, ReportText, ReportTitle, Restoration,
-        Version, VersionText,
+        BatchAnswer, EditBatch, EventsQuery, FileStatus, NewReport, ReportEntry, ReportText,
+        ReportTitle, Restoration, Version, VersionText,
     },
     routes::{
         live::{self, OpenReports, ReportEvent},
@@ -41,15 +41,18 @@ pub async fn get_library_reports(
     Ok(Json(reports::reports_of(db, user_id, id).await?))
 }
 
-/// `POST /api/v1/reports/libraries/{id}/items` with `{"title"}`: 201 with the library's new, empty
+/// `POST /api/v1/reports/libraries/{id}/items` with `{"title", "folder"?}`: 201 with the library's new, empty
 /// report; 404 as [`get_library_reports`], 400 `invalid_name` for a title of no or more than 200 characters once trimmed, 409
-/// `too_many_reports` for a library with 1,000.
+/// `too_many_reports` for a library with 10,000. In a library with a folder it is a new file there,
+/// or in `folder` inside it: 404 for a folder that isn't there, 400 `report_name_invalid` for a
+/// title no file can have, 409 `report_name_taken` or `folder_not_writable`, 503
+/// `directory_unavailable`, 507 `insufficient_storage`.
 pub async fn create_report(
     LibraryReader { user_id, id }: LibraryReader,
     State(db): State<Arc<Database>>,
-    JsonBody(body): JsonBody<ReportTitle>,
+    JsonBody(body): JsonBody<NewReport>,
 ) -> Result<(StatusCode, Json<WithId<ReportText>>), AppErrors> {
-    let created = reports::create(db, user_id, id, &body.title).await?;
+    let created = reports::create(db, user_id, id, &body.title, body.folder.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -64,7 +67,8 @@ pub async fn get_report(
 }
 
 /// `PATCH /api/v1/reports/{id}` with `{"title"}`: the renamed report; 400 `invalid_name` as on
-/// creation, 403 `not_report_creator` to anyone but its creator and admins.
+/// creation, 403 `not_report_creator` to anyone but its creator and admins. Its file is renamed
+/// with it, refused as on creation.
 pub async fn rename_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -77,7 +81,9 @@ pub async fn rename_report(
     ))
 }
 
-/// `DELETE /api/v1/reports/{id}`: 204; its log goes with it. 403 as [`rename_report`].
+/// `DELETE /api/v1/reports/{id}`: 204; its log and its file go with it. 403 as [`rename_report`];
+/// 409 `folder_not_writable` or 503 `directory_unavailable` when its file can't be deleted, and
+/// then the report stays.
 pub async fn delete_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -107,7 +113,8 @@ pub async fn send_ops(
 }
 
 /// `GET /api/v1/reports/{id}/events?after=<revision>`: `text/event-stream` of the report's
-/// `title` — first as it is —, its `ops` after that revision, answered as `POST …/ops` does, and
+/// `title` — first as it is —, a `file` with `{"failed"}` when its file can't be written and when it
+/// can again, its `ops` after that revision, answered as `POST …/ops` does, and
 /// `deleted`, the last. It closes when the caller's session token runs out, so a signed-out or
 /// disabled account stops hearing the report, and at the next change once the caller no longer sees
 /// its library. 400 `invalid_request` for a revision it never had.
@@ -128,6 +135,9 @@ fn sse_event(event: ReportEvent) -> Result<Event, axum::Error> {
             .event("title")
             .json_data(ReportTitle { title }),
         ReportEvent::Ops(news) => Event::default().event("ops").json_data(news),
+        ReportEvent::FileFailed(failed) => Event::default()
+            .event("file")
+            .json_data(FileStatus { failed }),
         // An event without data is never handed to a browser's EventSource.
         ReportEvent::Deleted => Ok(Event::default().event("deleted").data("{}")),
     }

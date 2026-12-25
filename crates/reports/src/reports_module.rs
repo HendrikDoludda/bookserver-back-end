@@ -9,10 +9,13 @@ use axum::{
 };
 
 use rusqlite::Connection;
+use tokio::runtime::Handle;
 
 use crate::{
     database_related_scripts::db_reports,
+    file_writer, files,
     report_errors::ReportError,
+    report_models::{Report, ReportColumns},
     routes::{
         api_caller::{
             create_report, delete_report, get_library_reports, get_report, get_version,
@@ -20,14 +23,21 @@ use crate::{
         },
         live::OpenReports,
     },
+    scanner::report_scanner,
 };
 use bookserver_core::{
     app_state::CoreState,
+    data_models::scan_model::{ScanProgress, ScanReport},
     database_related_scripts::migrations::Migration,
     db::Database,
     error_types::AppErrors,
-    models::LibraryType,
+    models::{LibraryType, QuerySeparator, WithId},
     modules::{Module, ModuleId},
+    scanner::{
+        cover_image_retriever::Covers,
+        heartbeat::Heartbeat,
+        scan::{ScanTarget, Scanner},
+    },
 };
 
 /// The state of reports' routes: the core's parts and the reports open somewhere.
@@ -50,7 +60,7 @@ impl FromRef<ReportsState> for OpenReports {
 }
 
 /// Reports' part of the server.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ReportsModule {
     open: OpenReports,
 }
@@ -73,6 +83,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "libraries",
         sql: include_str!("../migrations/0003_libraries.sql"),
+        step: None,
+    },
+    Migration {
+        version: 4,
+        name: "files",
+        sql: include_str!("../migrations/0004_files.sql"),
         step: None,
     },
 ];
@@ -104,7 +120,7 @@ impl Module for ReportsModule {
         &[LibraryType::Reports]
     }
 
-    // An admin would delete texts others wrote, for good.
+    // An admin would delete texts others wrote, for good; those in a folder stay there as files.
     fn leaving_library(&self, conn: &Connection, library_id: i64) -> Result<(), AppErrors> {
         match db_reports::count_of(conn, library_id)? {
             0 => Ok(()),
@@ -112,7 +128,33 @@ impl Module for ReportsModule {
         }
     }
 
+    fn scanner(&self) -> Option<&dyn Scanner> {
+        Some(self)
+    }
+
+    // A text its file lacks edits of is nowhere else: it stays, for the library's next folder.
+    fn removing_directory(&self, conn: &Connection, directory_id: i64) -> Result<(), AppErrors> {
+        let reports = Database::search_for_multiple_rows_with_id_with_connection::<Report>(
+            conn,
+            &[ReportColumns::DirectoryId],
+            &[&directory_id],
+            QuerySeparator::And,
+        )?;
+        for WithId { id, data } in reports {
+            if data.waits_for_file() {
+                files::unplace(conn, id)?;
+            } else {
+                Database::remove_entry_with_connection::<Report>(conn, id)?;
+            }
+        }
+        Ok(())
+    }
+
     fn router(&self, core: &CoreState) -> Router {
+        // The routes are only built as a server starts, on its runtime.
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(file_writer::run(core.clone(), self.open.clone()));
+        }
         report_routes().with_state(ReportsState {
             core: core.clone(),
             open: self.open.clone(),
@@ -121,6 +163,7 @@ impl Module for ReportsModule {
 
     // An open event stream would hold its connection, and so the stop, for the whole grace.
     fn stopping(&self) {
+        self.open.files.stop();
         self.open.close_all();
     }
 
@@ -134,6 +177,21 @@ impl Module for ReportsModule {
     }
 }
 
+impl Scanner for ReportsModule {
+    fn scan(
+        &self,
+        db: &Database,
+        _covers: &Covers,
+        targets: &[ScanTarget],
+        // A report outside every directory waits for one, and is no scan's to delete.
+        _full: bool,
+        heartbeat: &Heartbeat,
+        progress: &mut dyn FnMut(ScanProgress),
+    ) -> Result<ScanReport, AppErrors> {
+        report_scanner::scan(db, &self.open, targets, heartbeat, progress)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::{body::BodyDataStream, http::StatusCode};
@@ -144,14 +202,16 @@ mod tests {
     use super::*;
     use crate::{
         routes::reports,
-        test_support::{insert_reports_library, reports_app_of, reports_database, LIBRARY},
+        test_support::{
+            insert_reports_library, reports_app_of, reports_database, ReportFolder, LIBRARY,
+        },
     };
     use bookserver_core::{
         modules::{ModuleSwitches, Modules},
         routes::libraries,
         test_support::{
-            add_session, authorized, call, insert_user, json_object, module_error, reader,
-            unix_now, TempDatabase,
+            add_session, authorized, call, insert_user, json_object, logged_in, module_error,
+            reader, unix_now, TempDatabase,
         },
     };
 
@@ -337,6 +397,105 @@ mod tests {
         assert_eq!(conn.last_insert_rowid(), 8);
     }
 
+    #[test]
+    fn the_move_into_files_keeps_every_report() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE users (id INTEGER PRIMARY KEY);
+             CREATE TABLE directories (id INTEGER PRIMARY KEY);
+             CREATE TABLE library (id INTEGER PRIMARY KEY); INSERT INTO library VALUES (1);",
+        )
+        .unwrap();
+        for migration in &MIGRATIONS[..3] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO reports_documents (id, library_id, title, revision, created_at, updated_at)
+             VALUES (6, 1, 'Trip', 1, 0, 0), (7, 1, 'Empty', 0, 0, 0);
+             INSERT INTO reports_lines VALUES (6, 'a', NULL, 'x', 1, 0);",
+        )
+        .unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        conn.execute_batch(MIGRATIONS[3].sql).unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+
+        for id in [6, 7] {
+            let report = files::row(&conn, id).unwrap().unwrap();
+            assert_eq!((&report.file_path, report.directory_id), (&None, None));
+            assert!(report.waits_for_file() && report.form.final_break);
+        }
+        let lines = db_reports::lines(&conn, 6).unwrap().shown();
+        assert_eq!(lines[0].text, "x");
+    }
+
+    #[tokio::test]
+    async fn a_report_in_a_folder_is_made_renamed_and_deleted_through_the_api() {
+        let files = ReportFolder::new();
+        files.put("Trips/Rome.md", "one\n");
+        files.scan();
+        let app = reports_app_of(&files.temp, &ReportsModule::default());
+        let admin = logged_in(&files.temp, "root", "admin");
+        let alice = logged_in(&files.temp, "alice", "member");
+        let send = async |method: &str, path: &str, token: &str, body: Option<Value>| {
+            let uri = format!("/api/v1/reports{path}");
+            let (status, _, body) = call(&app, authorized(method, &uri, token, body)).await;
+            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            (status, body)
+        };
+        const ITEMS: &str = "/libraries/1/items";
+
+        let new = Some(json!({ "title": "Paris", "folder": "Trips" }));
+        let (status, made) = send("POST", ITEMS, &alice, new.clone()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(made["file"], "Trips/Paris.md");
+        assert_eq!(made["file_failed"], false);
+        let (status, taken) = send("POST", ITEMS, &alice, new).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(taken["error"], "report_name_taken");
+
+        let (_, list) = send("GET", ITEMS, &alice, None).await;
+        let shown: Vec<(&str, bool)> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                let file = one["file"].as_str().unwrap();
+                (file, one["can_manage"].as_bool().unwrap())
+            })
+            .collect();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.contains(&("Trips/Paris.md", true)));
+        assert!(
+            shown.contains(&("Trips/Rome.md", false)),
+            "a file the scan found is only an admin's to manage"
+        );
+
+        let rome = format!("/{}", files.id_of("Trips/Rome.md"));
+        let title = || Some(json!({ "title": "Milan" }));
+        for (method, body) in [("PATCH", title()), ("DELETE", None)] {
+            let (status, refused) = send(method, &rome, &alice, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(refused["error"], "not_report_creator");
+        }
+        assert_eq!(files.read("Trips/Rome.md"), "one\n");
+        let (status, renamed) = send("PATCH", &rome, &admin, title()).await;
+        assert_eq!(
+            (status, &renamed["file"]),
+            (StatusCode::OK, &json!("Trips/Milan.md"))
+        );
+        assert_eq!(
+            send("DELETE", &rome, &admin, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let paris = format!("/{}", made["id"]);
+        assert_eq!(
+            send("DELETE", &paris, &alice, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(files.names(), ["Trips"]);
+    }
+
     #[tokio::test]
     async fn a_library_is_deleted_or_retyped_only_once_it_holds_no_reports() {
         let temp = reports_database();
@@ -357,7 +516,9 @@ mod tests {
             libraries::change_library(db(), modules.clone(), switches, admin, library, body)
         };
         let delete = |library: i64| libraries::delete_library(db(), modules.clone(), library);
-        let report = reports::create(db(), admin, LIBRARY, "Trip").await.unwrap();
+        let report = reports::create(db(), admin, LIBRARY, "Trip", None)
+            .await
+            .unwrap();
 
         let held = Some(&ReportError::LibraryHasReports);
         assert_eq!(module_error(&retype(LIBRARY).await), held);

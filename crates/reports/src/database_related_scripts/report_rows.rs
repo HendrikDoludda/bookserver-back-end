@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection, Row};
 
-use crate::report_models::{Report, ReportColumns};
+use crate::report_models::{FileState, Report, ReportColumns, TextForm};
 use bookserver_core::{
     database_related_scripts::{
         db::logged,
@@ -37,20 +37,41 @@ impl FromRow for Report {
             updated_at: row.get("updated_at")?,
             history_start: row.get("history_start")?,
             history_bytes: row.get("history_bytes")?,
+            directory_id: row.get("directory_id")?,
+            file_path: row.get("file_path")?,
+            file: FileState {
+                fingerprint: row.get("fingerprint")?,
+                hash: row.get("file_hash")?,
+            },
+            file_revision: row.get("file_revision")?,
+            pending: row
+                .get::<_, Option<String>>("pending_hash")?
+                .zip(row.get("pending_revision")?),
+            file_failed: row.get("file_failed")?,
+            form: TextForm {
+                crlf: row.get("crlf")?,
+                final_break: row.get("final_break")?,
+                bom: row.get("bom")?,
+            },
         })
     }
 }
 
 impl Extract for Report {
     const COLUMNS: &'static str = "id, library_id, created_by, title, revision, created_at, \
-        updated_at, history_start, history_bytes";
+        updated_at, history_start, history_bytes, directory_id, file_path, fingerprint, \
+        file_hash, file_revision, pending_hash, pending_revision, file_failed, crlf, \
+        final_break, bom";
 }
 
 impl Insert for Report {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO reports_documents (library_id, created_by, title, revision, \
-            created_at, updated_at, history_start, history_bytes) \
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+            created_at, updated_at, history_start, history_bytes, directory_id, file_path, \
+            fingerprint, file_hash, file_revision, pending_hash, pending_revision, file_failed, \
+            crlf, final_break, bom) \
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+            ?18, ?19)";
         let params = params![
             self.library_id,
             self.created_by,
@@ -59,7 +80,18 @@ impl Insert for Report {
             self.created_at,
             self.updated_at,
             self.history_start,
-            self.history_bytes
+            self.history_bytes,
+            self.directory_id,
+            self.file_path,
+            self.file.fingerprint,
+            self.file.hash,
+            self.file_revision,
+            self.pending.as_ref().map(|(hash, _)| hash),
+            self.pending.as_ref().map(|(_, revision)| revision),
+            self.file_failed,
+            self.form.crlf,
+            self.form.final_break,
+            self.form.bom
         ];
         conn.execute(query, params).map_err(logged(
             "inserting into",
@@ -95,6 +127,9 @@ mod tests {
     fn a_reports_table_exists_and_a_report_reads_back_as_inserted() {
         let conn = migrated_with(&reports_modules());
         assert_tables_and_keys_in(&conn, &[keyed::<Report>()]);
+        conn.execute("INSERT INTO directories (path) VALUES ('/notes')", [])
+            .unwrap();
+        let directory = conn.last_insert_rowid();
         let report = Report {
             library_id: insert_reports_library(&conn, "Family"),
             created_by: Some(insert_user(&conn, "alice")),
@@ -104,6 +139,20 @@ mod tests {
             updated_at: 20,
             history_start: 1,
             history_bytes: 300,
+            directory_id: Some(directory),
+            file_path: Some("/notes/Trip.md".to_string()),
+            file: FileState {
+                fingerprint: Some("5:7".to_string()),
+                hash: Some("abc".to_string()),
+            },
+            file_revision: 2,
+            pending: Some(("def".to_string(), 3)),
+            file_failed: true,
+            form: TextForm {
+                crlf: true,
+                final_break: false,
+                bom: true,
+            },
         };
         let id = Database::insert_with_connection(&conn, &report).unwrap();
         assert_eq!(

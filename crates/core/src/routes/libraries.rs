@@ -71,7 +71,8 @@ pub async fn list_libraries(
 }
 
 /// Creates a library and answers it; its module's fields keep their columns' defaults. 409
-/// `module_off` for a type no registered module reads, or one switched off.
+/// `module_off` for a type no registered module reads, or one switched off; 400 `invalid_request`
+/// for a type with one folder (`LibraryType::has_one_folder`), which is made as its folder is added.
 pub async fn create_library(
     db: Arc<Database>,
     modules: Modules,
@@ -87,6 +88,9 @@ pub async fn create_library(
         is_sensitive: false,
     };
     check_read(&modules, &switches, library.library_type)?;
+    if library.library_type.has_one_folder() {
+        return Err(AppErrors::InvalidRequest);
+    }
     db.transact(move |conn| {
         let id = Database::insert_with_connection(conn, &library)?;
         answer(conn, &modules, user_id, id)
@@ -206,7 +210,8 @@ pub fn check_read(
     }
 }
 
-/// Refuses retyping a library `from` one type `to` another: 409 `module_off` as [`check_read`]
+/// Refuses retyping a library `from` one type `to` another: 400 `invalid_request` for a type with
+/// one folder, which it would not have; 409 `module_off` as [`check_read`]
 /// says, and `library_has_directories` when another module would read its directories than reads
 /// them now; the module it leaves may refuse too (`Module::leaving_library`).
 fn check_retype(
@@ -218,6 +223,9 @@ fn check_retype(
     to: LibraryType,
 ) -> Result<(), AppErrors> {
     check_read(modules, switches, to)?;
+    if to.has_one_folder() {
+        return Err(AppErrors::InvalidRequest);
+    }
     if modules.reader_of(Some(from)) == modules.reader_of(Some(to)) {
         return Ok(());
     }
@@ -231,7 +239,7 @@ fn check_retype(
 }
 
 /// Whether a directory names the library.
-fn has_directories(conn: &Connection, library_id: i64) -> Result<bool, AppErrors> {
+pub(crate) fn has_directories(conn: &Connection, library_id: i64) -> Result<bool, AppErrors> {
     let directory = Database::search_for_single_row_with_connection::<Directory>(
         conn,
         &[DirectoryDatabaseColumns::LibraryId],

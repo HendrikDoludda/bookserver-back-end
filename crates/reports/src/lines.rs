@@ -100,6 +100,11 @@ impl Lines {
         self.own.insert(revision);
     }
 
+    /// Whether the line `id` is one of them, deleted or not.
+    pub fn has(&self, id: &str) -> bool {
+        self.by_id.contains_key(id)
+    }
+
     /// Applies `op`, made on the report as it was at `based_on`, as the change `revision`. Answers
     /// what came of it for the log; `None` when nothing did. A text is never lost: when the line
     /// changed in the meantime, both stay.
@@ -346,6 +351,21 @@ impl Lines {
 }
 
 #[cfg(test)]
+impl Lines {
+    /// These lines as the next batch reads them from their rows.
+    pub fn reloaded(&self) -> Lines {
+        let rows = self.nodes.iter().map(|node| StoredLine {
+            id: node.id.clone(),
+            previous: node.previous.map(|index| self.nodes[index].id.clone()),
+            text: node.text.clone(),
+            revision: node.revision,
+            deleted: node.deleted,
+        });
+        Lines::from_rows(rows.collect()).unwrap()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{delete, edit, insert, replay};
@@ -364,16 +384,8 @@ mod tests {
         reloaded(&lines)
     }
 
-    /// `lines` as the next batch reads them from their rows.
     fn reloaded(lines: &Lines) -> Lines {
-        let rows = lines.nodes.iter().map(|node| StoredLine {
-            id: node.id.clone(),
-            previous: node.previous.map(|index| lines.nodes[index].id.clone()),
-            text: node.text.clone(),
-            revision: node.revision,
-            deleted: node.deleted,
-        });
-        Lines::from_rows(rows.collect()).unwrap()
+        lines.reloaded()
     }
 
     fn texts(lines: &Lines) -> Vec<String> {

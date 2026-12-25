@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::{
     api_models::{BatchAnswer, EditBatch, ReportEntry, ReportText, SentOp, Version, VersionText},
     database_related_scripts::db_reports,
+    files::{self, Folder},
     lines::Lines,
     report_errors::ReportError,
     report_models::{LogEntry, Op, Report, ReportColumns},
@@ -26,7 +27,8 @@ use bookserver_core::{
 };
 
 /// Per library, far beyond what its users write; it keeps one from filling the list without end.
-pub const MAX_REPORTS: i64 = 1_000;
+/// A scan adds past it: a folder is shown whole.
+pub const MAX_REPORTS: i64 = 10_000;
 pub const MAX_LINES: usize = 10_000;
 /// A long novel is about 1 MB; a report is read whole into memory with every batch.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -56,16 +58,17 @@ pub async fn reports_of(
     user_id: i64,
     library_id: i64,
 ) -> Result<Vec<WithId<ReportEntry>>, AppErrors> {
-    let (mut reports, admin) = db
+    let (mut reports, folder, admin) = db
         .read(move |conn| {
             check_library(conn, library_id)?;
+            let folder = Folder::of_library(conn, library_id)?;
             let reports = Database::search_for_multiple_rows_with_id_with_connection::<Report>(
                 conn,
                 &[ReportColumns::LibraryId],
                 &[&library_id],
                 QuerySeparator::And,
             )?;
-            Ok((reports, is_admin(conn, user_id)?))
+            Ok((reports, folder, is_admin(conn, user_id)?))
         })
         .await?;
     reports.sort_by_key(|report| std::cmp::Reverse((report.data.updated_at, report.id)));
@@ -75,7 +78,8 @@ pub async fn reports_of(
             id: report.id,
             data: {
                 let can_manage = admin || report.data.created_by == Some(user_id);
-                ReportEntry::new(report.data, can_manage)
+                let root = folder.as_ref().map(|folder| folder.root.as_path());
+                ReportEntry::new(report.data, root, can_manage)
             },
         })
         .collect())
@@ -83,34 +87,56 @@ pub async fn reports_of(
 
 /// A new, empty report of the library `library_id`, made by the user `user_id`; 404 `not_found` as
 /// [`reports_of`], 400 `invalid_name` for a title of no or more than
-/// 200 characters once trimmed, 409 `too_many_reports` past [`MAX_REPORTS`].
+/// 200 characters once trimmed, 409 `too_many_reports` past [`MAX_REPORTS`]. In a library with a
+/// folder it is a new file of `inside`, a folder in it by its path (`files::create`).
 pub async fn create(
     db: Arc<Database>,
     user_id: i64,
     library_id: i64,
     title: &str,
+    inside: Option<&str>,
 ) -> Result<WithId<ReportText>, AppErrors> {
     let title = checked_name(title)?;
+    let inside = inside.unwrap_or_default().to_string();
+    let folder = Arc::clone(&db)
+        .read(move |conn| {
+            check_library(conn, library_id)?;
+            Ok(Folder::of_library(conn, library_id)?)
+        })
+        .await?;
+    if let Some(folder) = folder {
+        return files::on_disk(move || {
+            let id = files::create(&db, user_id, library_id, &folder, &inside, &title)?;
+            db.read_now(|conn| text(conn, user_id, id, readable(conn, user_id, id)?))
+        })
+        .await;
+    }
+    if !inside.is_empty() {
+        return Err(DatabaseError::EntryNotFound.into());
+    }
     let now = unix_now();
     db.transact(move |conn| {
-        check_library(conn, library_id)?;
-        if db_reports::count_of(conn, library_id)? >= MAX_REPORTS {
-            return Err(ReportError::TooManyReports.into());
-        }
+        check_room(conn, library_id)?;
         let report = Report {
             library_id,
             created_by: Some(user_id),
             title,
-            revision: 0,
             created_at: now,
             updated_at: now,
-            history_start: 0,
-            history_bytes: 0,
+            ..Report::default()
         };
         let id = Database::insert_with_connection(conn, &report)?;
         text(conn, user_id, id, report)
     })
     .await
+}
+
+/// 409 `too_many_reports` for a library that can take no other.
+pub(crate) fn check_room(conn: &Connection, library_id: i64) -> Result<(), AppErrors> {
+    match db_reports::count_of(conn, library_id)? >= MAX_REPORTS {
+        true => Err(ReportError::TooManyReports.into()),
+        false => Ok(()),
+    }
 }
 
 /// The report `id` with its lines; 404 `not_found` unless the user `user_id` sees its library.
@@ -128,7 +154,7 @@ pub async fn read(
 
 /// The report `id`, titled `title` from now on; 400 `invalid_name` as
 /// [`create`], 404 `not_found` as [`read`], 403 `not_report_creator` to anyone but its
-/// creator and admins.
+/// creator and admins. Its file is renamed with it (`files::rename`).
 pub async fn rename(
     db: Arc<Database>,
     open: OpenReports,
@@ -137,33 +163,31 @@ pub async fn rename(
     title: &str,
 ) -> Result<WithId<ReportEntry>, AppErrors> {
     let title = checked_name(title)?;
-    let now = unix_now();
-    change(db, open, id, move |conn| {
-        manageable(conn, user_id, id)?;
-        Database::update_multiple_values_with_connection::<Report>(
-            conn,
-            &[ReportColumns::Title, ReportColumns::UpdatedAt],
-            &[&title, &now],
-            id,
-        )?;
-        Ok(WithId {
-            id,
-            data: ReportEntry::new(readable(conn, user_id, id)?, true),
+    files::on_disk(move || {
+        files::rename(&db, id, &title, |conn, id| manageable(conn, user_id, id))?;
+        open.wake(id);
+        db.read_now(|conn| {
+            let report = readable(conn, user_id, id)?;
+            Ok(WithId {
+                id,
+                data: entry(conn, report, true)?,
+            })
         })
     })
     .await
 }
 
-/// Deletes the report `id` with its lines and its log; refused as [`rename`].
+/// Deletes the report `id` with its lines, its log and its file (`files::delete`); refused as
+/// [`rename`].
 pub async fn delete(
     db: Arc<Database>,
     open: OpenReports,
     user_id: i64,
     id: i64,
 ) -> Result<(), AppErrors> {
-    change(db, open, id, move |conn| {
-        manageable(conn, user_id, id)?;
-        Database::remove_entry_with_connection::<Report>(conn, id)?;
+    files::on_disk(move || {
+        files::delete(&db, id, |conn, id| manageable(conn, user_id, id))?;
+        open.wake(id);
         Ok(())
     })
     .await
@@ -222,38 +246,62 @@ fn apply_in(
         }
     }
     if revision > start {
-        let (count, bytes) = lines.size();
-        if count > MAX_LINES || bytes > MAX_BYTES {
-            return Err(ReportError::Full.into());
-        }
+        check_size(&lines)?;
         store(conn, id, report, lines, (revision, added), now)?;
     }
-    news(conn, user_id, id, based_on).map(|(_, news)| news)
+    news(conn, user_id, id, based_on).map(|news| news.answer)
 }
 
-/// The report `id`: its title, its revision and its log after `after`, which
+/// 409 `report_full` past [`MAX_LINES`] or [`MAX_BYTES`].
+pub(crate) fn check_size(lines: &Lines) -> Result<(), AppErrors> {
+    let (count, bytes) = lines.size();
+    match count > MAX_LINES || bytes > MAX_BYTES {
+        true => Err(ReportError::Full.into()),
+        false => Ok(()),
+    }
+}
+
+/// What a report's stream tells of it.
+pub(crate) struct News {
+    pub title: String,
+    pub file_failed: bool,
+    pub answer: BatchAnswer,
+}
+
+/// The report `id`: its title, the state of its file, its revision and its log after `after`, which
 /// is left out when the log starts later.
 pub(crate) fn news(
     conn: &Connection,
     user_id: i64,
     id: i64,
     after: i64,
-) -> Result<(String, BatchAnswer), AppErrors> {
+) -> Result<News, AppErrors> {
     let report = readable(conn, user_id, id)?;
     let ops = match after < report.history_start {
         true => Vec::new(),
         false => db_reports::log_after(conn, id, after, MAX_ENTRIES)?,
     };
     let revision = report.revision;
-    Ok((report.title, BatchAnswer { revision, ops }))
+    Ok(News {
+        title: report.title,
+        file_failed: report.file_failed,
+        answer: BatchAnswer { revision, ops },
+    })
 }
 
-/// The history of the report `id`, the newest version first; 404 `not_found`
-/// as [`read`].
+/// The history of the report `id`, the newest version first — the last what its file held when a
+/// scan found it, while the log goes back that far; 404 `not_found` as [`read`].
 pub async fn versions(db: Arc<Database>, user_id: i64, id: i64) -> Result<Vec<Version>, AppErrors> {
     db.read(move |conn| {
-        readable(conn, user_id, id)?;
-        Ok(db_reports::versions(conn, id, VERSION_GAP, MAX_VERSIONS)?)
+        let report = readable(conn, user_id, id)?;
+        let mut versions = db_reports::versions(conn, id, VERSION_GAP, MAX_VERSIONS)?;
+        if report.history_start == 0 && db_reports::has_history_start(conn, id)? {
+            versions.push(Version {
+                revision: 0,
+                created_at: report.created_at,
+            });
+        }
+        Ok(versions)
     })
     .await
 }
@@ -315,7 +363,7 @@ fn known_revision(report: &Report, revision: i64) -> Result<(), DatabaseError> {
 
 /// Stores `lines`, those of `report` changed up to `revision` by edits that added `added` bytes to
 /// its log, and shortens a log that got too long.
-fn store(
+pub(crate) fn store(
     conn: &Connection,
     id: i64,
     report: Report,
@@ -326,6 +374,11 @@ fn store(
     let (mut history_start, mut history_bytes) =
         (report.history_start, report.history_bytes + added);
     if history_bytes > MAX_HISTORY_BYTES {
+        // The revision its file holds may go, and with it what tells a change from outside.
+        if report.file_path.is_some() && db_reports::file_lines(conn, id)?.is_none() {
+            let held = db_reports::lines_at(conn, id, report.file_revision)?.shown();
+            db_reports::store_file_lines(conn, id, &held)?;
+        }
         (history_start, history_bytes) =
             db_reports::drop_oldest(conn, id, history_bytes, KEPT_HISTORY_BYTES)?;
         // Kept for good, the lines deleted would pile up as the log no longer does.
@@ -444,6 +497,17 @@ fn check_library(conn: &Connection, library_id: i64) -> Result<(), DatabaseError
     }
 }
 
+/// `report` as the caller is shown it.
+fn entry(
+    conn: &Connection,
+    report: Report,
+    can_manage: bool,
+) -> Result<ReportEntry, DatabaseError> {
+    let folder = Folder::of_library(conn, report.library_id)?;
+    let root = folder.as_ref().map(|folder| folder.root.as_path());
+    Ok(ReportEntry::new(report, root, can_manage))
+}
+
 fn text(
     conn: &Connection,
     user_id: i64,
@@ -457,12 +521,12 @@ fn text(
         data: ReportText {
             revision: report.revision,
             lines,
-            entry: ReportEntry::new(report, can_manage),
+            entry: entry(conn, report, can_manage)?,
         },
     })
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     convert_system_time_to_unix_time(SystemTime::now())
 }
 
@@ -479,7 +543,7 @@ mod tests {
             .db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
-        let created = create(Arc::clone(&temp.db), user, LIBRARY, " Trip ")
+        let created = create(Arc::clone(&temp.db), user, LIBRARY, " Trip ", None)
             .await
             .unwrap();
         assert_eq!(created.data.entry.title, "Trip");
@@ -694,7 +758,7 @@ mod tests {
         assert_eq!(module_error(&refused), Some(&ReportError::Full));
         assert_eq!(texts(&temp, user, id).await.len(), MAX_LINES);
 
-        let heavy = create(db(), user, LIBRARY, "Heavy").await.unwrap().id;
+        let heavy = create(db(), user, LIBRARY, "Heavy", None).await.unwrap().id;
         let text = "x".repeat(MAX_LINE_CHARS);
         let fitting = MAX_BYTES / (MAX_LINE_CHARS + 1);
         apply(
@@ -818,9 +882,9 @@ mod tests {
                 Ok(insert_reports_library(conn, "Work"))
             })
             .unwrap();
-        let refused = create(Arc::clone(&temp.db), user, LIBRARY, "One more").await;
+        let refused = create(Arc::clone(&temp.db), user, LIBRARY, "One more", None).await;
         assert_eq!(module_error(&refused), Some(&ReportError::TooManyReports));
-        create(Arc::clone(&temp.db), user, other, "Mine")
+        create(Arc::clone(&temp.db), user, other, "Mine", None)
             .await
             .unwrap();
     }
@@ -830,7 +894,10 @@ mod tests {
         let temp = reports_database();
         let (user, first) = report(&temp).await;
         let db = || Arc::clone(&temp.db);
-        let second = create(db(), user, LIBRARY, "Second").await.unwrap().id;
+        let second = create(db(), user, LIBRARY, "Second", None)
+            .await
+            .unwrap()
+            .id;
         for id in [first, second] {
             let ops = vec![("s", insert("a", None, "a"))];
             apply(db(), OpenReports::default(), user, id, batch(0, ops))

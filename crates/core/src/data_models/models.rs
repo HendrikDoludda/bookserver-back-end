@@ -45,9 +45,10 @@ impl LibraryType {
         LibraryType::Reports,
     ];
 
-    /// Whether libraries of this type are filled from folders; reports are written in the app.
-    pub fn reads_folders(&self) -> bool {
-        !matches!(self, LibraryType::Reports)
+    /// Whether a library of this type has one folder, given as it is made: a report made in the app
+    /// is a file, and lies in that one.
+    pub fn has_one_folder(&self) -> bool {
+        matches!(self, LibraryType::Reports)
     }
 
     #[allow(

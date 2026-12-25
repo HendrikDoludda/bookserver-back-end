@@ -17,22 +17,26 @@ use crate::{
     error_types::{AppErrors, DatabaseError, DirectoryError, LibraryError},
     models::{Directory, LibraryMetadata, LibraryType, WithId},
     modules::{ModuleSwitches, Modules},
-    routes::libraries::{check_read, checked_name},
+    routes::libraries::{check_read, checked_name, has_directories},
 };
 
-/// The library a folder added with its toggle on gets: the name the request gives, else the
-/// folder's own.
-struct OwnLibrary {
-    name: Option<String>,
-    library_type: LibraryType,
+/// The library a folder is added with: one of its own, by the name the request gives or else the
+/// folder's, or one there already is.
+enum ItsLibrary {
+    Own {
+        name: Option<String>,
+        library_type: LibraryType,
+    },
+    Known(i64),
 }
 
 /// Adds the folder at `new.path` and answers it. Refused unless the path names an existing folder
 /// that is neither added yet nor inside or around another directory, `cover_folder` or the
 /// database's folder. Asking for a library of its own for one the scans don't read is 400
-/// `invalid_request`, and so is one of a type no folder fills (`LibraryType::reads_folders`); one
-/// the scans read is 409 `module_off` while no module that is on would read
-/// it (`libraries::check_read`, `ModuleSwitches::reader_is_off`).
+/// `invalid_request`; one the scans read is 409 `module_off` while no module that is on would read
+/// it (`libraries::check_read`, `ModuleSwitches::reader_is_off`). `new.library_id` gives the folder
+/// to a library there already is: 400 `invalid_request` unless its type has one folder
+/// (`LibraryType::has_one_folder`), 409 `library_has_directories` once it has it.
 pub async fn add_directory(
     db: Arc<Database>,
     modules: Modules,
@@ -40,22 +44,29 @@ pub async fn add_directory(
     cover_folder: PathBuf,
     new: NewDirectory,
 ) -> Result<WithId<DirectorySummary>, AppErrors> {
-    if !new.scanned && new.create_library {
+    if !new.scanned && (new.create_library || new.library_id.is_some()) {
         return Err(AppErrors::InvalidRequest);
     }
-    let library = match (new.create_library, new.library_type) {
-        (false, _) => None,
-        (true, None) => return Err(AppErrors::InvalidRequest),
-        (true, Some(library_type)) if !library_type.reads_folders() => {
-            return Err(AppErrors::InvalidRequest);
-        }
-        (true, Some(library_type)) => Some(OwnLibrary {
+    let library = match (new.create_library, new.library_id, new.library_type) {
+        (false, None, _) => None,
+        (false, Some(library_id), _) => Some(ItsLibrary::Known(library_id)),
+        (true, None, Some(library_type)) => Some(ItsLibrary::Own {
             name: new.library_name.as_deref().map(checked_name).transpose()?,
             library_type,
         }),
+        (true, _, _) => return Err(AppErrors::InvalidRequest),
     };
     match &library {
-        Some(library) => check_read(&modules, &switches, library.library_type)?,
+        Some(ItsLibrary::Own { library_type, .. }) => {
+            check_read(&modules, &switches, *library_type)?;
+        }
+        Some(ItsLibrary::Known(library_id)) => {
+            let library_id = *library_id;
+            let library_type = Arc::clone(&db)
+                .read(move |conn| Ok(without_folder(conn, library_id)?.library_type))
+                .await?;
+            check_read(&modules, &switches, library_type)?;
+        }
         None if new.scanned && switches.reader_is_off(&modules, None) => {
             return Err(LibraryError::ModuleOff.into());
         }
@@ -144,13 +155,25 @@ fn overlap(one: &Path, other: &Path) -> bool {
     one.starts_with(other) || other.starts_with(one)
 }
 
+/// The library `library_id`, which a folder can still be given to.
+fn without_folder(conn: &Connection, library_id: i64) -> Result<LibraryMetadata, AppErrors> {
+    let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+    if !library.library_type.has_one_folder() {
+        return Err(AppErrors::InvalidRequest);
+    }
+    if has_directories(conn, library_id)? {
+        return Err(LibraryError::HasDirectories.into());
+    }
+    Ok(library)
+}
+
 /// Stores the directory with its own library, when asked for — unless an added directory is in the
 /// way.
 fn store(
     conn: &Connection,
     path: String,
     scanned: bool,
-    library: Option<OwnLibrary>,
+    library: Option<ItsLibrary>,
 ) -> Result<WithId<DirectorySummary>, AppErrors> {
     // Inside the IMMEDIATE transaction, no other request can add a clashing folder between this
     // check and the insert.
@@ -164,7 +187,12 @@ fn store(
     }
     let library_id = match library {
         None => None,
-        Some(OwnLibrary { name, library_type }) => {
+        Some(ItsLibrary::Known(library_id)) => {
+            // Again, inside the transaction: another request may have given it a folder meanwhile.
+            without_folder(conn, library_id)?;
+            Some(library_id)
+        }
+        Some(ItsLibrary::Own { name, library_type }) => {
             let name = match name {
                 Some(name) => name,
                 None => checked_name(&folder_name(&path))?,
@@ -228,6 +256,7 @@ mod tests {
             create_library: library.is_some(),
             library_type: library.map(|(library_type, _)| library_type),
             library_name: library.and_then(|(_, name)| name.map(String::from)),
+            library_id: None,
         }
     }
 
@@ -603,19 +632,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_folder_gets_no_library_of_a_type_no_folder_fills() {
+    async fn a_library_of_a_type_with_one_folder_is_given_one_and_no_second() {
         let temp = TempDatabase::open();
         let dir = TempDir::new();
-        let reports = reader(ModuleId::Reports, &[LibraryType::Reports]);
-        let new = request(dir.path(), Some((LibraryType::Reports, None)));
-        let refused = add_switched(&temp, vec![reports], &ModuleSwitches::default(), new).await;
-        assert!(matches!(refused, Err(AppErrors::InvalidRequest)));
-        assert!(all_directories(Arc::clone(&temp.db))
-            .await
-            .unwrap()
-            .is_empty());
-        let libraries = temp.db.get_all_entries::<LibraryMetadata>().unwrap();
-        assert!(libraries.is_empty());
+        for name in ["Own", "First", "Second"] {
+            fs::create_dir_all(dir.path().join(name)).unwrap();
+        }
+        let add = |name: &str, new: NewDirectory| {
+            let books = reader(ModuleId::Books, &[LibraryType::Books]);
+            let reports = reader(ModuleId::Reports, &[LibraryType::Reports]);
+            let path = dir.path().join(name).to_string_lossy().into_owned();
+            let new = NewDirectory { path, ..new };
+            let (temp, switches) = (&temp, ModuleSwitches::default());
+            async move { add_switched(temp, vec![books, reports], &switches, new).await }
+        };
+        let own = request(dir.path(), Some((LibraryType::Reports, None)));
+        let own = add("Own", own).await.unwrap().data.library_id.unwrap();
+        let [reports, books] = [LibraryType::Reports, LibraryType::Books].map(|library_type| {
+            let library = LibraryMetadata {
+                name: "Notes".to_string(),
+                library_type,
+                description: None,
+                is_sensitive: false,
+            };
+            temp.db.insert(&library).unwrap()
+        });
+        let to = |library_id: i64| NewDirectory {
+            library_id: Some(library_id),
+            ..request(dir.path(), None)
+        };
+
+        let added = add("First", to(reports)).await.unwrap();
+        assert_eq!(added.data.library_id, Some(reports));
+        for full in [own, reports] {
+            let refused = add("Second", to(full)).await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(AppErrors::Library(LibraryError::HasDirectories))
+                ),
+                "{refused:?}"
+            );
+        }
+        for wrong in [
+            to(books),
+            NewDirectory {
+                scanned: false,
+                ..to(reports)
+            },
+            NewDirectory {
+                library_id: Some(reports),
+                ..request(dir.path(), Some((LibraryType::Reports, None)))
+            },
+        ] {
+            let refused = add("Second", wrong).await;
+            assert!(
+                matches!(refused, Err(AppErrors::InvalidRequest)),
+                "{refused:?}"
+            );
+        }
+        let unknown = add("Second", to(99)).await;
+        assert!(matches!(
+            unknown,
+            Err(AppErrors::Database(DatabaseError::EntryNotFound))
+        ));
+        assert_eq!(count(&temp, "directories"), 2);
     }
 
     #[tokio::test]

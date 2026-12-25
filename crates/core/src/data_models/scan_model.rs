@@ -136,6 +136,10 @@ pub enum ScanProblem {
     PictureTooLarge,
     /// The photo is stored, but its thumbnail couldn't be made or written.
     ThumbnailFailed,
+    /// The file isn't text in UTF-8.
+    TextUnreadable,
+    /// The text has more lines, longer ones or more bytes than a report may.
+    TextTooLarge,
     /// The database didn't store the book; nothing of it was kept.
     StoreFailed,
     /// A library reading the book panicked.
@@ -318,6 +322,8 @@ mod tests {
             PictureUnreadable,
             PictureTooLarge,
             ThumbnailFailed,
+            TextUnreadable,
+            TextTooLarge,
             StoreFailed,
             Panicked,
             Stalled,
@@ -326,8 +332,8 @@ mod tests {
         for problem in &every {
             match problem {
                 DirectoryMissing | DirectoryUnreadable | FolderUnreadable | FileUnreadable
-                | PictureUnreadable | PictureTooLarge | ThumbnailFailed | StoreFailed
-                | Panicked | Stalled => {}
+                | PictureUnreadable | PictureTooLarge | ThumbnailFailed | TextUnreadable
+                | TextTooLarge | StoreFailed | Panicked | Stalled => {}
             }
         }
         every

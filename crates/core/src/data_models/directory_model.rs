@@ -6,7 +6,8 @@ use crate::models::{Directory, LibraryType};
 
 /// `POST /api/v1/directories`: the folder's path on the server; whether the scans read it, `true`
 /// when left out; and whether a library of its own receives its series — named `library_name`, else
-/// after the folder, and typed `library_type`, which is required then.
+/// after the folder, and typed `library_type`, which is required then. `library_id` names a library
+/// there already is instead: one of a type with one folder, that has none.
 #[derive(Debug, Deserialize)]
 pub struct NewDirectory {
     pub path: String,
@@ -15,6 +16,7 @@ pub struct NewDirectory {
     pub create_library: bool,
     pub library_type: Option<LibraryType>,
     pub library_name: Option<String>,
+    pub library_id: Option<i64>,
 }
 
 fn scanned_unless_said() -> bool {

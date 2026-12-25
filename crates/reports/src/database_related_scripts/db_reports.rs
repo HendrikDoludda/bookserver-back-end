@@ -4,7 +4,7 @@
 use rusqlite::{params, types::Type, Connection, OptionalExtension, Row};
 
 use crate::{
-    api_models::Version,
+    api_models::{LineEntry, Version},
     lines::{Lines, StoredLine, UnknownLine},
     report_models::{LogEntry, Op},
 };
@@ -215,6 +215,28 @@ pub fn drop_oldest(
         bytes -= op + ENTRY_BYTES;
     }
     let lines = lines_at(conn, report_id, start)?.shown();
+    store_history_start(conn, report_id, &lines)?;
+    conn.execute(
+        "DELETE FROM reports_ops WHERE report_id = ?1 AND revision <= ?2",
+        [report_id, start],
+    )
+    .map_err(failed())?;
+    Ok((start, bytes))
+}
+
+/// Makes `lines` what the history of the report `report_id` starts with.
+pub fn store_history_start(
+    conn: &Connection,
+    report_id: i64,
+    lines: &[LineEntry],
+) -> Result<(), DatabaseError> {
+    let failed = || {
+        logged(
+            "writing",
+            "reports_history_start",
+            DatabaseError::UpdatingFailure,
+        )
+    };
     conn.execute(
         "DELETE FROM reports_history_start WHERE report_id = ?1",
         [report_id],
@@ -231,12 +253,143 @@ pub fn drop_oldest(
             .execute(params![report_id, position as i64, line.id, line.text])
             .map_err(failed())?;
     }
-    conn.execute(
-        "DELETE FROM reports_ops WHERE report_id = ?1 AND revision <= ?2",
-        [report_id, start],
+    Ok(())
+}
+
+/// Whether the history of the report `report_id` starts with lines rather than with nothing.
+pub fn has_history_start(conn: &Connection, report_id: i64) -> Result<bool, DatabaseError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM reports_history_start WHERE report_id = ?1)",
+        [report_id],
+        |row| row.get(0),
     )
-    .map_err(failed())?;
-    Ok((start, bytes))
+    .map_err(logged(
+        "reading",
+        "reports_history_start",
+        DatabaseError::QueryFailure,
+    ))
+}
+
+/// The lines the file of the report `report_id` holds, where no revision says them.
+pub fn file_lines(
+    conn: &Connection,
+    report_id: i64,
+) -> Result<Option<Vec<LineEntry>>, DatabaseError> {
+    let failed = || logged("reading", "reports_file_lines", DatabaseError::QueryFailure);
+    let mut lines: Vec<LineEntry> = conn
+        .prepare_cached(
+            "SELECT line_id, text FROM reports_file_lines WHERE report_id = ?1 ORDER BY position",
+        )
+        .map_err(failed())?
+        .query_map([report_id], |row| {
+            Ok(LineEntry {
+                id: row.get("line_id")?,
+                text: row.get("text")?,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(failed())?;
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    lines.remove(0);
+    Ok(Some(lines))
+}
+
+/// Stores what the file of the report `report_id` holds.
+pub fn store_file_lines(
+    conn: &Connection,
+    report_id: i64,
+    lines: &[LineEntry],
+) -> Result<(), DatabaseError> {
+    let failed = || {
+        logged(
+            "writing",
+            "reports_file_lines",
+            DatabaseError::UpdatingFailure,
+        )
+    };
+    delete_file_lines(conn, report_id)?;
+    let mut insert = conn
+        .prepare_cached(
+            "INSERT INTO reports_file_lines (report_id, position, line_id, text) \
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .map_err(failed())?;
+    // A row before the first line, or an emptied file would look like one never stored.
+    insert
+        .execute(params![report_id, 0, "", ""])
+        .map_err(failed())?;
+    for (position, line) in (1i64..).zip(lines) {
+        insert
+            .execute(params![report_id, position, line.id, line.text])
+            .map_err(failed())?;
+    }
+    Ok(())
+}
+
+pub fn delete_file_lines(conn: &Connection, report_id: i64) -> Result<(), DatabaseError> {
+    conn.execute(
+        "DELETE FROM reports_file_lines WHERE report_id = ?1",
+        [report_id],
+    )
+    .map(drop)
+    .map_err(logged(
+        "deleting from",
+        "reports_file_lines",
+        DatabaseError::UpdatingFailure,
+    ))
+}
+
+/// The start of the id an edit taken from a file gets in the log: no device's id holds a colon.
+pub const FROM_FILE: &str = "file:";
+
+/// The revisions after `after` of the report `report_id` that came from its file.
+pub fn from_file_after(
+    conn: &Connection,
+    report_id: i64,
+    after: i64,
+) -> Result<Vec<i64>, DatabaseError> {
+    let failed = || logged("reading", "reports_ops", DatabaseError::QueryFailure);
+    conn.prepare_cached(
+        "SELECT revision FROM reports_ops \
+         WHERE report_id = ?1 AND revision > ?2 AND substr(op_id, 1, 5) = ?3",
+    )
+    .map_err(failed())?
+    .query_map(params![report_id, after, FROM_FILE], |row| row.get(0))
+    .and_then(Iterator::collect)
+    .map_err(failed())
+}
+
+/// The reports whose files lack edits or aren't there yet, but those whose library has no folder.
+pub fn waiting_for_files(conn: &Connection) -> Result<Vec<i64>, DatabaseError> {
+    let failed = || logged("reading", "reports_documents", DatabaseError::QueryFailure);
+    conn.prepare_cached(
+        "SELECT id FROM reports_documents AS report \
+         WHERE (directory_id IS NOT NULL AND (revision <> file_revision OR fingerprint IS NULL)) \
+             OR (directory_id IS NULL AND EXISTS ( \
+                 SELECT 1 FROM directories WHERE library_id = report.library_id)) \
+         ORDER BY id",
+    )
+    .map_err(failed())?
+    .query_map([], |row| row.get(0))
+    .and_then(Iterator::collect)
+    .map_err(failed())
+}
+
+/// Whether a report's file was once in the directory `directory_id`.
+pub fn has_files(conn: &Connection, directory_id: i64) -> Result<bool, DatabaseError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM reports_documents \
+         WHERE directory_id = ?1 AND fingerprint IS NOT NULL)",
+        [directory_id],
+        |row| row.get(0),
+    )
+    .map_err(logged(
+        "reading",
+        "reports_documents",
+        DatabaseError::QueryFailure,
+    ))
 }
 
 /// Deletes the rows of the lines `ids` of the report `report_id`.

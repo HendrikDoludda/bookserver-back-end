@@ -15,6 +15,16 @@ pub enum ReportError {
     NotCreator,
     #[error("The library still holds reports")]
     LibraryHasReports,
+    #[error("The title can't name a file")]
+    NameInvalid,
+    #[error("The folder has an entry of this name")]
+    NameTaken,
+    #[error("The server's account can't write into the folder")]
+    FolderNotWritable,
+    #[error("The library's folder can't be reached")]
+    FolderUnavailable,
+    #[error("The drive has no room for the file")]
+    NoRoom,
 }
 
 impl ModuleError for ReportError {
@@ -25,6 +35,14 @@ impl ModuleError for ReportError {
             // Not `forbidden`, which the app reads as an admin's role lost.
             ReportError::NotCreator => (StatusCode::FORBIDDEN, "not_report_creator"),
             ReportError::LibraryHasReports => (StatusCode::CONFLICT, "library_has_reports"),
+            ReportError::NameInvalid => (StatusCode::BAD_REQUEST, "report_name_invalid"),
+            ReportError::NameTaken => (StatusCode::CONFLICT, "report_name_taken"),
+            // The upload's keys, for the same states of a folder.
+            ReportError::FolderNotWritable => (StatusCode::CONFLICT, "folder_not_writable"),
+            ReportError::FolderUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
+            }
+            ReportError::NoRoom => (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage"),
         }
     }
 }
@@ -56,6 +74,31 @@ pub fn client_error_cases() -> Vec<(
             ReportError::LibraryHasReports.into(),
             StatusCode::CONFLICT,
             "library_has_reports",
+        ),
+        (
+            ReportError::NameInvalid.into(),
+            StatusCode::BAD_REQUEST,
+            "report_name_invalid",
+        ),
+        (
+            ReportError::NameTaken.into(),
+            StatusCode::CONFLICT,
+            "report_name_taken",
+        ),
+        (
+            ReportError::FolderNotWritable.into(),
+            StatusCode::CONFLICT,
+            "folder_not_writable",
+        ),
+        (
+            ReportError::FolderUnavailable.into(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "directory_unavailable",
+        ),
+        (
+            ReportError::NoRoom.into(),
+            StatusCode::INSUFFICIENT_STORAGE,
+            "insufficient_storage",
         ),
     ]
 }

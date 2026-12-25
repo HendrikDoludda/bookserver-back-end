@@ -1,8 +1,19 @@
 //! What reports' routes read from a request and answer.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::report_models::{LogEntry, Op, Report};
+use bookserver_core::data_models::scan_model::relative_path;
+
+/// `POST …/items`: the report's title, and the folder it goes into by its path inside the
+/// library's; that one itself when left out.
+#[derive(Debug, Deserialize)]
+pub struct NewReport {
+    pub title: String,
+    pub folder: Option<String>,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReportTitle {
@@ -18,16 +29,25 @@ pub struct ReportEntry {
     pub updated_at: i64,
     /// Whether the caller may rename and delete it.
     pub can_manage: bool,
+    /// Its file's path inside its library's folder, `/` between the names; `None` while it has none.
+    pub file: Option<String>,
+    /// Its file lacks edits because the last write failed.
+    pub file_failed: bool,
 }
 
 impl ReportEntry {
-    pub fn new(report: Report, can_manage: bool) -> Self {
+    /// `root` is the folder of the report's library.
+    pub fn new(report: Report, root: Option<&Path>, can_manage: bool) -> Self {
         ReportEntry {
             library_id: report.library_id,
             title: report.title,
             created_at: report.created_at,
             updated_at: report.updated_at,
             can_manage,
+            file: root
+                .zip(report.file_path)
+                .map(|(root, path)| relative_path(root, Path::new(&path))),
+            file_failed: report.file_failed,
         }
     }
 }
@@ -68,6 +88,12 @@ pub struct BatchAnswer {
     /// The oldest first, and at most `MAX_ENTRIES`: a device that gets fewer than lead to
     /// `revision`, none among them when the log starts later, reads the report anew.
     pub ops: Vec<LogEntry>,
+}
+
+/// Whether the last write of the report's file failed.
+#[derive(Debug, Serialize)]
+pub struct FileStatus {
+    pub failed: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -12,21 +12,34 @@ use tokio::sync::watch;
 
 use crate::{
     api_models::BatchAnswer,
+    file_writer::WaitingFiles,
     report_models::Report,
-    routes::reports::{news, readable, snapshot, MAX_ENTRIES},
+    routes::reports::{news, readable, snapshot, News, MAX_ENTRIES},
 };
 use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
 };
 
-/// The reports some device has a stream of open; clones share them.
+type Streams = HashMap<i64, watch::Sender<()>>;
+
+/// The reports some device has a stream of open, and those whose files wait for edits; clones
+/// share them.
 #[derive(Clone, Default)]
-pub struct OpenReports(Arc<Mutex<HashMap<i64, watch::Sender<()>>>>);
+pub struct OpenReports {
+    streams: Arc<Mutex<Streams>>,
+    pub files: Arc<WaitingFiles>,
+}
 
 impl OpenReports {
-    /// Tells the streams of the report `id` that it changed.
+    /// Tells the streams of the report `id` that it changed, and has its file written.
     pub fn wake(&self, id: i64) {
+        self.tell(id);
+        self.files.edited(id);
+    }
+
+    /// Tells the streams of the report `id` that it changed.
+    pub fn tell(&self, id: i64) {
         if let Some(open) = self.lock().get(&id) {
             open.send_replace(());
         }
@@ -51,8 +64,8 @@ impl OpenReports {
     }
 
     // A panic can't leave the map half-changed.
-    fn lock(&self) -> MutexGuard<'_, HashMap<i64, watch::Sender<()>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Streams> {
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -93,6 +106,8 @@ impl Drop for Listener {
 pub enum ReportEvent {
     Title(String),
     Ops(BatchAnswer),
+    /// Whether the last write of its file failed.
+    FileFailed(bool),
     Deleted,
 }
 
@@ -104,6 +119,7 @@ struct Reading {
     /// The last revision sent.
     after: i64,
     title: Option<String>,
+    file_failed: bool,
     waiting: VecDeque<ReportEvent>,
     /// The log may hold more than was read.
     more: bool,
@@ -111,7 +127,7 @@ struct Reading {
 }
 
 /// The events of the report `id` for the user `user_id`, from the revision `after` on: its title
-/// first, then the edits since and each change as it comes, until the report is deleted or
+/// first — and that its file couldn't be written, if so —, then the edits since and each change as it comes, until the report is deleted or
 /// the user no longer sees its library. 404 `not_found` unless they see it, 400 `invalid_request` for a revision it never had.
 pub async fn events(
     db: Arc<Database>,
@@ -135,6 +151,7 @@ pub async fn events(
         listener,
         after,
         title: None,
+        file_failed: false,
         waiting: VecDeque::new(),
         more: true,
         ended: false,
@@ -174,11 +191,19 @@ impl Reading {
         })
         .await;
         match read {
-            Ok(Some((title, news))) => {
+            Ok(Some(News {
+                title,
+                file_failed,
+                answer: news,
+            })) => {
                 self.more = news.ops.len() == MAX_ENTRIES;
                 if self.title.as_ref() != Some(&title) {
                     self.title = Some(title.clone());
                     self.waiting.push_back(ReportEvent::Title(title));
+                }
+                if self.file_failed != file_failed {
+                    self.file_failed = file_failed;
+                    self.waiting.push_back(ReportEvent::FileFailed(file_failed));
                 }
                 // Without edits when the log starts later: the device reads the report anew.
                 if news.revision > self.after {
@@ -216,7 +241,7 @@ mod tests {
             .db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
-        let created = reports::create(Arc::clone(&temp.db), user, LIBRARY, "Trip")
+        let created = reports::create(Arc::clone(&temp.db), user, LIBRARY, "Trip", None)
             .await
             .unwrap();
         (user, created.id)

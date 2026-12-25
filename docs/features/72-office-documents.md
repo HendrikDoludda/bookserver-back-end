@@ -1,10 +1,8 @@
 # Office documents
 
-State: blocked
+State: not started
 
-**Blocked:** lives in the libraries of [reports](21-reports.md), which come first.
-
-Editing docx / xlsx / pptx in the app, beside the markdown reports of a reports library. These are
+Editing docx / xlsx / pptx in the app, beside the markdown files of a reports library's folder ([Report folders](128-report-folders.md)). These are
 zipped XML trees, not text, so an edit is an XML-tree change rather than a text op — meaningfully
 more work than markdown. The zip half is already a dependency (`zip`, used for CBZ covers); the XML
 half is the work.

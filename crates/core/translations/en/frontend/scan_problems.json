@@ -11,5 +11,7 @@
   "stalled": "The scan got no further here for 2 minutes and was given up on. A network share may have stopped answering.",
   "@stalled": "The 2 minutes are fixed in the server.",
   "store_failed": "The database didn't store this.",
+  "text_too_large": "The text is too large for a report: it takes 10,000 lines, 10,000 characters in a line and 2 MB. The file was left as it is.",
+  "text_unreadable": "This isn't a text the server can read. Save the file as UTF-8 and it appears.",
   "thumbnail_failed": "The photo is in the library, but no preview of it could be made. The file may be damaged."
 }

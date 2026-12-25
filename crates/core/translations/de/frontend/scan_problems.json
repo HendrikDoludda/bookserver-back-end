@@ -8,5 +8,7 @@
   "picture_unreadable": "Der Server kann dieses Bild nicht lesen. Vielleicht ist die Datei beschädigt.",
   "stalled": "Der Scan kam hier 2 Minuten lang nicht weiter und wurde aufgegeben. Vielleicht antwortet eine Netzwerkfreigabe nicht mehr.",
   "store_failed": "Die Datenbank hat dies nicht gespeichert.",
+  "text_too_large": "Der Text ist zu groß für einen Bericht: Er fasst 10.000 Zeilen, 10.000 Zeichen pro Zeile und 2 MB. Die Datei blieb, wie sie ist.",
+  "text_unreadable": "Diesen Text kann der Server nicht lesen. Speichere die Datei als UTF-8, dann erscheint sie.",
   "thumbnail_failed": "Das Foto ist in der Bibliothek, aber es ließ sich keine Vorschau davon erstellen. Vielleicht ist die Datei beschädigt."
 }

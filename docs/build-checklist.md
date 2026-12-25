@@ -8,12 +8,13 @@
 | Packaging & deployment | Phase 2 | in progress | [52-packaging-and-deployment](features/52-packaging-and-deployment.md) |
 | Security hardening | cross-cutting | in progress | [12-security-hardening](features/12-security-hardening.md) |
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
-| Reports | Phase 2 | in progress | [21-reports](features/21-reports.md) |
+| Reports | Phase 2 | completed | [21-reports](features/21-reports.md) |
+| Report folders | Phase 2 | in progress | [128-report-folders](features/128-report-folders.md) |
 | PDF annotations | Phase 2 | not started | [22-pdf-annotations](features/22-pdf-annotations.md) |
 | OPDS catalog feed | Phase 2 | not started | [23-opds-feed](features/23-opds-feed.md) |
 | Download permission | Phase 2 | not started | [24-download-permissions](features/24-download-permissions.md) |
 | Desktop auto-update | Phase 2 | blocked | [25-desktop-auto-update](features/25-desktop-auto-update.md) |
-| Office documents | Phase 2 | blocked | [72-office-documents](features/72-office-documents.md) |
+| Office documents | Phase 2 | not started | [72-office-documents](features/72-office-documents.md) |
 | Loan window | Phase 2 | blocked | [75-loan-window](features/75-loan-window.md) |
 | Release pipeline | Phase 2 | blocked | [76-release-pipeline](features/76-release-pipeline.md) |
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |
