@@ -23,6 +23,6 @@ changed by small edits the server puts in one order and keeps in a log.
 - [x] 0.5 h · The checks by hand
 - [x] 0.3 h · The `reports` library type, owned by the reports module: a migration that gives every report a library and a creator who may be gone, deleting the reports there are; 409 `library_has_reports` on deleting or retyping a library that holds any; no folder for such a library [DB] [BE]
 - [x] 0.4 h · Everyone who sees the library reads, edits and restores its reports, only a report's creator and admins rename or delete it: `GET` and `POST /reports/libraries/{id}/items` in place of `/reports`, `library_id` and `can_manage` in each report, 1,000 reports per library, a stream that ends once its caller loses the library [BE]
-- [ ] 0.3 h · Reports libraries in the app: the type in the library form, a card on Home and an entry in the sidebar in place of the Reports shortcut, the kept reports on Home without a connection [FE]
-- [ ] 0.4 h · The list of a library's reports, Rename and Delete only for who may, and the copies on the device kept per library [FE]
-- [ ] 0.5 h · Shared reports checked by hand
+- [x] 0.3 h · Reports libraries in the app: the type in the library form, a card on Home and an entry in the sidebar in place of the Reports shortcut, the kept reports on Home without a connection [FE]
+- [x] 0.4 h · The list of a library's reports, Rename and Delete only for who may, and the copies on the device kept per library [FE]
+- [ ] 0.5 h · Shared reports [checked by hand](../21-reports-checks.md)
