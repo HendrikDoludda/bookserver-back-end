@@ -13,14 +13,16 @@ use futures::StreamExt;
 
 use crate::{
     api_models::{
-        BatchAnswer, EditBatch, EditedDocument, EventsQuery, NewReport, ReportDocument,
-        ReportEntry, ReportText, ReportTitle, Restoration, Version, VersionText,
+        BatchAnswer, EditBatch, EditedDocument, EditedWorkbook, EventsQuery, NewReport,
+        ReportDocument, ReportEntry, ReportText, ReportTitle, ReportWorkbook, Restoration,
+        SheetQuery, Version, VersionText,
     },
     documents,
     routes::{
         live::{self, OpenReports, ReportEvent},
         reports,
     },
+    workbooks,
 };
 use bookserver_core::{
     db::Database,
@@ -61,7 +63,7 @@ pub async fn create_report(
 
 /// `GET /api/v1/reports/{id}`: the report with its lines and their revision; 404 `not_found` for
 /// one in a library the caller doesn't see, as on every route below. 409 `report_is_document` for a
-/// Word document, as on the routes of edits, events and versions.
+/// Word or Excel file, as on the routes of edits, events and versions.
 pub async fn get_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -71,7 +73,7 @@ pub async fn get_report(
 }
 
 /// `GET /api/v1/reports/{id}/document`: the Word document read from its file, as blocks, with its
-/// revision and why it is `read_only`, if it is; 404 `not_found` for a Markdown report. 409
+/// revision and why it is `read_only`, if it is; 404 `not_found` for any other report. 409
 /// `document_unreadable` or `document_too_large`, 503 `directory_unavailable`.
 pub async fn get_document(
     session: AuthSession,
@@ -94,6 +96,36 @@ pub async fn save_document(
 ) -> Result<Json<WithId<ReportDocument>>, AppErrors> {
     Ok(Json(
         documents::save(db, session.0.user_id, id, edited).await?,
+    ))
+}
+
+/// `GET /api/v1/reports/{id}/workbook?sheet=&language=`: the Excel file's sheets, and the cells of
+/// one, the first unless `sheet` numbers another; numbers and dates show in `language`, English
+/// unless it is `de`. 404 `not_found` for a report of another kind or a sheet that isn't shown;
+/// else refused as [`get_document`].
+pub async fn get_workbook(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    QueryParams(query): QueryParams<SheetQuery>,
+) -> Result<Json<WithId<ReportWorkbook>>, AppErrors> {
+    Ok(Json(
+        workbooks::read(db, session.0.user_id, id, query).await?,
+    ))
+}
+
+/// `PUT /api/v1/reports/{id}/workbook` with `{"based_on", "changes": [{"sheet", "cell", "value",
+/// "bold", "italic"}], "sheet", "language"}`: the file with those cells changed, answered as
+/// [`get_workbook`] does. Refused as [`save_document`]; 400 `formula_invalid` for a formula Excel
+/// can't read, `invalid_request` for a cell that isn't edited. Nothing is written then.
+pub async fn save_workbook(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(edited): JsonBody<EditedWorkbook>,
+) -> Result<Json<WithId<ReportWorkbook>>, AppErrors> {
+    Ok(Json(
+        workbooks::save(db, session.0.user_id, id, edited).await?,
     ))
 }
 

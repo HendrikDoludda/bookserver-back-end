@@ -11,12 +11,13 @@ use std::{
 use rusqlite::Connection;
 
 use crate::{
-    api_models::{EditedDocument, ReportDocument},
+    api_models::{EditedDocument, ReportDocument, ReportEntry},
     files::{self, Folder},
+    office::{package::Package, OfficeError},
     report_errors::ReportError,
     report_models::{FileState, Report, ReportKind},
     routes::reports::{entry, may_manage, readable},
-    word::{blocks::Block, document::Document, package::Package, patch, WordError},
+    word::{document::Document, patch},
 };
 use bookserver_core::{
     data_models::scan_model::ScanProblem,
@@ -25,25 +26,26 @@ use bookserver_core::{
     models::WithId,
 };
 
-impl From<WordError> for AppErrors {
-    fn from(error: WordError) -> Self {
+impl From<OfficeError> for AppErrors {
+    fn from(error: OfficeError) -> Self {
         match error {
-            WordError::Unreadable => ReportError::DocumentUnreadable.into(),
-            WordError::TooLarge => ReportError::DocumentTooLarge.into(),
-            WordError::Misfit => AppErrors::InvalidRequest,
+            OfficeError::Unreadable => ReportError::DocumentUnreadable.into(),
+            OfficeError::TooLarge => ReportError::DocumentTooLarge.into(),
+            OfficeError::Misfit => AppErrors::InvalidRequest,
+            OfficeError::Formula => ReportError::FormulaInvalid.into(),
         }
     }
 }
 
 /// The Word document `id`; 404 `not_found` unless the user `user_id` sees its library, and for a
-/// Markdown report.
+/// report of another kind.
 pub async fn read(
     db: Arc<Database>,
     user_id: i64,
     id: i64,
 ) -> Result<WithId<ReportDocument>, AppErrors> {
     files::on_disk(move || {
-        with_file(&db, user_id, id, |_, path| {
+        with_file(&db, user_id, id, ReportKind::Word, |_, path| {
             let (_, document) = open(path)?;
             answer(&db, user_id, id, &document)
         })
@@ -61,7 +63,7 @@ pub async fn save(
 ) -> Result<WithId<ReportDocument>, AppErrors> {
     let EditedDocument { based_on, blocks } = edited;
     files::on_disk(move || {
-        with_file(&db, user_id, id, |report, path| {
+        with_file(&db, user_id, id, ReportKind::Word, |report, path| {
             if report.revision != based_on {
                 return Err(ReportError::Changed.into());
             }
@@ -71,12 +73,9 @@ pub async fn save(
             }
             let changes = patch::patch(&mut package, document, blocks.clone())?;
             if !changes.is_empty() {
-                let known = report.file.fingerprint.as_deref();
                 let write = |file: &mut File| package.write(&changes, file);
-                let state = replace(id, path, known, write, blocks)?;
-                db.setup_new_transaction(|conn| {
-                    Ok(files::store_document(conn, id, &state, based_on + 1)?)
-                })?;
+                let says = |package: &mut _| patch::says(package, blocks);
+                replace(&db, id, &report, path, write, says)?;
             }
             let (_, document) = open(path)?;
             answer(&db, user_id, id, &document)
@@ -85,19 +84,21 @@ pub async fn save(
     .await
 }
 
-/// Replaces the file at `path` by what `write` writes, once that reads back as `blocks`: a mistake
-/// in the patching must never reach someone's document.
-fn replace(
+/// Replaces the file of `report` at `path` by what `write` writes, once the new one `says` what it
+/// was meant to: a mistake in the patching must never reach someone's document.
+pub(crate) fn replace(
+    db: &Database,
     id: i64,
+    report: &Report,
     path: &Path,
-    known: Option<&str>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
-    blocks: Vec<Block>,
-) -> Result<FileState, AppErrors> {
+    says: impl FnOnce(&mut Package<File>) -> Result<bool, OfficeError>,
+) -> Result<(), AppErrors> {
     let mut hash = None;
+    let known = report.file.fingerprint.as_deref();
     let fingerprint = files::replace(id, path, known, write, |staged| {
         let file = File::open(staged).map_err(files::disk_error)?;
-        let says = Package::open(file).and_then(|mut package| patch::says(&mut package, blocks));
+        let says = Package::open(file).and_then(|mut package| says(&mut package));
         if says != Ok(true) {
             tracing::error!("the document {id} didn't read back as it was sent: {says:?}");
             return Err(ReportError::DocumentNotSaved.into());
@@ -105,10 +106,18 @@ fn replace(
         hash = Some(files::hash_file(staged).map_err(files::disk_error)?);
         Ok(())
     })?;
-    match fingerprint {
-        Some(_) => Ok(FileState { fingerprint, hash }),
-        None => Err(ReportError::Changed.into()),
+    if fingerprint.is_none() {
+        return Err(ReportError::Changed.into());
     }
+    let state = FileState { fingerprint, hash };
+    db.setup_new_transaction(|conn| {
+        Ok(files::store_document(
+            conn,
+            id,
+            &state,
+            report.revision + 1,
+        )?)
+    })
 }
 
 fn open(path: &Path) -> Result<(Package<File>, Document), AppErrors> {
@@ -118,17 +127,18 @@ fn open(path: &Path) -> Result<(Package<File>, Document), AppErrors> {
     Ok((package, document))
 }
 
-/// Runs `work` on the report `id`, up to date with its file, and that file's path, which no other
-/// thread touches meanwhile.
-fn with_file<T>(
+/// Runs `work` on the document `id` of `kind`, up to date with its file, and that file's path, which no other
+/// thread touches meanwhile. 404 `not_found` as [`read`], and for a report of another kind.
+pub(crate) fn with_file<T>(
     db: &Database,
     user_id: i64,
     id: i64,
+    kind: ReportKind,
     work: impl FnOnce(Report, &Path) -> Result<T, AppErrors>,
 ) -> Result<T, AppErrors> {
-    let allowed = |conn: &Connection, id| match readable(conn, user_id, id)?.kind() {
-        ReportKind::Word => Ok(()),
-        ReportKind::Markdown => Err(DatabaseError::EntryNotFound.into()),
+    let allowed = |conn: &Connection, id| match readable(conn, user_id, id)?.kind() == kind {
+        true => Ok(()),
+        false => Err(DatabaseError::EntryNotFound.into()),
     };
     let place = |conn: &Connection| files::placed(conn, id, allowed);
     let (_, placed) = db.read_now(place)?;
@@ -168,18 +178,28 @@ fn answer(
     document: &Document,
 ) -> Result<WithId<ReportDocument>, AppErrors> {
     let blocks = document.blocks()?;
+    let (revision, entry) = entry_of(db, user_id, id)?;
+    Ok(WithId {
+        id,
+        data: ReportDocument {
+            revision,
+            entry,
+            read_only: document.read_only,
+            blocks,
+        },
+    })
+}
+
+/// The revision of the report `id`, and it as the library's list shows it.
+pub(crate) fn entry_of(
+    db: &Database,
+    user_id: i64,
+    id: i64,
+) -> Result<(i64, ReportEntry), AppErrors> {
     db.read_now(|conn| {
         let report = readable(conn, user_id, id)?;
         let can_manage = may_manage(conn, user_id, &report)?;
-        Ok(WithId {
-            id,
-            data: ReportDocument {
-                revision: report.revision,
-                entry: entry(conn, report, can_manage)?,
-                read_only: document.read_only,
-                blocks,
-            },
-        })
+        Ok((report.revision, entry(conn, report, can_manage)?))
     })
 }
 
@@ -290,14 +310,14 @@ mod tests {
     async fn a_new_file_that_reads_back_differently_replaces_nothing() {
         let (files, path, id) = trip();
         let before = fs::read(&path).unwrap();
-        let fingerprint = files.report(id).file.fingerprint;
         let wrong = word(&TRIP.replace("Rome", "Rme"));
         let refused = replace(
+            &files.temp.db,
             id,
+            &files.report(id),
             &path,
-            fingerprint.as_deref(),
             |file| io::Write::write_all(file, &wrong),
-            vec![plain("Rome!")],
+            |package| patch::says(package, vec![plain("Rome!")]),
         );
         assert_eq!(
             refused.unwrap_err().module::<ReportError>(),

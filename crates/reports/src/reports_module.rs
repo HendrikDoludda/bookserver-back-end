@@ -14,18 +14,18 @@ use tokio::runtime::Handle;
 use crate::{
     database_related_scripts::db_reports,
     file_writer, files,
+    office::package::MAX_PART_BYTES,
     report_errors::ReportError,
     report_models::{Report, ReportColumns},
     routes::{
         api_caller::{
             create_report, delete_report, get_document, get_library_reports, get_report,
-            get_version, get_versions, rename_report, report_events, restore_version,
-            save_document, send_ops,
+            get_version, get_versions, get_workbook, rename_report, report_events, restore_version,
+            save_document, save_workbook, send_ops,
         },
         live::OpenReports,
     },
     scanner::report_scanner,
-    word::package::MAX_PART_BYTES,
 };
 use bookserver_core::{
     app_state::CoreState,
@@ -111,6 +111,12 @@ fn report_routes() -> Router<ReportsState> {
             get(get_document)
                 .put(save_document)
                 // Axum takes 2 MB unless told otherwise, and a save sends the whole text.
+                .layer(DefaultBodyLimit::max(MAX_PART_BYTES as usize)),
+        )
+        .route(
+            "/{id}/workbook",
+            get(get_workbook)
+                .put(save_workbook)
                 .layer(DefaultBodyLimit::max(MAX_PART_BYTES as usize)),
         )
         .route("/{id}/ops", post(send_ops))

@@ -39,6 +39,7 @@ pub enum ReportKind {
     #[default]
     Markdown,
     Word,
+    Excel,
 }
 
 impl ReportKind {
@@ -47,8 +48,10 @@ impl ReportKind {
         let ending = path.extension()?.to_str()?.to_ascii_lowercase();
         match ending.as_str() {
             "md" | "markdown" => Some(ReportKind::Markdown),
-            // Beside a document that is open, Word keeps a file of this name that says by whom.
-            "docx" if !path.file_name()?.to_str()?.starts_with("~$") => Some(ReportKind::Word),
+            // Beside a document that is open, Office keeps a file of this name that says by whom.
+            _ if path.file_name()?.to_str()?.starts_with("~$") => None,
+            "docx" => Some(ReportKind::Word),
+            "xlsx" => Some(ReportKind::Excel),
             _ => None,
         }
     }
@@ -58,12 +61,13 @@ impl ReportKind {
         match self {
             ReportKind::Markdown => "md",
             ReportKind::Word => "docx",
+            ReportKind::Excel => "xlsx",
         }
     }
 }
 
 impl Report {
-    /// One without a file is Markdown: a Word document is nowhere but in its file.
+    /// One without a file is Markdown: a document is nowhere but in its file.
     pub fn kind(&self) -> ReportKind {
         self.file_path
             .as_ref()

@@ -19,12 +19,14 @@ use uuid::Uuid;
 use crate::{
     api_models::LineEntry,
     database_related_scripts::db_reports,
+    excel,
     lines::Lines,
+    office::package::Package,
     report_errors::ReportError,
     report_models::{FileState, LogEntry, Op, Report, ReportColumns, ReportKind, TextForm},
     routes::reports::{self, unix_now, MAX_REPORTS},
     text_file::{self, Text, MAX_FILE_BYTES},
-    word::{package::Package, template},
+    word,
 };
 use bookserver_core::{
     data_models::scan_model::ScanProblem,
@@ -44,7 +46,7 @@ use bookserver_core::{
 /// The ending of a file made for a report that had none.
 const EXTENSION: &str = "md";
 
-/// The largest Word file read: pictures make one large, and each save writes all of it.
+/// The largest document read: pictures make one large, and each save writes all of it.
 const MAX_DOCUMENT_BYTES: u64 = 100 * 1024 * 1024;
 
 /// The start of the name a text is written under before it takes its file's place: hidden, so
@@ -146,7 +148,7 @@ pub struct Found {
 
 pub enum Contents {
     Text(Text),
-    /// A Word document, which stays in its file alone.
+    /// A Word or Excel file, whose contents stay in it alone.
     Document,
 }
 
@@ -161,13 +163,21 @@ pub fn read(path: &Path) -> Result<Found, ScanProblem> {
     let metadata = file.metadata().map_err(unreadable)?;
     let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let modified = convert_system_time_to_unix_time(modified);
-    if ReportKind::of(path) == Some(ReportKind::Word) {
+    let root = match ReportKind::of(path) {
+        Some(ReportKind::Word) => Some("w:document"),
+        Some(ReportKind::Excel) => Some("workbook"),
+        Some(ReportKind::Markdown) | None => None,
+    };
+    if let Some(root) = root {
         if metadata.len() > MAX_DOCUMENT_BYTES {
             return Err(ScanProblem::DocumentUnreadable);
         }
         let hash = hash_of_file(&file).map_err(unreadable)?;
         file.rewind().map_err(unreadable)?;
-        Package::open(file).map_err(|_| ScanProblem::DocumentUnreadable)?;
+        let found = Package::open(file).and_then(|mut package| package.root_name());
+        if found.as_deref() != Ok(root) {
+            return Err(ScanProblem::DocumentUnreadable);
+        }
         return Ok(Found {
             state: FileState {
                 fingerprint: Some(fingerprint(&metadata)?),
@@ -369,7 +379,7 @@ fn settle(
     )
 }
 
-/// The Word file of the report `id` is as `state`, its contents the `revision`th the server knows:
+/// The document file of the report `id` is as `state`, its contents the `revision`th the server knows:
 /// the number a device names when it saves what it opened.
 pub(crate) fn store_document(
     conn: &Connection,
@@ -818,7 +828,8 @@ pub fn create(
     let mut fill = || {
         let bytes = match kind {
             ReportKind::Markdown => Vec::new(),
-            ReportKind::Word => template::empty()?,
+            ReportKind::Word => word::template::empty()?,
+            ReportKind::Excel => excel::template::empty()?,
         };
         file.write_all(&bytes)?;
         file.sync_all()?;

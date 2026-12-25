@@ -91,7 +91,7 @@ pub async fn reports_of(
 /// [`reports_of`], 400 `invalid_name` for a title of no or more than
 /// 200 characters once trimmed, 409 `too_many_reports` past [`MAX_REPORTS`]. In a library with a
 /// folder it is a new file of `inside`, a folder in it by its path (`files::create`); 409
-/// `report_needs_folder` for a Word document in one without.
+/// `report_needs_folder` for a Word or Excel file in one without.
 pub async fn create(
     db: Arc<Database>,
     user_id: i64,
@@ -481,13 +481,13 @@ pub(crate) fn readable(conn: &Connection, user_id: i64, id: i64) -> Result<Repor
     }
 }
 
-/// [`readable`], for what works on a report's lines; 409 `report_is_document` for a Word document,
+/// [`readable`], for what works on a report's lines; 409 `report_is_document` for a Word or Excel file,
 /// which has none: an app that doesn't know them would show it empty.
 pub(crate) fn with_lines(conn: &Connection, user_id: i64, id: i64) -> Result<Report, AppErrors> {
     let report = readable(conn, user_id, id)?;
     match report.kind() {
         ReportKind::Markdown => Ok(report),
-        ReportKind::Word => Err(ReportError::IsDocument.into()),
+        ReportKind::Word | ReportKind::Excel => Err(ReportError::IsDocument.into()),
     }
 }
 

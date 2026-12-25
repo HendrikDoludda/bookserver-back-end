@@ -1,7 +1,7 @@
 {
   "directory_missing": "Der Ordner ist weg, wie auf einem Laufwerk, das nicht angeschlossen ist.",
   "directory_unreadable": "Der Server darf den Ordner nicht lesen. Auf einem Mac: Systemeinstellungen → Datenschutz & Sicherheit.",
-  "document_unreadable": "Dieses Word-Dokument kann der Server nicht lesen. Vielleicht ist es beschädigt, mit einem Passwort geschützt oder größer als 100 MB.",
+  "document_unreadable": "Dieses Dokument kann der Server nicht lesen. Vielleicht ist es beschädigt, mit einem Passwort geschützt oder größer als 100 MB.",
   "file_unreadable": "Die Datei lässt sich nicht öffnen oder nicht bis zum Ende lesen.",
   "folder_unreadable": "Dieser Ordner lässt sich nicht lesen. Der Rest wurde gescannt.",
   "panicked": "Beim Lesen ist hier etwas Unerwartetes schiefgegangen.",

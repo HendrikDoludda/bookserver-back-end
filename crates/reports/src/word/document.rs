@@ -6,11 +6,14 @@ use std::{
 };
 
 use super::{
-    blocks::{Block, Kept, KeptKind, Paragraph, ReadOnly, Span, TextSpan},
-    package::{Package, Part},
+    blocks::{Block, Kept, KeptKind, Paragraph, Span, TextSpan},
     styles::{Listed, Looks, NAMESPACE},
+    NUMBERING, SETTINGS, STYLES,
+};
+use crate::office::{
+    package::{Package, Part},
     xml::{Element, Tree},
-    WordError,
+    OfficeError, ReadOnly,
 };
 
 const STRICT_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
@@ -26,12 +29,12 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn read<R: Read + Seek>(package: &mut Package<R>) -> Result<Document, WordError> {
+    pub fn read<R: Read + Seek>(package: &mut Package<R>) -> Result<Document, OfficeError> {
         let name = package.document.clone();
-        let xml = package.part(&name)?.ok_or(WordError::Unreadable)?;
-        let styles = read_part(package, Part::Styles)?;
-        let numbering = read_part(package, Part::Numbering)?;
-        let settings = read_part(package, Part::Settings)?;
+        let xml = package.part(&name)?.ok_or(OfficeError::Unreadable)?;
+        let styles = read_part(package, STYLES)?;
+        let numbering = read_part(package, NUMBERING)?;
+        let settings = read_part(package, SETTINGS)?;
         let read_only = if package.is_signed() {
             Some(ReadOnly::Signed)
         } else if settings.as_deref().map(is_protected).transpose()? == Some(true) {
@@ -48,7 +51,7 @@ impl Document {
         })
     }
 
-    pub fn blocks(&self) -> Result<Vec<Block>, WordError> {
+    pub fn blocks(&self) -> Result<Vec<Block>, OfficeError> {
         let tree = Tree::parse(&self.xml)?;
         let source = Source::read(&tree, &self.looks)?;
         Ok(source.blocks.into_iter().map(|block| block.block).collect())
@@ -58,14 +61,14 @@ impl Document {
 fn read_part<R: Read + Seek>(
     package: &mut Package<R>,
     part: Part,
-) -> Result<Option<String>, WordError> {
+) -> Result<Option<String>, OfficeError> {
     match package.name_of(part)? {
         Some(name) => package.part(&name),
         None => Ok(None),
     }
 }
 
-fn is_protected(settings: &str) -> Result<bool, WordError> {
+fn is_protected(settings: &str) -> Result<bool, OfficeError> {
     let tree = Tree::parse(settings)?;
     Ok(tree
         .child(&tree.root, "w:documentProtection")
@@ -75,12 +78,12 @@ fn is_protected(settings: &str) -> Result<bool, WordError> {
 
 /// The namespace the document's `w:` stands for; every element is told by that prefix, which all
 /// known programs write.
-fn namespace(xml: &str) -> Result<String, WordError> {
+fn namespace(xml: &str) -> Result<String, OfficeError> {
     let tree = Tree::parse(xml)?;
     tree.attribute(&tree.root, "xmlns:w")
         .filter(|namespace| [NAMESPACE, STRICT_NAMESPACE].contains(&namespace.as_str()))
         .filter(|_| tree.name(&tree.root) == "w:document")
-        .ok_or(WordError::Unreadable)
+        .ok_or(OfficeError::Unreadable)
 }
 
 /// A document's blocks over its XML.
@@ -133,11 +136,11 @@ pub struct Mark<'a> {
 }
 
 impl<'a> Source<'a> {
-    pub fn read(tree: &Tree<'a>, looks: &Looks) -> Result<Source<'a>, WordError> {
+    pub fn read(tree: &Tree<'a>, looks: &Looks) -> Result<Source<'a>, OfficeError> {
         let body = tree
             .child(&tree.root, "w:body")
             .filter(|body| !tree.start_tag(body).ends_with("/>"))
-            .ok_or(WordError::Unreadable)?;
+            .ok_or(OfficeError::Unreadable)?;
         let mut source = Source {
             blocks: Vec::new(),
             kept: Vec::new(),
@@ -479,9 +482,9 @@ fn add_text(tree: &Tree, element: &Element, text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::office::package::MAX_PART_BYTES;
     use crate::word::{
         blocks::ListKind::{Bullet, Number},
-        package::MAX_PART_BYTES,
         styles::NAMESPACE,
         template,
         test_files::{
@@ -664,33 +667,36 @@ mod tests {
     #[test]
     fn a_broken_or_hostile_file_is_refused() {
         let refused = |file: &[u8]| opened(file).and_then(|document| document.blocks()).err();
-        assert_eq!(refused(b"no zip"), Some(WordError::Unreadable));
+        assert_eq!(refused(b"no zip"), Some(OfficeError::Unreadable));
         // What a password makes of a Word file.
         assert_eq!(
             refused(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
-            Some(WordError::Unreadable)
+            Some(OfficeError::Unreadable)
         );
         assert_eq!(
             refused(&zip_of(&[("other.txt", b"x")])),
-            Some(WordError::Unreadable)
+            Some(OfficeError::Unreadable)
         );
         let with = |xml: &str| word_with("", &[("word/document.xml", xml)]);
         let bomb = "<!DOCTYPE w:document [<!ENTITY a \"aaaaaaaa\">]>".to_string()
             + document_xml("").trim_start_matches("<?xml version=\"1.0\"?>\r\n");
-        assert_eq!(refused(&with(&bomb)), Some(WordError::Unreadable));
-        assert_eq!(refused(&with("<w:document>")), Some(WordError::Unreadable));
+        assert_eq!(refused(&with(&bomb)), Some(OfficeError::Unreadable));
+        assert_eq!(
+            refused(&with("<w:document>")),
+            Some(OfficeError::Unreadable)
+        );
         assert_eq!(
             refused(&with("<html><body/></html>")),
-            Some(WordError::Unreadable)
+            Some(OfficeError::Unreadable)
         );
         let deep = "<w:sdt>".repeat(100_000);
         assert_eq!(
             refused(&word(&deep)),
-            Some(WordError::Unreadable),
+            Some(OfficeError::Unreadable),
             "not a stack overflow"
         );
         let huge = " ".repeat(MAX_PART_BYTES as usize + 1);
-        assert_eq!(refused(&with(&huge)), Some(WordError::TooLarge));
+        assert_eq!(refused(&with(&huge)), Some(OfficeError::TooLarge));
     }
 
     #[test]

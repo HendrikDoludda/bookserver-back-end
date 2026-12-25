@@ -25,13 +25,13 @@ pub enum ReportError {
     FolderUnavailable,
     #[error("The drive has no room for the file")]
     NoRoom,
-    #[error("The report is a Word document, not lines of text")]
+    #[error("The report is an Office document, not lines of text")]
     IsDocument,
-    #[error("A Word document needs a folder to lie in")]
+    #[error("An Office document needs a folder to lie in")]
     NeedsFolder,
     #[error("The file was changed since it was opened")]
     Changed,
-    #[error("The file is no Word document the server can read")]
+    #[error("The file is no document the server can read")]
     DocumentUnreadable,
     #[error("The document is larger than the server reads")]
     DocumentTooLarge,
@@ -39,6 +39,8 @@ pub enum ReportError {
     DocumentReadOnly,
     #[error("The changed document didn't read back as it was sent")]
     DocumentNotSaved,
+    #[error("A formula sent isn't one Excel can read")]
+    FormulaInvalid,
 }
 
 impl ModuleError for ReportError {
@@ -64,6 +66,7 @@ impl ModuleError for ReportError {
             ReportError::DocumentTooLarge => (StatusCode::CONFLICT, "document_too_large"),
             ReportError::DocumentReadOnly => (StatusCode::CONFLICT, "document_read_only"),
             ReportError::DocumentNotSaved => (StatusCode::CONFLICT, "document_not_saved"),
+            ReportError::FormulaInvalid => (StatusCode::BAD_REQUEST, "formula_invalid"),
         }
     }
 }
@@ -155,6 +158,11 @@ pub fn client_error_cases() -> Vec<(
             ReportError::DocumentNotSaved.into(),
             StatusCode::CONFLICT,
             "document_not_saved",
+        ),
+        (
+            ReportError::FormulaInvalid.into(),
+            StatusCode::BAD_REQUEST,
+            "formula_invalid",
         ),
     ]
 }

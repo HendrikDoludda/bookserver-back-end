@@ -1,12 +1,9 @@
 //! The empty Word file a new report starts as.
 
-use std::io::{self, Cursor, Write};
-
-use zip::{write::SimpleFileOptions, ZipWriter};
+use std::io;
 
 use super::styles::{heading_xml, NAMESPACE};
-
-const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+use crate::office::package::packed;
 
 pub fn empty() -> io::Result<Vec<u8>> {
     with_body("<w:p/>")
@@ -46,8 +43,7 @@ pub fn with_body(body: &str) -> io::Result<Vec<u8>> {
          w:bottom=\"1134\" w:left=\"1417\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>\
          </w:sectPr></w:body></w:document>"
     );
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, xml) in [
+    packed(&[
         ("[Content_Types].xml", types.to_string()),
         (
             "_rels/.rels",
@@ -59,10 +55,5 @@ pub fn with_body(body: &str) -> io::Result<Vec<u8>> {
             relations("styles", "styles.xml"),
         ),
         ("word/styles.xml", styles),
-    ] {
-        writer.start_file(name, SimpleFileOptions::default())?;
-        writer.write_all(HEAD.as_bytes())?;
-        writer.write_all(xml.as_bytes())?;
-    }
-    Ok(writer.finish()?.into_inner())
+    ])
 }

@@ -2,25 +2,24 @@
 
 pub mod blocks;
 pub mod document;
-pub mod package;
 pub mod patch;
 pub mod styles;
 pub mod template;
-mod xml;
 
 #[cfg(test)]
 pub mod test_files;
 
-use thiserror::Error;
+use crate::office::package::Part;
 
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum WordError {
-    /// Broken, encrypted, or no Word document at all.
-    #[error("The file is no Word document the server can read")]
-    Unreadable,
-    #[error("The document is larger than the server reads")]
-    TooLarge,
-    /// The blocks sent can't come from this document.
-    #[error("The blocks don't fit the document")]
-    Misfit,
-}
+const STYLES: Part = Part {
+    kind: "styles",
+    content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+};
+const NUMBERING: Part = Part {
+    kind: "numbering",
+    content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+};
+const SETTINGS: Part = Part {
+    kind: "settings",
+    content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+};

@@ -7,11 +7,10 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 use super::{
     blocks::{Block, Kept, List, ListKind, Paragraph, Span, TextSpan},
     document::Document,
-    package::Package,
     patch,
     styles::NAMESPACE,
-    WordError,
 };
+use crate::office::{package::Package, OfficeError};
 
 pub const PICTURE: &[u8] = b"\x89PNG not really a picture, but the same bytes before and after";
 
@@ -114,7 +113,7 @@ pub fn word(body: &str) -> Vec<u8> {
     word_with(body, &[])
 }
 
-pub fn opened(file: &[u8]) -> Result<Document, WordError> {
+pub fn opened(file: &[u8]) -> Result<Document, OfficeError> {
     Document::read(&mut Package::open(Cursor::new(file.to_vec()))?)
 }
 
@@ -123,7 +122,7 @@ pub fn blocks(file: &[u8]) -> Vec<Block> {
 }
 
 /// `file` with `blocks` saved into it, read back as a save does.
-pub fn saved(file: &[u8], blocks: Vec<Block>) -> Result<Vec<u8>, WordError> {
+pub fn saved(file: &[u8], blocks: Vec<Block>) -> Result<Vec<u8>, OfficeError> {
     let mut package = Package::open(Cursor::new(file.to_vec()))?;
     let document = Document::read(&mut package)?;
     let changes = patch::patch(&mut package, document, blocks.clone())?;

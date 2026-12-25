@@ -5,8 +5,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    excel::model::{Change, SheetName, SheetView},
+    office::ReadOnly,
     report_models::{LogEntry, Op, Report, ReportKind},
-    word::blocks::{Block, ReadOnly},
+    word::blocks::Block,
 };
 use bookserver_core::data_models::scan_model::relative_path;
 
@@ -83,6 +85,34 @@ pub struct ReportDocument {
     /// Why it can't be saved into; `None` when it can.
     pub read_only: Option<ReadOnly>,
     pub blocks: Vec<Block>,
+}
+
+/// An Excel file opened, as it is at `revision`, with one of its sheets.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReportWorkbook {
+    #[serde(flatten)]
+    pub entry: ReportEntry,
+    pub revision: i64,
+    /// Why it can't be saved into; `None` when it can.
+    pub read_only: Option<ReadOnly>,
+    pub sheets: Vec<SheetName>,
+    pub sheet: SheetView,
+}
+
+/// Which sheet a device asks for, the first when left out, and the language its numbers show in.
+#[derive(Debug, Default, Deserialize)]
+pub struct SheetQuery {
+    pub sheet: Option<usize>,
+    pub language: Option<String>,
+}
+
+/// The cells changed in an Excel file as it was at `based_on`; the rest as [`SheetQuery`].
+#[derive(Debug, Deserialize)]
+pub struct EditedWorkbook {
+    pub based_on: i64,
+    pub changes: Vec<Change>,
+    pub sheet: Option<usize>,
+    pub language: Option<String>,
 }
 
 /// All of a Word document's blocks, edited on the document as it was at `based_on`.

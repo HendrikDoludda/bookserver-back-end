@@ -13,10 +13,13 @@ use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
 use super::{
     blocks::{renumbered, Block, List, Paragraph, Span, MAX_LEVEL},
     document::{Document, Mark, Piece, Source, SourceBlock, SourceParagraph},
-    package::{Changes, Package, Part},
     styles::Looks,
+    NUMBERING, STYLES,
+};
+use crate::office::{
+    package::{Changes, Package},
     xml::Tree,
-    WordError,
+    OfficeError,
 };
 
 /// How long one comparison takes at most: past it the rest counts as changed, which keeps the text
@@ -28,7 +31,7 @@ pub fn patch<R: Read + Seek>(
     package: &mut Package<R>,
     document: Document,
     blocks: Vec<Block>,
-) -> Result<Changes, WordError> {
+) -> Result<Changes, OfficeError> {
     let Document { xml, mut looks, .. } = document;
     let tree = Tree::parse(&xml)?;
     let source = Source::read(&tree, &looks)?;
@@ -51,8 +54,8 @@ pub fn patch<R: Read + Seek>(
     .run(&regions)?;
     changes.insert(package.document.clone(), patched);
     for (part, had, has) in [
-        (Part::Styles, had.0, looks.styles_xml),
-        (Part::Numbering, had.1, looks.numbering_xml),
+        (STYLES, had.0, looks.styles_xml),
+        (NUMBERING, had.1, looks.numbering_xml),
     ] {
         let Some(xml) = has.filter(|xml| Some(xml) != had.as_ref()) else {
             continue;
@@ -71,13 +74,13 @@ pub fn patch<R: Read + Seek>(
 pub fn says<R: Read + Seek>(
     package: &mut Package<R>,
     blocks: Vec<Block>,
-) -> Result<bool, WordError> {
+) -> Result<bool, OfficeError> {
     let blocks = blocks.into_iter().map(Block::tidied).collect();
     Ok(Document::read(package)?.blocks()? == renumbered(blocks))
 }
 
 /// Refuses blocks no edit of the document leads to.
-fn check(blocks: &[Block], source: &Source) -> Result<(), WordError> {
+fn check(blocks: &[Block], source: &Source) -> Result<(), OfficeError> {
     let mut next = 0;
     let mut kept = |number: usize, inline: bool| {
         let fits = number >= next
@@ -103,7 +106,7 @@ fn check(blocks: &[Block], source: &Source) -> Result<(), WordError> {
     });
     match fits {
         true => Ok(()),
-        false => Err(WordError::Misfit),
+        false => Err(OfficeError::Misfit),
     }
 }
 
@@ -272,7 +275,7 @@ struct Patching<'p, 'a> {
 
 impl<'a> Patching<'_, 'a> {
     /// The document's XML with every region written anew.
-    fn run(mut self, regions: &[Region]) -> Result<String, WordError> {
+    fn run(mut self, regions: &[Region]) -> Result<String, OfficeError> {
         self.number_unchanged(regions);
         let mut drafts = Vec::new();
         for region in regions {
@@ -424,7 +427,7 @@ impl<'a> Patching<'_, 'a> {
         old: &Old<'a>,
         drafts: &[Draft],
         xml: &mut String,
-    ) -> Result<(), WordError> {
+    ) -> Result<(), OfficeError> {
         let mut marks = old.marks.iter().peekable();
         for draft in drafts {
             let Block::Paragraph(paragraph) = &self.blocks[draft.index] else {
@@ -503,7 +506,7 @@ impl<'a> Patching<'_, 'a> {
     }
 
     /// The `w:pPr` of `draft`: that of the paragraph it is like, with its own heading and list.
-    fn properties(&mut self, draft: &Draft, paragraph: &Paragraph) -> Result<String, WordError> {
+    fn properties(&mut self, draft: &Draft, paragraph: &Paragraph) -> Result<String, OfficeError> {
         let old = self.old_paragraph(draft.like);
         let mut parts: Vec<(String, String)> = Vec::new();
         if let Some(properties) = old.and_then(|old| old.properties.as_ref()) {
@@ -589,7 +592,7 @@ impl<'a> Patching<'_, 'a> {
         index: usize,
         list: List,
         old: Option<(String, List)>,
-    ) -> Result<String, WordError> {
+    ) -> Result<String, OfficeError> {
         let fits = |number: &String| self.looks.kind(number, list.level) == Some(list.kind);
         if let Some((number, _)) = old.filter(|(number, _)| fits(number)) {
             return Ok(number);
@@ -636,7 +639,7 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    fn push(&mut self, c: char, look: LetterLook<'a>, xml: &mut String) -> Result<(), WordError> {
+    fn push(&mut self, c: char, look: LetterLook<'a>, xml: &mut String) -> Result<(), OfficeError> {
         if self.look != Some(look) {
             let (old, bold, italic) = look;
             let properties = with_emphasis(old, bold, italic)?;
@@ -676,7 +679,7 @@ impl<'a> Run<'a> {
 }
 
 /// The run properties `look` made `bold` and `italic`, or not.
-fn with_emphasis(look: Option<&str>, bold: bool, italic: bool) -> Result<String, WordError> {
+fn with_emphasis(look: Option<&str>, bold: bool, italic: bool) -> Result<String, OfficeError> {
     let look = look.unwrap_or("<w:rPr></w:rPr>");
     let tree = Tree::parse(look)?;
     let is = (tree.is_on(&tree.root, "w:b"), tree.is_on(&tree.root, "w:i"));
@@ -906,7 +909,7 @@ mod tests {
             vec![plain("a\u{0}")],
         ] {
             let refused = saved(&file, blocks.clone()).err();
-            assert_eq!(refused, Some(WordError::Misfit), "{blocks:?}");
+            assert_eq!(refused, Some(OfficeError::Misfit), "{blocks:?}");
         }
     }
 

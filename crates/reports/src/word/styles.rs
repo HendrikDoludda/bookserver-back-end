@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use super::{
-    blocks::{List, ListKind, MAX_LEVEL},
+use super::blocks::{List, ListKind, MAX_LEVEL};
+use crate::office::{
     package::inserted_last,
     xml::{Element, Tree},
-    WordError,
+    OfficeError,
 };
 
 /// Styles build on one another; a file can have them do so in a ring.
@@ -47,7 +47,7 @@ impl Looks {
     pub fn read(
         styles_xml: Option<String>,
         numbering_xml: Option<String>,
-    ) -> Result<Looks, WordError> {
+    ) -> Result<Looks, OfficeError> {
         let mut looks = Looks::default();
         if let Some(xml) = &styles_xml {
             let tree = Tree::parse(xml)?;
@@ -189,7 +189,7 @@ impl Looks {
     }
 
     /// The id of the style for headings of `level`, made if the document has none.
-    pub fn heading_style(&mut self, level: u8) -> Result<String, WordError> {
+    pub fn heading_style(&mut self, level: u8) -> Result<String, OfficeError> {
         // The smallest: a file may define it twice, and a map has no order.
         let known = self
             .styles
@@ -217,7 +217,7 @@ impl Looks {
     }
 
     /// The number of a new list of `kind`, which starts at 1.
-    pub fn new_list(&mut self, kind: ListKind) -> Result<String, WordError> {
+    pub fn new_list(&mut self, kind: ListKind) -> Result<String, OfficeError> {
         let xml = self
             .numbering_xml
             .take()
@@ -227,7 +227,7 @@ impl Looks {
                 .max()
                 .unwrap_or(0)
                 .checked_add(1)
-                .ok_or(WordError::Unreadable)
+                .ok_or(OfficeError::Unreadable)
         };
         let definition = free(&mut self.definitions.keys())?;
         let number = free(&mut self.numbers.keys())?.to_string();

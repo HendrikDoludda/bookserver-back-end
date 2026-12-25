@@ -86,18 +86,6 @@ pub enum KeptKind {
     Other,
 }
 
-/// Why a document can only be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReadOnly {
-    /// Any change breaks its signature.
-    Signed,
-    /// Its author limited what may be changed.
-    Protected,
-    /// It is in the strict variant of the format.
-    Strict,
-}
-
 impl Paragraph {
     /// It with neighbouring pieces of one look joined and empty ones left out, so that two
     /// paragraphs that look the same are equal.

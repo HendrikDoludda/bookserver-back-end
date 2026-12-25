@@ -1,0 +1,390 @@
+//! Excel files of a reports library: one sheet read as it is opened, and changed cells saved into
+//! the file. Nothing of their contents is in the database.
+
+use std::{fs::File, path::Path, sync::Arc};
+
+use crate::{
+    api_models::{EditedWorkbook, ReportWorkbook, SheetQuery},
+    documents::{entry_of, replace, with_file},
+    excel::{patch, shown::Language, workbook::Workbook},
+    files,
+    office::package::Package,
+    report_errors::ReportError,
+    report_models::ReportKind,
+};
+use bookserver_core::{
+    db::Database,
+    error_types::{AppErrors, DatabaseError},
+    models::WithId,
+};
+
+/// The Excel file `id` with the sheet `query` asks for; 404 `not_found` unless the user `user_id`
+/// sees its library, for a report of another kind, and for a sheet that isn't shown.
+pub async fn read(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+    query: SheetQuery,
+) -> Result<WithId<ReportWorkbook>, AppErrors> {
+    files::on_disk(move || {
+        with_file(&db, user_id, id, ReportKind::Excel, |_, path| {
+            let (mut package, workbook) = open(path)?;
+            answer(&db, user_id, id, (&mut package, &workbook), &query)
+        })
+    })
+    .await
+}
+
+/// Puts the changes of `edited` into the Excel file `id`; refused as [`read`], 409
+/// `report_changed` when the file isn't what the device opened.
+pub async fn save(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+    edited: EditedWorkbook,
+) -> Result<WithId<ReportWorkbook>, AppErrors> {
+    let EditedWorkbook {
+        based_on,
+        changes,
+        sheet,
+        language,
+    } = edited;
+    let query = SheetQuery { sheet, language };
+    files::on_disk(move || {
+        with_file(&db, user_id, id, ReportKind::Excel, |report, path| {
+            if report.revision != based_on {
+                return Err(ReportError::Changed.into());
+            }
+            let (mut package, mut workbook) = open(path)?;
+            if workbook.read_only.is_some() {
+                return Err(ReportError::DocumentReadOnly.into());
+            }
+            // A sheet that isn't there is refused before anything is written.
+            shown_sheet(&workbook, &query)?;
+            let patch = patch::patch(&mut package, &mut workbook, changes)?;
+            if !patch.changes.is_empty() {
+                let write = |file: &mut File| package.write(&patch.changes, file);
+                let says = |package: &mut _| patch::says(package, &patch);
+                replace(&db, id, &report, path, write, says)?;
+            }
+            let (mut package, workbook) = open(path)?;
+            answer(&db, user_id, id, (&mut package, &workbook), &query)
+        })
+    })
+    .await
+}
+
+fn open(path: &Path) -> Result<(Package<File>, Workbook), AppErrors> {
+    let file = File::open(path).map_err(files::disk_error)?;
+    let mut package = Package::open(file)?;
+    let workbook = Workbook::read(&mut package)?;
+    Ok((package, workbook))
+}
+
+/// The number of the sheet asked for.
+fn shown_sheet(workbook: &Workbook, query: &SheetQuery) -> Result<usize, AppErrors> {
+    let sheets = workbook.sheet_names();
+    let first = sheets.first().ok_or(ReportError::DocumentUnreadable)?;
+    let wanted = query.sheet.unwrap_or(first.sheet);
+    match sheets.iter().any(|sheet| sheet.sheet == wanted) {
+        true => Ok(wanted),
+        false => Err(DatabaseError::EntryNotFound.into()),
+    }
+}
+
+fn answer(
+    db: &Database,
+    user_id: i64,
+    id: i64,
+    (package, workbook): (&mut Package<File>, &Workbook),
+    query: &SheetQuery,
+) -> Result<WithId<ReportWorkbook>, AppErrors> {
+    let sheet = shown_sheet(workbook, query)?;
+    let language = Language::of(query.language.as_deref());
+    let view = workbook.view(package, sheet, language)?;
+    let (revision, entry) = entry_of(db, user_id, id)?;
+    Ok(WithId {
+        id,
+        data: ReportWorkbook {
+            entry,
+            revision,
+            read_only: workbook.read_only,
+            sheets: workbook.sheet_names(),
+            sheet: view.ok_or(DatabaseError::EntryNotFound)?,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use axum::Router;
+    use serde_json::{json, Value as Json};
+
+    use super::*;
+    use crate::{
+        excel::{
+            model::{Change, Value},
+            test_files::{self, number, part, view, workbook, zip_of, SHEET},
+        },
+        test_support::{reports_app, ReportFolder},
+        word::test_files::word,
+    };
+    use bookserver_core::{
+        data_models::scan_model::ScanProblem,
+        test_support::{authorized, call, logged_in, restrict},
+    };
+
+    const COSTS: &str = "<row r=\"1\"><c r=\"A1\" s=\"3\"><v>1.5</v></c>\
+        <c r=\"B1\"><f>A1*2</f><v>3</v></c></row>";
+
+    fn put(files: &ReportFolder, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = files.put(relative, "");
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// A library with `Costs.xlsx`: its path and its id.
+    fn costs() -> (ReportFolder, PathBuf, i64) {
+        let files = ReportFolder::new();
+        let path = put(&files, "Costs.xlsx", &workbook(COSTS));
+        assert_eq!(files.scan().added, 1);
+        let id = files.id_of("Costs.xlsx");
+        (files, path, id)
+    }
+
+    async fn open(files: &ReportFolder, id: i64) -> Result<ReportWorkbook, AppErrors> {
+        let query = SheetQuery {
+            sheet: None,
+            language: Some("de".to_string()),
+        };
+        let read = read(Arc::clone(&files.temp.db), files.user, id, query).await?;
+        Ok(read.data)
+    }
+
+    async fn write(
+        files: &ReportFolder,
+        id: i64,
+        based_on: i64,
+        change: Change,
+    ) -> Result<ReportWorkbook, AppErrors> {
+        let edited = EditedWorkbook {
+            based_on,
+            changes: vec![change],
+            sheet: None,
+            language: None,
+        };
+        let saved = save(Arc::clone(&files.temp.db), files.user, id, edited).await?;
+        Ok(saved.data)
+    }
+
+    #[tokio::test]
+    async fn a_workbook_is_opened_and_saved_into_its_file() {
+        let (files, path, id) = costs();
+        let opened = open(&files, id).await.unwrap();
+        assert_eq!(opened.entry.kind, ReportKind::Excel);
+        assert_eq!(opened.entry.title, "Costs");
+        assert_eq!(opened.sheets.len(), 2);
+        assert_eq!(opened.sheet.cells[0].shown.as_deref(), Some("1,50 €"));
+
+        let saved = write(&files, id, opened.revision, number("A1", 2.0))
+            .await
+            .unwrap();
+        assert_eq!(saved.revision, opened.revision + 1);
+        assert_eq!(saved.sheet.cells[0].shown.as_deref(), Some("2.00 €"));
+        assert!(saved.sheet.cells[1].outdated);
+        let on_disk = view(&fs::read(&path).unwrap(), 0, Language::English);
+        assert_eq!(on_disk, saved.sheet);
+        assert_eq!(files.names(), ["Costs.xlsx"], "nothing left beside it");
+        let scan = files.scan();
+        assert_eq!((scan.updated, scan.unchanged), (0, 1), "its own write");
+        write(&files, id, saved.revision, number("A1", 3.0))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn saving_nothing_new_leaves_the_file_alone() {
+        let (files, path, id) = costs();
+        let before = fs::read(&path).unwrap();
+        let saved = write(&files, id, 0, number("A1", 1.5)).await.unwrap();
+        assert_eq!(saved.revision, 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_since_it_was_opened_is_never_overwritten() {
+        let (files, path, id) = costs();
+        let theirs = workbook(&COSTS.replace("1.5", "7"));
+        fs::write(&path, &theirs).unwrap();
+        let refused = write(&files, id, 0, number("A1", 2.0)).await.unwrap_err();
+        assert_eq!(refused.module::<ReportError>(), Some(&ReportError::Changed));
+        assert_eq!(fs::read(&path).unwrap(), theirs);
+        assert_eq!(open(&files, id).await.unwrap().revision, 1);
+    }
+
+    #[tokio::test]
+    async fn refused_changes_write_nothing() {
+        let (files, path, id) = costs();
+        let before = fs::read(&path).unwrap();
+        let bad = test_files::formula("A1", "SUM(");
+        let refused = write(&files, id, 0, bad).await.unwrap_err();
+        assert_eq!(
+            refused.module::<ReportError>(),
+            Some(&ReportError::FormulaInvalid)
+        );
+        let error = Change {
+            value: Some(Value::Error {
+                error: "#N/A".to_string(),
+            }),
+            ..number("A1", 0.0)
+        };
+        let refused = write(&files, id, 0, error).await.unwrap_err();
+        assert!(matches!(refused, AppErrors::InvalidRequest));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(files.report(id).revision, 0);
+
+        let signed = test_files::workbook_with(&[("_xmlsignatures/a.xml", "")]);
+        fs::write(&path, &signed).unwrap();
+        let revision = open(&files, id).await.unwrap().revision;
+        let refused = write(&files, id, revision, number("A1", 2.0)).await;
+        assert_eq!(
+            refused.unwrap_err().module::<ReportError>(),
+            Some(&ReportError::DocumentReadOnly)
+        );
+        assert_eq!(fs::read(&path).unwrap(), signed);
+    }
+
+    #[tokio::test]
+    async fn a_scan_takes_excel_files_and_names_those_it_cant_read() {
+        let files = ReportFolder::new();
+        put(&files, "Notes/Costs.XLSX", &workbook(COSTS));
+        put(&files, "Broken.xlsx", b"\xd0\xcf\x11\xe0");
+        put(&files, "Letter.xlsx", &word(""));
+        put(&files, "Sums.docx", &workbook(""));
+        put(&files, "Zip.xlsx", &zip_of(&[("mimetype", b"x")]));
+        for ignored in ["~$Costs.xlsx", "Macros.xlsm", "Old.xls"] {
+            put(&files, ignored, b"x");
+        }
+        let report = files.scan();
+        assert_eq!(report.added, 1);
+        let mut failures: Vec<_> = report
+            .failures
+            .iter()
+            .map(|failure| (failure.relative_path.as_str(), failure.error_key))
+            .collect();
+        failures.sort_by_key(|(path, _)| *path);
+        let unreadable = ScanProblem::DocumentUnreadable;
+        assert_eq!(
+            failures,
+            [
+                ("Broken.xlsx", unreadable),
+                ("Letter.xlsx", unreadable),
+                ("Sums.docx", unreadable),
+                ("Zip.xlsx", unreadable),
+            ]
+        );
+    }
+
+    async fn send(
+        app: &Router,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Json>,
+    ) -> (u16, Json) {
+        let request = authorized(method, &format!("/api/v1/reports{path}"), token, body);
+        let (status, _, body) = call(app, request).await;
+        let body = serde_json::from_slice(&body).unwrap_or(Json::Null);
+        (status.as_u16(), body)
+    }
+
+    #[tokio::test]
+    async fn the_routes_make_open_save_rename_and_delete_a_workbook() {
+        let files = ReportFolder::new();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let new = json!({ "title": "Costs", "kind": "excel" });
+        let (status, made) = send(&app, &token, "POST", "/libraries/1/items", Some(new)).await;
+        assert_eq!((status, &made["kind"]), (201, &json!("excel")));
+        assert_eq!(made["file"], "Costs.xlsx");
+        let one = format!("/{}", made["id"]);
+        let book = format!("{one}/workbook");
+
+        let (status, opened) = send(&app, &token, "GET", &book, None).await;
+        assert_eq!(status, 200, "{opened}");
+        assert_eq!(opened["sheets"], json!([{ "sheet": 0, "name": "Sheet1" }]));
+        assert_eq!(opened["sheet"]["cells"], json!([]));
+
+        let edited = json!({ "based_on": opened["revision"], "language": "de", "changes": [
+            { "sheet": 0, "cell": "A1", "value": { "type": "date", "date": "2026-12-24" } },
+            { "sheet": 0, "cell": "B1", "value": { "type": "number", "number": 0.5, "percent": true },
+              "bold": true, "italic": null },
+            { "sheet": 0, "cell": "C1", "value": { "type": "formula", "formula": "B1*2" } },
+            { "sheet": 0, "cell": "D1", "value": { "type": "text", "text": "=1+1" } },
+        ] });
+        let (status, saved) = send(&app, &token, "PUT", &book, Some(edited.clone())).await;
+        assert_eq!(status, 200, "{saved}");
+        let cells = &saved["sheet"]["cells"];
+        assert_eq!(cells[0]["shown"], "24.12.2026");
+        assert_eq!(
+            cells[0]["value"],
+            json!({ "type": "date", "date": "2026-12-24" })
+        );
+        assert_eq!(cells[1]["shown"], "50%");
+        let look = cells[1]["look"].as_u64().unwrap() as usize;
+        assert_eq!(saved["sheet"]["looks"][look]["bold"], true);
+        assert_eq!(cells[2]["outdated"], true);
+        assert_eq!(
+            cells[3]["value"],
+            json!({ "type": "text", "text": "=1+1" }),
+            "a text is never taken for a formula"
+        );
+        let file = fs::read(files.root.join("Costs.xlsx")).unwrap();
+        let sheet = String::from_utf8(part(&file, SHEET)).unwrap();
+        assert!(sheet.contains("<f>B1*2</f>"), "{sheet}");
+
+        let (status, late) = send(&app, &token, "PUT", &book, Some(edited)).await;
+        assert_eq!((status, &late["error"]), (409, &json!("report_changed")));
+        let bad = json!({ "based_on": saved["revision"], "changes": [
+            { "sheet": 0, "cell": "A1", "value": { "type": "formula", "formula": "1+" } },
+        ] });
+        let (status, bad) = send(&app, &token, "PUT", &book, Some(bad)).await;
+        assert_eq!((status, &bad["error"]), (400, &json!("formula_invalid")));
+
+        let none = format!("{book}?sheet=5");
+        assert_eq!(send(&app, &token, "GET", &none, None).await.0, 404);
+        let blocks = format!("{one}/document");
+        assert_eq!(send(&app, &token, "GET", &blocks, None).await.0, 404);
+        let (status, answer) = send(&app, &token, "GET", &one, None).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (409, &json!("report_is_document"))
+        );
+
+        let title = Some(json!({ "title": "Sums" }));
+        let (_, renamed) = send(&app, &token, "PATCH", &one, title).await;
+        assert_eq!(renamed["file"], "Sums.xlsx");
+        assert_eq!(send(&app, &token, "DELETE", &one, None).await.0, 204);
+        assert!(files.names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_who_sees_the_library_opens_or_saves_and_only_an_excel_file() {
+        let (files, path, id) = costs();
+        put(&files, "Letter.docx", &word(""));
+        files.scan();
+        let letter = files.id_of("Letter.docx");
+        let before = fs::read(&path).unwrap();
+        let is_missing = |refused: AppErrors| {
+            matches!(refused, AppErrors::Database(DatabaseError::EntryNotFound))
+        };
+        assert!(is_missing(open(&files, letter).await.unwrap_err()));
+        restrict(&files.temp, "writer", &[]);
+        assert!(is_missing(open(&files, id).await.unwrap_err()));
+        let refused = write(&files, id, 0, number("A1", 2.0)).await;
+        assert!(is_missing(refused.unwrap_err()));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}

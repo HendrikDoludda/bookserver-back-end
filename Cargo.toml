@@ -55,6 +55,8 @@ pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfi
 image = { version = "0.25.10", default-features = false }
 # Only the formats a page can be (`page_media_type`), so no other parser runs on a book's files.
 imagesize = { version = "0.15.0", default-features = false, features = ["jpeg", "png", "webp"] }
+# What a spreadsheet's number shows as, by its format code.
+ssfmt = { version = "0.1.2", default-features = false }
 zip = "9.9.0"
 quick-xml = "0.41.0"
 percent-encoding = "2.3.2"
