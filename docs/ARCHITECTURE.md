@@ -79,9 +79,11 @@
 
 ### Reports: `crates/reports` (`bookserver_reports`)
 - `crates/reports/src/reports_module.rs` — reports' `Module`: the `reports` library type, its routes, its migrations, its scanner, its refusal to give up a library that holds reports, and what becomes of the reports of a directory being removed.
-- `crates/reports/src/report_models.rs` — `Report`, `Op` (what came of an edit, as stored and sent) and `LogEntry`; `api_models.rs` — what its routes read and answer; `report_errors.rs` — `ReportError`.
+- `crates/reports/src/report_models.rs` — `Report`, `ReportKind`, `Op` (what came of an edit, as stored and sent) and `LogEntry`; `api_models.rs` — what its routes read and answer; `report_errors.rs` — `ReportError`.
 - `crates/reports/src/lines.rs` — `Lines`: a report's lines in memory and what each edit does to them, two devices' clashes included; no database in it. `text_file.rs` — a text file's bytes as lines and back, and a change made to it from outside as edits (`merge`).
 - `crates/reports/src/files.rs` — reports' files: making, reading, writing, renaming and deleting one, and taking its changes in; `file_writer.rs` — the task that writes edits into them (`WaitingFiles`); `scanner/report_scanner.rs` — reports' scanner.
+- `crates/reports/src/documents.rs` — opening and saving a Word document.
+- `crates/reports/src/word/` — a `.docx` as blocks and back, no database in it: `blocks.rs` (what the app edits), `package.rs` (the zip and its parts), `xml.rs` (a part's elements with their byte ranges), `styles.rs` (headings and lists), `document.rs` (reading), `patch.rs` (writing the changed paragraphs), `template.rs` (a new document).
 - `crates/reports/src/database_related_scripts/` — `report_rows.rs` (`Report`'s traits) and `db_reports.rs` (the lines and the log).
 - `crates/reports/src/routes/` — `api_caller.rs` (the handlers), `reports.rs` (a library's reports, who may read and who may manage one, a batch of edits, the history and the limits) and `live.rs` (`OpenReports` and a report's event stream).
 - `crates/reports/src/test_support.rs` — reports' test fixtures, `replay` of a log and `ReportFolder`, a library with a folder on the disk, among them.
@@ -137,8 +139,12 @@
 - A report's event stream ends without `deleted` once its caller no longer sees the library: on `deleted` a device drops its copy, unsent edits with it.
 - An account's reports outlive it: `created_by` goes `NULL`, and only admins manage them from then on.
 - Every change to a report wakes its streams and its file's write after the commit (`OpenReports::wake`), even when the device that sent it hangs up: an edit through `reports::change`, a new title or a deletion through `files::on_disk`.
+- A report's kind is its file's ending (`ReportKind`), stored nowhere. A Word document has no lines and no log: its content is in its file alone, the rules below about edits are for Markdown, and those routes answer 409 `report_is_document`.
+- A Word document's `revision` rises with each content of its file the server sees, `file_revision` with it; a save on an older one answers 409 `report_changed`.
+- A save of a Word document replaces only the XML of changed paragraphs and copies every other part as it is; what it wrote is read back, and replaces the file only if it says what was sent (`documents.rs`).
+- A `.docx` is untrusted: its size, a part's unpacked size and the nesting are limited, and a DOCTYPE is refused (`word/package.rs`, `word/xml.rs`).
 - A report's file is read, written, renamed and deleted only while held (`files::hold`), and what was read is stored before it is let go: a write in between would pass for a change from outside.
-- A report's file is replaced only by a rename over it, after its fingerprint was compared with the stored one, and only once a report has an edit it lacks: a file no one edits in the app is never written.
+- A report's file is replaced only through `files.rs`, by a rename over it, after its fingerprint was compared with the stored one, and only once a report has an edit it lacks: a file no one edits in the app is never written.
 - What a file holds is its report at `file_revision`, or `reports_file_lines` where no revision says it; a change from outside is the difference to that, applied through `Lines::apply` as made on `file_revision`, and logged under an id that starts with `file:`.
 - A report whose file lacks edits is never deleted for its file or its directory going: the file is written again, or the report waits for its library's next folder (`files::unplace`).
 - A report a scan found has no creator, so only admins rename or delete it.

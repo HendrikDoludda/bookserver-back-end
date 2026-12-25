@@ -471,6 +471,7 @@ dependencies = [
  "blake3",
  "bookserver_core",
  "futures",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",
@@ -480,6 +481,7 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "zip",
 ]
 
 [[package]]

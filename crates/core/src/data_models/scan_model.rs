@@ -140,6 +140,8 @@ pub enum ScanProblem {
     TextUnreadable,
     /// The text has more lines, longer ones or more bytes than a report may.
     TextTooLarge,
+    /// The file is no Word document, or one with a password, or too large.
+    DocumentUnreadable,
     /// The database didn't store the book; nothing of it was kept.
     StoreFailed,
     /// A library reading the book panicked.
@@ -324,6 +326,7 @@ mod tests {
             ThumbnailFailed,
             TextUnreadable,
             TextTooLarge,
+            DocumentUnreadable,
             StoreFailed,
             Panicked,
             Stalled,
@@ -333,7 +336,7 @@ mod tests {
             match problem {
                 DirectoryMissing | DirectoryUnreadable | FolderUnreadable | FileUnreadable
                 | PictureUnreadable | PictureTooLarge | ThumbnailFailed | TextUnreadable
-                | TextTooLarge | StoreFailed | Panicked | Stalled => {}
+                | TextTooLarge | DocumentUnreadable | StoreFailed | Panicked | Stalled => {}
             }
         }
         every

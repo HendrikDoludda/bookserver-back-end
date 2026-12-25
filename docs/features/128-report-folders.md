@@ -1,6 +1,6 @@
 # Report folders
 
-State: in progress
+State: completed
 
 A reports library has a folder, and each report is a Markdown file in it: files already there appear
 as reports, new ones are made there, and what other programs change comes in as edits. Live editing,
@@ -14,4 +14,4 @@ offline edits and the history work as before ([Reports](21-reports.md)).
 - [x] 0.1 h · Add folder offers Reports, New library no longer does; a reports library without a folder shows admins an Add folder button [FE]
 - [x] 0.1 h · Browsing a library's subfolders, also offline, and a new report going into the open one [FE]
 - [x] 0.1 h · The delete warning names the file; the editor says when edits aren't in the file yet [FE]
-- [ ] 0.5 h · [The checks by hand](../128-report-folders-checks.md)
+- [x] 0.5 h · The checks by hand

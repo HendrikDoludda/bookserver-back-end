@@ -14,7 +14,7 @@ use crate::{
     files::{self, Folder},
     lines::Lines,
     report_errors::ReportError,
-    report_models::{LogEntry, Op, Report, ReportColumns},
+    report_models::{LogEntry, Op, Report, ReportColumns, ReportKind},
     routes::live::OpenReports,
 };
 use bookserver_core::{
@@ -90,13 +90,15 @@ pub async fn reports_of(
 /// A new, empty report of the library `library_id`, made by the user `user_id`; 404 `not_found` as
 /// [`reports_of`], 400 `invalid_name` for a title of no or more than
 /// 200 characters once trimmed, 409 `too_many_reports` past [`MAX_REPORTS`]. In a library with a
-/// folder it is a new file of `inside`, a folder in it by its path (`files::create`).
+/// folder it is a new file of `inside`, a folder in it by its path (`files::create`); 409
+/// `report_needs_folder` for a Word document in one without.
 pub async fn create(
     db: Arc<Database>,
     user_id: i64,
     library_id: i64,
     title: &str,
     inside: Option<&str>,
+    kind: ReportKind,
 ) -> Result<WithId<ReportText>, AppErrors> {
     let title = checked_name(title)?;
     let inside = inside.unwrap_or_default().to_string();
@@ -108,13 +110,16 @@ pub async fn create(
         .await?;
     if let Some(folder) = folder {
         return files::on_disk(move || {
-            let id = files::create(&db, user_id, library_id, &folder, &inside, &title)?;
+            let id = files::create(&db, user_id, library_id, &folder, &inside, &title, kind)?;
             db.read_now(|conn| text(conn, user_id, id, readable(conn, user_id, id)?))
         })
         .await;
     }
     if !inside.is_empty() {
         return Err(DatabaseError::EntryNotFound.into());
+    }
+    if kind != ReportKind::Markdown {
+        return Err(ReportError::NeedsFolder.into());
     }
     let now = unix_now();
     db.transact(move |conn| {
@@ -148,7 +153,7 @@ pub async fn read(
     id: i64,
 ) -> Result<WithId<ReportText>, AppErrors> {
     snapshot(db, move |conn| {
-        let report = readable(conn, user_id, id)?;
+        let report = with_lines(conn, user_id, id)?;
         text(conn, user_id, id, report)
     })
     .await
@@ -226,7 +231,7 @@ fn apply_in(
     now: i64,
 ) -> Result<BatchAnswer, AppErrors> {
     let EditBatch { based_on, ops } = batch;
-    let report = readable(conn, user_id, id)?;
+    let report = with_lines(conn, user_id, id)?;
     let start = report.revision;
     if !(0..=start).contains(&based_on) {
         return Err(AppErrors::InvalidRequest);
@@ -299,7 +304,7 @@ pub(crate) fn news(
 /// scan found it, while the log goes back that far; 404 `not_found` as [`read`].
 pub async fn versions(db: Arc<Database>, user_id: i64, id: i64) -> Result<Vec<Version>, AppErrors> {
     db.read(move |conn| {
-        let report = readable(conn, user_id, id)?;
+        let report = with_lines(conn, user_id, id)?;
         let mut versions = db_reports::versions(conn, id, VERSION_GAP, MAX_VERSIONS)?;
         if report.history_start == 0 && db_reports::has_history_start(conn, id)? {
             versions.push(Version {
@@ -321,7 +326,7 @@ pub async fn version(
     revision: i64,
 ) -> Result<VersionText, AppErrors> {
     snapshot(db, move |conn| {
-        known_revision(&readable(conn, user_id, id)?, revision)?;
+        known_revision(&with_lines(conn, user_id, id)?, revision)?;
         Ok(VersionText {
             revision,
             lines: db_reports::lines_at(conn, id, revision)?.shown(),
@@ -341,7 +346,7 @@ pub async fn restore(
 ) -> Result<WithId<ReportText>, AppErrors> {
     let now = unix_now();
     change(db, open, id, move |conn| {
-        let report = readable(conn, user_id, id)?;
+        let report = with_lines(conn, user_id, id)?;
         known_revision(&report, revision)?;
         let target = db_reports::lines_at(conn, id, revision)?.shown();
         let mut lines = db_reports::lines(conn, id)?;
@@ -476,6 +481,16 @@ pub(crate) fn readable(conn: &Connection, user_id: i64, id: i64) -> Result<Repor
     }
 }
 
+/// [`readable`], for what works on a report's lines; 409 `report_is_document` for a Word document,
+/// which has none: an app that doesn't know them would show it empty.
+pub(crate) fn with_lines(conn: &Connection, user_id: i64, id: i64) -> Result<Report, AppErrors> {
+    let report = readable(conn, user_id, id)?;
+    match report.kind() {
+        ReportKind::Markdown => Ok(report),
+        ReportKind::Word => Err(ReportError::IsDocument.into()),
+    }
+}
+
 /// Refuses a change only the report's creator and admins make: renaming or deleting it.
 fn manageable(conn: &Connection, user_id: i64, id: i64) -> Result<(), AppErrors> {
     let report = readable(conn, user_id, id)?;
@@ -485,7 +500,11 @@ fn manageable(conn: &Connection, user_id: i64, id: i64) -> Result<(), AppErrors>
     }
 }
 
-fn may_manage(conn: &Connection, user_id: i64, report: &Report) -> Result<bool, DatabaseError> {
+pub(crate) fn may_manage(
+    conn: &Connection,
+    user_id: i64,
+    report: &Report,
+) -> Result<bool, DatabaseError> {
     Ok(report.created_by == Some(user_id) || is_admin(conn, user_id)?)
 }
 
@@ -504,7 +523,7 @@ fn check_library(conn: &Connection, library_id: i64) -> Result<(), DatabaseError
 }
 
 /// `report` as the caller is shown it.
-fn entry(
+pub(crate) fn entry(
     conn: &Connection,
     report: Report,
     can_manage: bool,
@@ -549,9 +568,16 @@ mod tests {
             .db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
-        let created = create(Arc::clone(&temp.db), user, LIBRARY, " Trip ", None)
-            .await
-            .unwrap();
+        let created = create(
+            Arc::clone(&temp.db),
+            user,
+            LIBRARY,
+            " Trip ",
+            None,
+            ReportKind::Markdown,
+        )
+        .await
+        .unwrap();
         assert_eq!(created.data.entry.title, "Trip");
         (user, created.id)
     }
@@ -764,7 +790,10 @@ mod tests {
         assert_eq!(module_error(&refused), Some(&ReportError::Full));
         assert_eq!(texts(&temp, user, id).await.len(), MAX_LINES);
 
-        let heavy = create(db(), user, LIBRARY, "Heavy", None).await.unwrap().id;
+        let heavy = create(db(), user, LIBRARY, "Heavy", None, ReportKind::Markdown)
+            .await
+            .unwrap()
+            .id;
         let text = "x".repeat(MAX_LINE_CHARS);
         let fitting = MAX_BYTES / (MAX_LINE_CHARS + 1);
         apply(
@@ -888,11 +917,26 @@ mod tests {
                 Ok(insert_reports_library(conn, "Work"))
             })
             .unwrap();
-        let refused = create(Arc::clone(&temp.db), user, LIBRARY, "One more", None).await;
+        let refused = create(
+            Arc::clone(&temp.db),
+            user,
+            LIBRARY,
+            "One more",
+            None,
+            ReportKind::Markdown,
+        )
+        .await;
         assert_eq!(module_error(&refused), Some(&ReportError::TooManyReports));
-        create(Arc::clone(&temp.db), user, other, "Mine", None)
-            .await
-            .unwrap();
+        create(
+            Arc::clone(&temp.db),
+            user,
+            other,
+            "Mine",
+            None,
+            ReportKind::Markdown,
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -900,7 +944,7 @@ mod tests {
         let temp = reports_database();
         let (user, first) = report(&temp).await;
         let db = || Arc::clone(&temp.db);
-        let second = create(db(), user, LIBRARY, "Second", None)
+        let second = create(db(), user, LIBRARY, "Second", None, ReportKind::Markdown)
             .await
             .unwrap()
             .id;

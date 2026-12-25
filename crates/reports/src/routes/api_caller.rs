@@ -13,9 +13,10 @@ use futures::StreamExt;
 
 use crate::{
     api_models::{
-        BatchAnswer, EditBatch, EventsQuery, NewReport, ReportEntry, ReportText, ReportTitle,
-        Restoration, Version, VersionText,
+        BatchAnswer, EditBatch, EditedDocument, EventsQuery, NewReport, ReportDocument,
+        ReportEntry, ReportText, ReportTitle, Restoration, Version, VersionText,
     },
+    documents,
     routes::{
         live::{self, OpenReports, ReportEvent},
         reports,
@@ -41,29 +42,59 @@ pub async fn get_library_reports(
     Ok(Json(reports::reports_of(db, user_id, id).await?))
 }
 
-/// `POST /api/v1/reports/libraries/{id}/items` with `{"title", "folder"?}`: 201 with the library's new, empty
+/// `POST /api/v1/reports/libraries/{id}/items` with `{"title", "folder"?, "kind"?}`: 201 with the library's new, empty
 /// report; 404 as [`get_library_reports`], 400 `invalid_name` for a title of no or more than 200 characters once trimmed, 409
 /// `too_many_reports` for a library with 10,000. In a library with a folder it is a new file there,
 /// or in `folder` inside it: 404 for a folder that isn't there, 400 `report_name_invalid` for a
 /// title no file can have, 409 `report_name_taken` or `folder_not_writable`, 503
-/// `directory_unavailable`, 507 `insufficient_storage`.
+/// `directory_unavailable`, 507 `insufficient_storage`. `kind` is `markdown` when left out, or
+/// `word`: 409 `report_needs_folder` for one in a library without a folder.
 pub async fn create_report(
     LibraryReader { user_id, id }: LibraryReader,
     State(db): State<Arc<Database>>,
     JsonBody(body): JsonBody<NewReport>,
 ) -> Result<(StatusCode, Json<WithId<ReportText>>), AppErrors> {
-    let created = reports::create(db, user_id, id, &body.title, body.folder.as_deref()).await?;
+    let folder = body.folder.as_deref();
+    let created = reports::create(db, user_id, id, &body.title, folder, body.kind).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 /// `GET /api/v1/reports/{id}`: the report with its lines and their revision; 404 `not_found` for
-/// one in a library the caller doesn't see, as on every route below.
+/// one in a library the caller doesn't see, as on every route below. 409 `report_is_document` for a
+/// Word document, as on the routes of edits, events and versions.
 pub async fn get_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
     PathParams(id): PathParams<i64>,
 ) -> Result<Json<WithId<ReportText>>, AppErrors> {
     Ok(Json(reports::read(db, session.0.user_id, id).await?))
+}
+
+/// `GET /api/v1/reports/{id}/document`: the Word document read from its file, as blocks, with its
+/// revision and why it is `read_only`, if it is; 404 `not_found` for a Markdown report. 409
+/// `document_unreadable` or `document_too_large`, 503 `directory_unavailable`.
+pub async fn get_document(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<WithId<ReportDocument>>, AppErrors> {
+    Ok(Json(documents::read(db, session.0.user_id, id).await?))
+}
+
+/// `PUT /api/v1/reports/{id}/document` with `{"based_on", "blocks"}`: the document with those
+/// blocks in its file, answered as [`get_document`] does. 409 `report_changed` when the file is no
+/// longer as it was at the revision `based_on`, `document_read_only`, or `document_not_saved` when
+/// the new file didn't read back as it was sent; 400 `invalid_request` for blocks that can't come
+/// from this document. Nothing is written then.
+pub async fn save_document(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(edited): JsonBody<EditedDocument>,
+) -> Result<Json<WithId<ReportDocument>>, AppErrors> {
+    Ok(Json(
+        documents::save(db, session.0.user_id, id, edited).await?,
+    ))
 }
 
 /// `PATCH /api/v1/reports/{id}` with `{"title"}`: the renamed report; 400 `invalid_name` as on

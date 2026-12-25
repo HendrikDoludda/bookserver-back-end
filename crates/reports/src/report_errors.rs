@@ -25,6 +25,20 @@ pub enum ReportError {
     FolderUnavailable,
     #[error("The drive has no room for the file")]
     NoRoom,
+    #[error("The report is a Word document, not lines of text")]
+    IsDocument,
+    #[error("A Word document needs a folder to lie in")]
+    NeedsFolder,
+    #[error("The file was changed since it was opened")]
+    Changed,
+    #[error("The file is no Word document the server can read")]
+    DocumentUnreadable,
+    #[error("The document is larger than the server reads")]
+    DocumentTooLarge,
+    #[error("The document can only be read")]
+    DocumentReadOnly,
+    #[error("The changed document didn't read back as it was sent")]
+    DocumentNotSaved,
 }
 
 impl ModuleError for ReportError {
@@ -43,6 +57,13 @@ impl ModuleError for ReportError {
                 (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
             }
             ReportError::NoRoom => (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage"),
+            ReportError::IsDocument => (StatusCode::CONFLICT, "report_is_document"),
+            ReportError::NeedsFolder => (StatusCode::CONFLICT, "report_needs_folder"),
+            ReportError::Changed => (StatusCode::CONFLICT, "report_changed"),
+            ReportError::DocumentUnreadable => (StatusCode::CONFLICT, "document_unreadable"),
+            ReportError::DocumentTooLarge => (StatusCode::CONFLICT, "document_too_large"),
+            ReportError::DocumentReadOnly => (StatusCode::CONFLICT, "document_read_only"),
+            ReportError::DocumentNotSaved => (StatusCode::CONFLICT, "document_not_saved"),
         }
     }
 }
@@ -99,6 +120,41 @@ pub fn client_error_cases() -> Vec<(
             ReportError::NoRoom.into(),
             StatusCode::INSUFFICIENT_STORAGE,
             "insufficient_storage",
+        ),
+        (
+            ReportError::IsDocument.into(),
+            StatusCode::CONFLICT,
+            "report_is_document",
+        ),
+        (
+            ReportError::NeedsFolder.into(),
+            StatusCode::CONFLICT,
+            "report_needs_folder",
+        ),
+        (
+            ReportError::Changed.into(),
+            StatusCode::CONFLICT,
+            "report_changed",
+        ),
+        (
+            ReportError::DocumentUnreadable.into(),
+            StatusCode::CONFLICT,
+            "document_unreadable",
+        ),
+        (
+            ReportError::DocumentTooLarge.into(),
+            StatusCode::CONFLICT,
+            "document_too_large",
+        ),
+        (
+            ReportError::DocumentReadOnly.into(),
+            StatusCode::CONFLICT,
+            "document_read_only",
+        ),
+        (
+            ReportError::DocumentNotSaved.into(),
+            StatusCode::CONFLICT,
+            "document_not_saved",
         ),
     ]
 }

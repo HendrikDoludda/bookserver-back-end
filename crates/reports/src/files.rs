@@ -6,7 +6,7 @@
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Condvar, LazyLock, Mutex, PoisonError},
     time::SystemTime,
@@ -21,9 +21,10 @@ use crate::{
     database_related_scripts::db_reports,
     lines::Lines,
     report_errors::ReportError,
-    report_models::{FileState, LogEntry, Op, Report, ReportColumns, TextForm},
+    report_models::{FileState, LogEntry, Op, Report, ReportColumns, ReportKind, TextForm},
     routes::reports::{self, unix_now, MAX_REPORTS},
     text_file::{self, Text, MAX_FILE_BYTES},
+    word::{package::Package, template},
 };
 use bookserver_core::{
     data_models::scan_model::ScanProblem,
@@ -40,8 +41,11 @@ use bookserver_core::{
     },
 };
 
-/// The ending of a file the app makes.
+/// The ending of a file made for a report that had none.
 const EXTENSION: &str = "md";
+
+/// The largest Word file read: pictures make one large, and each save writes all of it.
+const MAX_DOCUMENT_BYTES: u64 = 100 * 1024 * 1024;
 
 /// The start of the name a text is written under before it takes its file's place: hidden, so
 /// neither the scan nor the watcher reads it.
@@ -49,13 +53,7 @@ pub const STAGING_PREFIX: &str = ".bookserver-report-";
 
 /// Whether the file at `path` is a report, by its name.
 pub fn is_report(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["md", "markdown"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
+    ReportKind::of(path).is_some()
 }
 
 /// A report's title: its file's name without the ending.
@@ -143,7 +141,13 @@ pub struct Found {
     pub state: FileState,
     /// Unix seconds.
     pub modified: i64,
-    pub text: Text,
+    pub contents: Contents,
+}
+
+pub enum Contents {
+    Text(Text),
+    /// A Word document, which stays in its file alone.
+    Document,
 }
 
 /// Reads the file at `path`.
@@ -152,9 +156,27 @@ pub fn read(path: &Path) -> Result<Found, ScanProblem> {
         warn!("{path:?} can't be read: {error}");
         ScanProblem::FileUnreadable
     };
-    let file = File::open(path).map_err(unreadable)?;
+    let mut file = File::open(path).map_err(unreadable)?;
     // Taken before the file is read: a change while it is read then shows at the next look.
     let metadata = file.metadata().map_err(unreadable)?;
+    let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let modified = convert_system_time_to_unix_time(modified);
+    if ReportKind::of(path) == Some(ReportKind::Word) {
+        if metadata.len() > MAX_DOCUMENT_BYTES {
+            return Err(ScanProblem::DocumentUnreadable);
+        }
+        let hash = hash_of_file(&file).map_err(unreadable)?;
+        file.rewind().map_err(unreadable)?;
+        Package::open(file).map_err(|_| ScanProblem::DocumentUnreadable)?;
+        return Ok(Found {
+            state: FileState {
+                fingerprint: Some(fingerprint(&metadata)?),
+                hash: Some(hash),
+            },
+            modified,
+            contents: Contents::Document,
+        });
+    }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -162,23 +184,33 @@ pub fn read(path: &Path) -> Result<Found, ScanProblem> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(ScanProblem::TextTooLarge);
     }
-    let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     Ok(Found {
         state: FileState {
             fingerprint: Some(fingerprint(&metadata)?),
             hash: Some(hash_of(&bytes)),
         },
-        modified: convert_system_time_to_unix_time(modified),
-        text: Text::read(&bytes)?,
+        modified,
+        contents: Contents::Text(Text::read(&bytes)?),
     })
 }
 
-fn fingerprint(metadata: &fs::Metadata) -> Result<String, ScanProblem> {
+pub(crate) fn fingerprint(metadata: &fs::Metadata) -> Result<String, ScanProblem> {
     file_fingerprint(metadata).ok_or(ScanProblem::FileUnreadable)
 }
 
 fn hash_of(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+
+/// The hash of the file at `path`, which can be larger than one wants in memory.
+pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
+    hash_of_file(&File::open(path)?)
+}
+
+fn hash_of_file(mut file: &File) -> io::Result<String> {
+    let mut hasher = blake3::Hasher::new();
+    io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 /// Whether the disk has the entry `path`, spelled so: a drive that ignores case also finds a file
@@ -194,6 +226,10 @@ pub fn import(
     path: &str,
     found: &Found,
 ) -> Result<i64, AppErrors> {
+    let text = match &found.contents {
+        Contents::Text(text) => Some(text),
+        Contents::Document => None,
+    };
     let report = Report {
         library_id: library_of(conn, directory_id)?,
         title: title_of(Path::new(path)),
@@ -202,13 +238,16 @@ pub fn import(
         directory_id: Some(directory_id),
         file_path: Some(path.to_string()),
         file: found.state.clone(),
-        form: found.text.form,
+        form: text.map(|text| text.form).unwrap_or_default(),
         ..Report::default()
     };
     let id = Database::insert_with_connection(conn, &report)?;
+    let Some(text) = text else {
+        return Ok(id);
+    };
     let mut lines = Lines::default();
     let mut above = None;
-    for text in &found.text.lines {
+    for text in &text.lines {
         let line = Uuid::new_v4().to_string();
         let insert = Op::Insert {
             after: above.replace(line.clone()),
@@ -244,6 +283,10 @@ pub fn take_in(conn: &Connection, id: i64, found: &Found) -> Result<bool, AppErr
         )?;
         return Ok(false);
     }
+    let Contents::Text(text) = &found.contents else {
+        store_document(conn, id, &found.state, report.revision + 1)?;
+        return Ok(true);
+    };
     if let Some((hash, revision)) = &report.pending {
         if found.state.hash.as_ref() == Some(hash) {
             settle(conn, id, &found.state, *revision)?;
@@ -251,9 +294,9 @@ pub fn take_in(conn: &Connection, id: i64, found: &Found) -> Result<bool, AppErr
         }
     }
     let mut lines = db_reports::lines(conn, id)?;
-    if found.text.says(&lines.shown()) {
+    if text.says(&lines.shown()) {
         settle(conn, id, &found.state, report.revision)?;
-        store_form(conn, id, found.text.form)?;
+        store_form(conn, id, text.form)?;
         return Ok(false);
     }
     let known = db_reports::file_lines(conn, id)?;
@@ -268,7 +311,7 @@ pub fn take_in(conn: &Connection, id: i64, found: &Found) -> Result<bool, AppErr
     let merged = text_file::merge(
         &mut lines,
         &base,
-        &found.text.lines,
+        &text.lines,
         report.file_revision,
         report.revision,
     )
@@ -300,7 +343,7 @@ pub fn take_in(conn: &Connection, id: i64, found: &Found) -> Result<bool, AppErr
             ],
         )?;
     }
-    store_form(conn, id, found.text.form)?;
+    store_form(conn, id, text.form)?;
     Ok(revision > before)
 }
 
@@ -322,6 +365,25 @@ fn settle(
             (ReportColumns::PendingHash, &None::<String>),
             (ReportColumns::PendingRevision, &None::<i64>),
             (ReportColumns::FileFailed, &false),
+        ],
+    )
+}
+
+/// The Word file of the report `id` is as `state`, its contents the `revision`th the server knows:
+/// the number a device names when it saves what it opened.
+pub(crate) fn store_document(
+    conn: &Connection,
+    id: i64,
+    state: &FileState,
+    revision: i64,
+) -> Result<(), DatabaseError> {
+    settle(conn, id, state, revision)?;
+    update(
+        conn,
+        id,
+        &[
+            (ReportColumns::Revision, &revision),
+            (ReportColumns::UpdatedAt, &unix_now()),
         ],
     )
 }
@@ -411,7 +473,7 @@ impl Folder {
 
     /// Refuses a folder that is gone, or empty though it held files: an unplugged drive's mount
     /// point, where a write would land on the disk beneath it.
-    fn check(&self) -> Result<(), ReportError> {
+    pub(crate) fn check(&self) -> Result<(), ReportError> {
         let there = fs::symlink_metadata(&self.root).is_ok_and(|metadata| metadata.is_dir());
         if there && (!self.has_files || holds_anything(&self.root)) {
             Ok(())
@@ -421,7 +483,7 @@ impl Folder {
     }
 
     /// Refuses `folder` unless it is one inside this, once every symlink is resolved.
-    fn check_inside(&self, folder: &Path) -> Result<(), ReportError> {
+    pub(crate) fn check_inside(&self, folder: &Path) -> Result<(), ReportError> {
         let real = fs::canonicalize(folder).map_err(disk_error)?;
         if real.starts_with(&self.root) && real.is_dir() {
             Ok(())
@@ -431,7 +493,7 @@ impl Folder {
     }
 }
 
-fn disk_error(error: io::Error) -> ReportError {
+pub(crate) fn disk_error(error: io::Error) -> ReportError {
     match error.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
             ReportError::FolderNotWritable
@@ -562,19 +624,46 @@ fn put(
         fs::create_dir_all(parent).map_err(disk_error)?;
     }
     folder.check_inside(parent)?;
-    let staging = parent.join(format!("{STAGING_PREFIX}{id}"));
-    let placed = stage(&staging, path, &bytes).and_then(|state| {
+    let known = report.file.fingerprint.as_deref();
+    let write = |file: &mut File| file.write_all(&bytes);
+    let placed = replace(id, path, known, write, |_| {
         db.setup_new_transaction(|conn| {
             let pending = [
                 (ReportColumns::PendingHash, &hash as &dyn ToSql),
                 (ReportColumns::PendingRevision, &revision),
             ];
             Ok(update(conn, id, &pending)?)
-        })?;
+        })
+    })?;
+    let Some(fingerprint) = placed else {
+        return Ok(false);
+    };
+    let state = FileState {
+        fingerprint: Some(fingerprint),
+        hash: Some(hash),
+    };
+    db.setup_new_transaction(|conn| Ok(settle(conn, id, &state, revision)?))?;
+    Ok(true)
+}
+
+/// Puts what `write` writes in the place of the file of the report `id` at `path`, in one step:
+/// whoever reads it finds the old file or the new one, whole. `ready` gets the new file before, and
+/// may refuse it. Answers its fingerprint; `None`, with nothing replaced, when the file at `path`
+/// no longer has the fingerprint `known` — `None` for a file that isn't there yet.
+pub(crate) fn replace(
+    id: i64,
+    path: &Path,
+    known: Option<&str>,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    ready: impl FnOnce(&Path) -> Result<(), AppErrors>,
+) -> Result<Option<String>, AppErrors> {
+    let staging = path.with_file_name(format!("{STAGING_PREFIX}{id}"));
+    let placed = stage(&staging, path, write).and_then(|state| {
+        ready(&staging)?;
         // The last look before the file is replaced.
         let as_known = match fs::symlink_metadata(path) {
-            Ok(metadata) => file_fingerprint(&metadata) == report.file.fingerprint,
-            Err(error) => is_new && error.kind() == io::ErrorKind::NotFound,
+            Ok(metadata) => file_fingerprint(&metadata).as_deref() == known,
+            Err(error) => known.is_none() && error.kind() == io::ErrorKind::NotFound,
         };
         if !as_known {
             return Ok(None);
@@ -582,25 +671,19 @@ fn put(
         rename_over(&staging, path).map_err(disk_error)?;
         Ok(Some(state))
     });
-    match placed {
-        Ok(Some(fingerprint)) => {
-            let state = FileState {
-                fingerprint: Some(fingerprint),
-                hash: Some(hash),
-            };
-            db.setup_new_transaction(|conn| Ok(settle(conn, id, &state, revision)?))?;
-            Ok(true)
-        }
-        not_placed => {
-            let _ = fs::remove_file(&staging);
-            not_placed.map(|_| false)
-        }
+    if !matches!(placed, Ok(Some(_))) {
+        let _ = fs::remove_file(&staging);
     }
+    placed
 }
 
-/// Writes `bytes` to `staging`, durably and with the permissions of the file at `path`; answers its
+/// Has `write` fill `staging`, durably and with the permissions of the file at `path`; answers its
 /// fingerprint, which it keeps once renamed.
-fn stage(staging: &Path, path: &Path, bytes: &[u8]) -> Result<String, AppErrors> {
+fn stage(
+    staging: &Path,
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<String, AppErrors> {
     // Left by a crash, or put there as a link to somewhere else.
     match fs::remove_file(staging) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -608,12 +691,12 @@ fn stage(staging: &Path, path: &Path, bytes: &[u8]) -> Result<String, AppErrors>
         }
         _ => {}
     }
-    let write = || -> io::Result<fs::Metadata> {
+    let fill = || -> io::Result<fs::Metadata> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(staging)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         if let Ok(metadata) = fs::metadata(path) {
             // Some shares know no permissions; the text matters more.
             let _ = file.set_permissions(metadata.permissions());
@@ -621,7 +704,7 @@ fn stage(staging: &Path, path: &Path, bytes: &[u8]) -> Result<String, AppErrors>
         file.sync_all()?;
         file.metadata()
     };
-    let metadata = write().map_err(disk_error)?;
+    let metadata = fill().map_err(disk_error)?;
     Ok(fingerprint(&metadata).map_err(|_| ReportError::FolderUnavailable)?)
 }
 
@@ -704,7 +787,7 @@ fn named(parent: &Path, title: &str, ending: &str) -> Result<PathBuf, ReportErro
     }
 }
 
-/// Makes the empty report `title` of the user `user_id` as a new file in `inside`, a folder of
+/// Makes the empty report `title` of `kind` and the user `user_id` as a new file in `inside`, a folder of
 /// `folder` named by its path in it; answers its id. 404 `not_found` for a folder that isn't there,
 /// 409 `report_name_taken` when it has a file of that name.
 pub fn create(
@@ -714,6 +797,7 @@ pub fn create(
     folder: &Folder,
     inside: &str,
     title: &str,
+    kind: ReportKind,
 ) -> Result<i64, AppErrors> {
     let title = checked_name(title)?;
     folder.check()?;
@@ -728,18 +812,26 @@ pub fn create(
         return Err(DatabaseError::EntryNotFound.into());
     }
     folder.check_inside(&parent)?;
-    let path = named(&parent, &title, EXTENSION)?;
+    let path = named(&parent, &title, kind.ending())?;
     let _held = hold(&path);
-    let file = claim(&path)?;
-    let stored = file
-        .metadata()
+    let mut file = claim(&path)?;
+    let mut fill = || {
+        let bytes = match kind {
+            ReportKind::Markdown => Vec::new(),
+            ReportKind::Word => template::empty()?,
+        };
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok((file.metadata()?, hash_of(&bytes)))
+    };
+    let stored = fill()
         .map_err(|error| AppErrors::from(disk_error(error)))
-        .and_then(|metadata| {
+        .and_then(|(metadata, hash)| {
             let state = FileState {
                 fingerprint: Some(
                     fingerprint(&metadata).map_err(|_| ReportError::FolderUnavailable)?,
                 ),
-                hash: Some(hash_of(b"")),
+                hash: Some(hash),
             };
             let file_path = path.to_string_lossy().into_owned();
             db.setup_new_transaction(|conn| {
@@ -781,11 +873,11 @@ fn claim(path: &Path) -> Result<File, ReportError> {
         })
 }
 
-type Placed = (Report, Option<(Folder, PathBuf)>);
+pub(crate) type Placed = (Report, Option<(Folder, PathBuf)>);
 
 /// The report `id` with its library's folder and its file's path; without these while it has none.
 /// `allowed` refuses it.
-fn placed(
+pub(crate) fn placed(
     conn: &Connection,
     id: i64,
     allowed: impl Fn(&Connection, i64) -> Result<(), AppErrors>,
@@ -1212,6 +1304,7 @@ mod tests {
                 &folder,
                 inside,
                 title,
+                ReportKind::Markdown,
             )
         };
         let id = make("Trips", " Paris ").unwrap();
@@ -1366,7 +1459,14 @@ mod tests {
         let mut ids = Vec::new();
         for title in ["Trip", "a/b: c?", "...", "Empty"] {
             let db = Arc::clone(&files.temp.db);
-            let made = reports::create(db, files.user, files.library, title, None);
+            let made = reports::create(
+                db,
+                files.user,
+                files.library,
+                title,
+                None,
+                ReportKind::Markdown,
+            );
             ids.push(made.await.unwrap().id);
         }
         for id in &ids[..3] {
@@ -1401,10 +1501,17 @@ mod tests {
             conn.execute("UPDATE directories SET library_id = NULL", [])
                 .unwrap();
         });
-        let id = reports::create(db, files.user, files.library, "Trip", None)
-            .await
-            .unwrap()
-            .id;
+        let id = reports::create(
+            db,
+            files.user,
+            files.library,
+            "Trip",
+            None,
+            ReportKind::Markdown,
+        )
+        .await
+        .unwrap()
+        .id;
         files.append(id, "mine").await;
         files.sql(|conn| {
             conn.execute("UPDATE directories SET library_id = ?1", [files.library])

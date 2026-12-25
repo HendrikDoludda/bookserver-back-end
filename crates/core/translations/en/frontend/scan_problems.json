@@ -2,6 +2,7 @@
   "directory_missing": "The folder is gone, as on a drive that isn't connected.",
   "@directory_missing": "Each text here explains one problem in the list of the last scan's problems, under the folder or the file it happened at.",
   "directory_unreadable": "The server isn't allowed to read the folder. On a Mac, check System Settings → Privacy & Security.",
+  "document_unreadable": "This isn't a Word document the server can read. It may be damaged, protected with a password or larger than 100 MB.",
   "file_unreadable": "The file can't be opened or read to its end.",
   "folder_unreadable": "This folder can't be read. The rest was scanned.",
   "panicked": "Reading this failed unexpectedly.",

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::FromRef,
+    extract::{DefaultBodyLimit, FromRef},
     routing::{get, post},
     Router,
 };
@@ -18,12 +18,14 @@ use crate::{
     report_models::{Report, ReportColumns},
     routes::{
         api_caller::{
-            create_report, delete_report, get_library_reports, get_report, get_version,
-            get_versions, rename_report, report_events, restore_version, send_ops,
+            create_report, delete_report, get_document, get_library_reports, get_report,
+            get_version, get_versions, rename_report, report_events, restore_version,
+            save_document, send_ops,
         },
         live::OpenReports,
     },
     scanner::report_scanner,
+    word::package::MAX_PART_BYTES,
 };
 use bookserver_core::{
     app_state::CoreState,
@@ -103,6 +105,13 @@ fn report_routes() -> Router<ReportsState> {
         .route(
             "/{id}",
             get(get_report).patch(rename_report).delete(delete_report),
+        )
+        .route(
+            "/{id}/document",
+            get(get_document)
+                .put(save_document)
+                // Axum takes 2 MB unless told otherwise, and a save sends the whole text.
+                .layer(DefaultBodyLimit::max(MAX_PART_BYTES as usize)),
         )
         .route("/{id}/ops", post(send_ops))
         .route("/{id}/events", get(report_events))
@@ -200,6 +209,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::report_models::ReportKind;
     use crate::{
         routes::reports,
         test_support::{
@@ -518,7 +528,7 @@ mod tests {
             libraries::change_library(db(), modules.clone(), switches, admin, library, body)
         };
         let delete = |library: i64| libraries::delete_library(db(), modules.clone(), library);
-        let report = reports::create(db(), admin, LIBRARY, "Trip", None)
+        let report = reports::create(db(), admin, LIBRARY, "Trip", None, ReportKind::Markdown)
             .await
             .unwrap();
 

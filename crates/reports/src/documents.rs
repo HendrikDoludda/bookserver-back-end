@@ -1,0 +1,522 @@
+//! Word documents of a reports library: read from their files as they are opened, and saved into
+//! them. Nothing of their text is in the database.
+
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    sync::Arc,
+};
+
+use rusqlite::Connection;
+
+use crate::{
+    api_models::{EditedDocument, ReportDocument},
+    files::{self, Folder},
+    report_errors::ReportError,
+    report_models::{FileState, Report, ReportKind},
+    routes::reports::{entry, may_manage, readable},
+    word::{blocks::Block, document::Document, package::Package, patch, WordError},
+};
+use bookserver_core::{
+    data_models::scan_model::ScanProblem,
+    db::Database,
+    error_types::{AppErrors, DatabaseError},
+    models::WithId,
+};
+
+impl From<WordError> for AppErrors {
+    fn from(error: WordError) -> Self {
+        match error {
+            WordError::Unreadable => ReportError::DocumentUnreadable.into(),
+            WordError::TooLarge => ReportError::DocumentTooLarge.into(),
+            WordError::Misfit => AppErrors::InvalidRequest,
+        }
+    }
+}
+
+/// The Word document `id`; 404 `not_found` unless the user `user_id` sees its library, and for a
+/// Markdown report.
+pub async fn read(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+) -> Result<WithId<ReportDocument>, AppErrors> {
+    files::on_disk(move || {
+        with_file(&db, user_id, id, |_, path| {
+            let (_, document) = open(path)?;
+            answer(&db, user_id, id, &document)
+        })
+    })
+    .await
+}
+
+/// Puts `edited` into the file of the Word document `id`; refused as [`read`], 409
+/// `report_changed` when the file isn't what the device opened.
+pub async fn save(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+    edited: EditedDocument,
+) -> Result<WithId<ReportDocument>, AppErrors> {
+    let EditedDocument { based_on, blocks } = edited;
+    files::on_disk(move || {
+        with_file(&db, user_id, id, |report, path| {
+            if report.revision != based_on {
+                return Err(ReportError::Changed.into());
+            }
+            let (mut package, document) = open(path)?;
+            if document.read_only.is_some() {
+                return Err(ReportError::DocumentReadOnly.into());
+            }
+            let changes = patch::patch(&mut package, document, blocks.clone())?;
+            if !changes.is_empty() {
+                let known = report.file.fingerprint.as_deref();
+                let write = |file: &mut File| package.write(&changes, file);
+                let state = replace(id, path, known, write, blocks)?;
+                db.setup_new_transaction(|conn| {
+                    Ok(files::store_document(conn, id, &state, based_on + 1)?)
+                })?;
+            }
+            let (_, document) = open(path)?;
+            answer(&db, user_id, id, &document)
+        })
+    })
+    .await
+}
+
+/// Replaces the file at `path` by what `write` writes, once that reads back as `blocks`: a mistake
+/// in the patching must never reach someone's document.
+fn replace(
+    id: i64,
+    path: &Path,
+    known: Option<&str>,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    blocks: Vec<Block>,
+) -> Result<FileState, AppErrors> {
+    let mut hash = None;
+    let fingerprint = files::replace(id, path, known, write, |staged| {
+        let file = File::open(staged).map_err(files::disk_error)?;
+        let says = Package::open(file).and_then(|mut package| patch::says(&mut package, blocks));
+        if says != Ok(true) {
+            tracing::error!("the document {id} didn't read back as it was sent: {says:?}");
+            return Err(ReportError::DocumentNotSaved.into());
+        }
+        hash = Some(files::hash_file(staged).map_err(files::disk_error)?);
+        Ok(())
+    })?;
+    match fingerprint {
+        Some(_) => Ok(FileState { fingerprint, hash }),
+        None => Err(ReportError::Changed.into()),
+    }
+}
+
+fn open(path: &Path) -> Result<(Package<File>, Document), AppErrors> {
+    let file = File::open(path).map_err(files::disk_error)?;
+    let mut package = Package::open(file)?;
+    let document = Document::read(&mut package)?;
+    Ok((package, document))
+}
+
+/// Runs `work` on the report `id`, up to date with its file, and that file's path, which no other
+/// thread touches meanwhile.
+fn with_file<T>(
+    db: &Database,
+    user_id: i64,
+    id: i64,
+    work: impl FnOnce(Report, &Path) -> Result<T, AppErrors>,
+) -> Result<T, AppErrors> {
+    let allowed = |conn: &Connection, id| match readable(conn, user_id, id)?.kind() {
+        ReportKind::Word => Ok(()),
+        ReportKind::Markdown => Err(DatabaseError::EntryNotFound.into()),
+    };
+    let place = |conn: &Connection| files::placed(conn, id, allowed);
+    let (_, placed) = db.read_now(place)?;
+    let (folder, path) = placed.ok_or(ReportError::FolderUnavailable)?;
+    folder.check()?;
+    let _held = files::hold(&path);
+    let (_, placed) = db.read_now(place)?;
+    if placed.is_none_or(|(_, now)| now != path) {
+        // Renamed since; the next try finds it.
+        return Err(ReportError::FolderUnavailable.into());
+    }
+    let found = look(&folder, &path)?;
+    let report = db.setup_new_transaction(|conn| {
+        files::take_in(conn, id, &found)?;
+        Ok(Database::get_entry_with_connection::<Report>(conn, id)?)
+    })?;
+    work(report, &path)
+}
+
+/// The file at `path` in `folder` as it is now.
+fn look(folder: &Folder, path: &Path) -> Result<files::Found, AppErrors> {
+    let metadata = fs::symlink_metadata(path).map_err(files::disk_error)?;
+    if !metadata.is_file() {
+        return Err(ReportError::FolderUnavailable.into());
+    }
+    folder.check_inside(path.parent().unwrap_or(&folder.root))?;
+    files::read(path).map_err(|problem| match problem {
+        ScanProblem::DocumentUnreadable => ReportError::DocumentUnreadable.into(),
+        _ => ReportError::FolderUnavailable.into(),
+    })
+}
+
+fn answer(
+    db: &Database,
+    user_id: i64,
+    id: i64,
+    document: &Document,
+) -> Result<WithId<ReportDocument>, AppErrors> {
+    let blocks = document.blocks()?;
+    db.read_now(|conn| {
+        let report = readable(conn, user_id, id)?;
+        let can_manage = may_manage(conn, user_id, &report)?;
+        Ok(WithId {
+            id,
+            data: ReportDocument {
+                revision: report.revision,
+                entry: entry(conn, report, can_manage)?,
+                read_only: document.read_only,
+                blocks,
+            },
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use axum::{http::StatusCode, Router};
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::{
+        report_models::ReportColumns,
+        test_support::{reports_app, ReportFolder},
+        word::test_files::{blocks, body, plain, word, word_with, zip_of},
+    };
+    use bookserver_core::test_support::{authorized, call, logged_in, restrict};
+
+    const TRIP: &str = "<w:p><w:r><w:t>Rome</w:t></w:r></w:p>";
+
+    fn put(files: &ReportFolder, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = files.put(relative, "");
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// A library with `Trip.docx`: its path and its id.
+    fn trip() -> (ReportFolder, PathBuf, i64) {
+        let files = ReportFolder::new();
+        let path = put(&files, "Trip.docx", &word(TRIP));
+        assert_eq!(files.scan().added, 1);
+        let id = files.id_of("Trip.docx");
+        (files, path, id)
+    }
+
+    async fn open(files: &ReportFolder, id: i64) -> Result<ReportDocument, AppErrors> {
+        let read = read(Arc::clone(&files.temp.db), files.user, id).await?;
+        Ok(read.data)
+    }
+
+    async fn write(
+        files: &ReportFolder,
+        id: i64,
+        based_on: i64,
+        text: &str,
+    ) -> Result<ReportDocument, AppErrors> {
+        let blocks = vec![plain(text)];
+        let edited = EditedDocument { based_on, blocks };
+        let saved = save(Arc::clone(&files.temp.db), files.user, id, edited).await?;
+        Ok(saved.data)
+    }
+
+    #[tokio::test]
+    async fn a_document_is_opened_and_saved_into_its_file() {
+        let (files, path, id) = trip();
+        let opened = open(&files, id).await.unwrap();
+        assert_eq!(opened.entry.kind, ReportKind::Word);
+        assert_eq!(opened.entry.title, "Trip");
+        assert_eq!(opened.blocks, [plain("Rome")]);
+
+        let saved = write(&files, id, opened.revision, "Rome, Milan")
+            .await
+            .unwrap();
+        assert_eq!(saved.revision, opened.revision + 1);
+        assert_eq!(saved.blocks, [plain("Rome, Milan")]);
+        assert_eq!(blocks(&fs::read(&path).unwrap()), [plain("Rome, Milan")]);
+        assert_eq!(files.names(), ["Trip.docx"], "nothing left beside it");
+        let scan = files.scan();
+        assert_eq!((scan.updated, scan.unchanged), (0, 1), "its own write");
+        let again = write(&files, id, saved.revision, "Milan").await.unwrap();
+        assert_eq!(again.blocks, [plain("Milan")]);
+    }
+
+    #[tokio::test]
+    async fn saving_nothing_new_leaves_the_file_alone() {
+        let (files, path, id) = trip();
+        let before = (fs::read(&path).unwrap(), fs::metadata(&path).unwrap());
+        let saved = write(&files, id, 0, "Rome").await.unwrap();
+        assert_eq!(saved.revision, 0);
+        assert_eq!(fs::read(&path).unwrap(), before.0);
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            before.1.modified().unwrap()
+        );
+        files.write_all();
+        assert_eq!(fs::read(&path).unwrap(), before.0, "nor does the writer");
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_since_it_was_opened_is_never_overwritten() {
+        let (files, path, id) = trip();
+        let theirs = word(&TRIP.replace("Rome", "Paris"));
+        fs::write(&path, &theirs).unwrap();
+        let refused = write(&files, id, 0, "Milan").await.unwrap_err();
+        assert_eq!(refused.module::<ReportError>(), Some(&ReportError::Changed));
+        assert_eq!(fs::read(&path).unwrap(), theirs);
+
+        let opened = open(&files, id).await.unwrap();
+        assert_eq!((opened.revision, opened.blocks), (1, vec![plain("Paris")]));
+        write(&files, id, 1, "Milan").await.unwrap();
+        // The other device, which still has what was there before.
+        let late = write(&files, id, 1, "Oslo").await.unwrap_err();
+        assert_eq!(late.module::<ReportError>(), Some(&ReportError::Changed));
+        assert_eq!(blocks(&fs::read(&path).unwrap()), [plain("Milan")]);
+    }
+
+    #[tokio::test]
+    async fn a_new_file_that_reads_back_differently_replaces_nothing() {
+        let (files, path, id) = trip();
+        let before = fs::read(&path).unwrap();
+        let fingerprint = files.report(id).file.fingerprint;
+        let wrong = word(&TRIP.replace("Rome", "Rme"));
+        let refused = replace(
+            id,
+            &path,
+            fingerprint.as_deref(),
+            |file| io::Write::write_all(file, &wrong),
+            vec![plain("Rome!")],
+        );
+        assert_eq!(
+            refused.unwrap_err().module::<ReportError>(),
+            Some(&ReportError::DocumentNotSaved)
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(files.names(), ["Trip.docx"]);
+    }
+
+    #[tokio::test]
+    async fn a_protected_document_is_opened_but_not_saved() {
+        let settings = "<w:settings><w:documentProtection w:enforcement=\"1\"/></w:settings>";
+        let file = word_with(TRIP, &[("word/settings.xml", settings)]);
+        let files = ReportFolder::new();
+        let path = put(&files, "Form.docx", &file);
+        files.scan();
+        let id = files.id_of("Form.docx");
+        assert!(open(&files, id).await.unwrap().read_only.is_some());
+        let refused = write(&files, id, 0, "x").await.unwrap_err();
+        assert_eq!(
+            refused.module::<ReportError>(),
+            Some(&ReportError::DocumentReadOnly)
+        );
+        assert_eq!(fs::read(&path).unwrap(), file);
+    }
+
+    #[tokio::test]
+    async fn a_scan_takes_word_files_and_names_those_it_cant_read() {
+        let files = ReportFolder::new();
+        put(&files, "Notes/Trip.DOCX", &word(TRIP));
+        put(&files, "Broken.docx", b"\xd0\xcf\x11\xe0");
+        put(&files, "Other.docx", &zip_of(&[("mimetype", b"x")]));
+        put(&files, "~$Trip.docx", b"who has it open");
+        put(&files, "Old.doc", b"x");
+        let report = files.scan();
+        assert_eq!(report.added, 1);
+        let failures: Vec<_> = report
+            .failures
+            .iter()
+            .map(|failure| (failure.relative_path.as_str(), failure.error_key))
+            .collect();
+        assert_eq!(
+            failures,
+            [
+                ("Broken.docx", ScanProblem::DocumentUnreadable),
+                ("Other.docx", ScanProblem::DocumentUnreadable),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_document_moved_changed_or_deleted_outside_is_followed() {
+        let (files, path, id) = trip();
+        let moved = files.root.join("Rome.docx");
+        fs::rename(&path, &moved).unwrap();
+        assert_eq!(files.scan().moved, 1);
+        assert_eq!(files.id_of("Rome.docx"), id);
+        assert_eq!(files.report(id).title, "Rome");
+
+        fs::write(&moved, word(&TRIP.replace("Rome", "Oslo"))).unwrap();
+        assert_eq!(files.scan().updated, 1);
+        assert_eq!(files.report(id).revision, 1);
+        assert!(!files.report(id).waits_for_file());
+
+        fs::remove_file(&moved).unwrap();
+        put(&files, "Other.docx", &word(""));
+        assert_eq!(files.scan().removed, 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_became_unreadable_is_neither_shown_nor_saved() {
+        let (files, path, id) = trip();
+        fs::write(&path, b"damaged").unwrap();
+        for refused in [
+            open(&files, id).await.unwrap_err(),
+            write(&files, id, 0, "x").await.unwrap_err(),
+        ] {
+            assert_eq!(
+                refused.module::<ReportError>(),
+                Some(&ReportError::DocumentUnreadable)
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
+        fs::remove_file(&path).unwrap();
+        assert!(open(&files, id).await.is_err());
+    }
+
+    async fn send(
+        app: &Router,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let request = authorized(method, &format!("/api/v1/reports{path}"), token, body);
+        let (status, _, body) = call(app, request).await;
+        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        (status.as_u16(), body)
+    }
+
+    #[tokio::test]
+    async fn the_routes_make_open_save_rename_and_delete_a_document() {
+        let files = ReportFolder::new();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let items = "/libraries/1/items";
+        let new = json!({ "title": "Trip", "kind": "word" });
+        let (status, made) = send(&app, &token, "POST", items, Some(new)).await;
+        assert_eq!((status, &made["kind"]), (201, &json!("word")));
+        assert_eq!(made["file"], "Trip.docx");
+        let one = format!("/{}", made["id"]);
+        let document = format!("{one}/document");
+
+        let (status, opened) = send(&app, &token, "GET", &document, None).await;
+        assert_eq!(status, 200);
+        let empty = json!([{ "type": "paragraph", "heading": null, "list": null, "spans": [] }]);
+        assert_eq!(opened["blocks"], empty);
+        assert_eq!(opened["read_only"], Value::Null);
+
+        let edited = json!({ "based_on": opened["revision"], "blocks": [
+            { "type": "paragraph", "heading": 1, "list": null,
+              "spans": [{ "type": "text", "text": "Trip" }] },
+            { "type": "paragraph", "heading": null, "list": { "kind": "bullet", "level": 0 },
+              "spans": [{ "type": "text", "text": "hat", "bold": true }] },
+        ] });
+        let (status, saved) = send(&app, &token, "PUT", &document, Some(edited)).await;
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(saved["blocks"][0]["heading"], 1);
+        assert_eq!(saved["blocks"][1]["spans"][0]["bold"], true);
+        assert!(body(&fs::read(files.root.join("Trip.docx")).unwrap()).contains("<w:b/>"));
+        // More than Axum takes by itself.
+        let long = "long ".repeat(500_000);
+        let edited = json!({ "based_on": opened["revision"], "blocks": [
+            { "type": "paragraph", "heading": null, "list": null,
+              "spans": [{ "type": "text", "text": long }] },
+        ] });
+        let (status, late) = send(&app, &token, "PUT", &document, Some(edited)).await;
+        assert_eq!((status, &late["error"]), (409, &json!("report_changed")));
+        let misfit = json!({ "based_on": saved["revision"],
+            "blocks": [{ "type": "kept", "kept": 4 }] });
+        assert_eq!(
+            send(&app, &token, "PUT", &document, Some(misfit)).await.0,
+            400
+        );
+
+        for (method, path, body) in [
+            ("GET", one.clone(), None),
+            ("GET", format!("{one}/events?after=0"), None),
+            ("GET", format!("{one}/versions"), None),
+            ("GET", format!("{one}/versions/0"), None),
+            (
+                "POST",
+                format!("{one}/restorations"),
+                Some(json!({ "revision": 0 })),
+            ),
+            (
+                "POST",
+                format!("{one}/ops"),
+                Some(json!({ "based_on": 0, "ops": [] })),
+            ),
+        ] {
+            let (status, answer) = send(&app, &token, method, &path, body).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (409, &json!("report_is_document")),
+                "{method} {path}"
+            );
+        }
+
+        let title = Some(json!({ "title": "Rome" }));
+        let (status, renamed) = send(&app, &token, "PATCH", &one, title).await;
+        assert_eq!((status, &renamed["file"]), (200, &json!("Rome.docx")));
+        assert_eq!(send(&app, &token, "GET", &document, None).await.0, 200);
+        assert_eq!(send(&app, &token, "DELETE", &one, None).await.0, 204);
+        assert!(files.names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_who_sees_the_library_opens_or_saves_and_only_a_word_document() {
+        let (files, path, id) = trip();
+        files.put("Text.md", "x\n");
+        files.scan();
+        let markdown = files.id_of("Text.md");
+        assert!(matches!(
+            open(&files, markdown).await,
+            Err(AppErrors::Database(DatabaseError::EntryNotFound))
+        ));
+        restrict(&files.temp, "writer", &[]);
+        for refused in [
+            open(&files, id).await.unwrap_err(),
+            write(&files, id, 0, "x").await.unwrap_err(),
+        ] {
+            assert!(matches!(
+                refused,
+                AppErrors::Database(DatabaseError::EntryNotFound)
+            ));
+        }
+        assert_eq!(blocks(&fs::read(&path).unwrap()), [plain("Rome")]);
+    }
+
+    #[tokio::test]
+    async fn a_library_without_a_folder_takes_no_document() {
+        let files = ReportFolder::new();
+        files.sql(|conn| conn.execute("DELETE FROM directories", []).unwrap());
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let new = json!({ "title": "Trip", "kind": "word" });
+        let (status, answer) = send(&app, &token, "POST", "/libraries/1/items", Some(new)).await;
+        assert_eq!(status, StatusCode::CONFLICT.as_u16());
+        assert_eq!(answer["error"], "report_needs_folder");
+        let none = files.sql(|conn| {
+            Database::search_for_multiple_rows_with_id_with_connection::<Report>(
+                conn,
+                &[ReportColumns::LibraryId],
+                &[&files.library],
+                bookserver_core::models::QuerySeparator::And,
+            )
+            .unwrap()
+        });
+        assert!(none.is_empty());
+    }
+}

@@ -4,7 +4,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::report_models::{LogEntry, Op, Report};
+use crate::{
+    report_models::{LogEntry, Op, Report, ReportKind},
+    word::blocks::{Block, ReadOnly},
+};
 use bookserver_core::data_models::scan_model::relative_path;
 
 /// `POST …/items`: the report's title, and the folder it goes into by its path inside the
@@ -13,6 +16,8 @@ use bookserver_core::data_models::scan_model::relative_path;
 pub struct NewReport {
     pub title: String,
     pub folder: Option<String>,
+    #[serde(default)]
+    pub kind: ReportKind,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -24,6 +29,7 @@ pub struct ReportTitle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReportEntry {
     pub library_id: i64,
+    pub kind: ReportKind,
     pub title: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -40,6 +46,7 @@ impl ReportEntry {
     pub fn new(report: Report, root: Option<&Path>, can_manage: bool) -> Self {
         ReportEntry {
             library_id: report.library_id,
+            kind: report.kind(),
             title: report.title,
             created_at: report.created_at,
             updated_at: report.updated_at,
@@ -65,6 +72,24 @@ pub struct ReportText {
     pub entry: ReportEntry,
     pub revision: i64,
     pub lines: Vec<LineEntry>,
+}
+
+/// A Word document opened, as its file is at `revision`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportDocument {
+    #[serde(flatten)]
+    pub entry: ReportEntry,
+    pub revision: i64,
+    /// Why it can't be saved into; `None` when it can.
+    pub read_only: Option<ReadOnly>,
+    pub blocks: Vec<Block>,
+}
+
+/// All of a Word document's blocks, edited on the document as it was at `based_on`.
+#[derive(Debug, Deserialize)]
+pub struct EditedDocument {
+    pub based_on: i64,
+    pub blocks: Vec<Block>,
 }
 
 /// A device's edits, made on the report as it was at `based_on`.

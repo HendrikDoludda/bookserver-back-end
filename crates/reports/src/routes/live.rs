@@ -14,7 +14,7 @@ use crate::{
     api_models::{BatchAnswer, ReportState},
     file_writer::WaitingFiles,
     report_models::Report,
-    routes::reports::{news, readable, snapshot, News, MAX_ENTRIES},
+    routes::reports::{news, snapshot, with_lines, News, MAX_ENTRIES},
 };
 use bookserver_core::{
     db::Database,
@@ -137,7 +137,7 @@ pub async fn events(
     // Before the first read, so a change right after it is heard.
     let listener = open.listen(id);
     let revision = Arc::clone(&db)
-        .read(move |conn| Ok(readable(conn, user_id, id)?.revision))
+        .read(move |conn| Ok(with_lines(conn, user_id, id)?.revision))
         .await?;
     if !(0..=revision).contains(&after) {
         return Err(AppErrors::InvalidRequest);
@@ -221,6 +221,7 @@ mod tests {
     use futures::{FutureExt, StreamExt};
 
     use super::*;
+    use crate::report_models::ReportKind;
     use crate::{
         api_models::{EditBatch, SentOp},
         routes::reports,
@@ -233,9 +234,16 @@ mod tests {
             .db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
-        let created = reports::create(Arc::clone(&temp.db), user, LIBRARY, "Trip", None)
-            .await
-            .unwrap();
+        let created = reports::create(
+            Arc::clone(&temp.db),
+            user,
+            LIBRARY,
+            "Trip",
+            None,
+            ReportKind::Markdown,
+        )
+        .await
+        .unwrap();
         (user, created.id)
     }
 

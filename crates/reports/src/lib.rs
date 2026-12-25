@@ -1,5 +1,6 @@
 pub mod api_models;
 pub mod database_related_scripts;
+pub mod documents;
 pub mod file_writer;
 pub mod files;
 pub mod lines;
@@ -11,3 +12,4 @@ pub mod scanner;
 #[cfg(test)]
 mod test_support;
 pub mod text_file;
+pub mod word;

@@ -1,5 +1,7 @@
 //! A report, and what its log holds.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -30,7 +32,45 @@ pub struct Report {
     pub form: TextForm,
 }
 
+/// What a report's file is, by its ending.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    #[default]
+    Markdown,
+    Word,
+}
+
+impl ReportKind {
+    /// The kind of the file at `path`; `None` for one that is no report.
+    pub fn of(path: &Path) -> Option<ReportKind> {
+        let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ending.as_str() {
+            "md" | "markdown" => Some(ReportKind::Markdown),
+            // Beside a document that is open, Word keeps a file of this name that says by whom.
+            "docx" if !path.file_name()?.to_str()?.starts_with("~$") => Some(ReportKind::Word),
+            _ => None,
+        }
+    }
+
+    /// The ending of a file the app makes.
+    pub fn ending(self) -> &'static str {
+        match self {
+            ReportKind::Markdown => "md",
+            ReportKind::Word => "docx",
+        }
+    }
+}
+
 impl Report {
+    /// One without a file is Markdown: a Word document is nowhere but in its file.
+    pub fn kind(&self) -> ReportKind {
+        self.file_path
+            .as_ref()
+            .and_then(|path| ReportKind::of(Path::new(path)))
+            .unwrap_or_default()
+    }
+
     /// Whether its file lacks edits, or isn't there yet.
     pub fn waits_for_file(&self) -> bool {
         self.revision != self.file_revision || self.file.fingerprint.is_none()
