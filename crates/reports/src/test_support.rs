@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use rusqlite::Connection;
 
 use crate::{api_models::LineEntry, report_models::Op, reports_module::ReportsModule};
 use bookserver_core::{
@@ -17,9 +18,27 @@ pub fn reports_modules() -> Modules {
     Modules::new(vec![Arc::new(ReportsModule::default())]).expect("reports registers")
 }
 
-/// A temp-file database migrated with the core's and reports' migrations.
+/// A temp-file database migrated with the core's and reports' migrations, and a reports library.
 pub fn reports_database() -> TempDatabase {
-    TempDatabase::open_with(&reports_modules())
+    let temp = TempDatabase::open_with(&reports_modules());
+    let library = temp
+        .db
+        .setup_new_transaction(|conn| Ok(insert_reports_library(conn, "Family")))
+        .expect("the library is stored");
+    assert_eq!(library, LIBRARY);
+    temp
+}
+
+/// The reports library [`reports_database`] starts with.
+pub const LIBRARY: i64 = 1;
+
+pub fn insert_reports_library(conn: &Connection, name: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO library (library_name, library_type) VALUES (?1, 'reports')",
+        [name],
+    )
+    .expect("the library is stored");
+    conn.last_insert_rowid()
 }
 
 /// Reports' routes alone, mounted as the server mounts them.

@@ -170,7 +170,8 @@ pub async fn change_library(
 }
 
 /// Deletes a library; 404 when no library has the id. Its directories are left without a library,
-/// so 409 `library_has_directories` while one names it and they would go to another module.
+/// so 409 `library_has_directories` while one names it and they would go to another module; its own
+/// module may refuse too (`Module::leaving_library`).
 pub async fn delete_library(
     db: Arc<Database>,
     modules: Modules,
@@ -182,6 +183,9 @@ pub async fn delete_library(
             && has_directories(conn, library_id)?
         {
             return Err(LibraryError::HasDirectories.into());
+        }
+        if let Some(module) = modules.owner_of(stored.library_type) {
+            module.leaving_library(conn, library_id)?;
         }
         Database::remove_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
         Ok(())
@@ -204,7 +208,7 @@ pub fn check_read(
 
 /// Refuses retyping a library `from` one type `to` another: 409 `module_off` as [`check_read`]
 /// says, and `library_has_directories` when another module would read its directories than reads
-/// them now.
+/// them now; the module it leaves may refuse too (`Module::leaving_library`).
 fn check_retype(
     conn: &Connection,
     modules: &Modules,
@@ -214,12 +218,16 @@ fn check_retype(
     to: LibraryType,
 ) -> Result<(), AppErrors> {
     check_read(modules, switches, to)?;
-    if modules.reader_of(Some(from)) != modules.reader_of(Some(to))
-        && has_directories(conn, library_id)?
-    {
+    if modules.reader_of(Some(from)) == modules.reader_of(Some(to)) {
+        return Ok(());
+    }
+    if has_directories(conn, library_id)? {
         return Err(LibraryError::HasDirectories.into());
     }
-    Ok(())
+    match modules.owner_of(from) {
+        Some(module) => module.leaving_library(conn, library_id),
+        None => Ok(()),
+    }
 }
 
 /// Whether a directory names the library.

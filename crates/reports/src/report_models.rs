@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
-    pub user_id: i64,
+    pub library_id: i64,
+    /// `None` once that account is deleted.
+    pub created_by: Option<i64>,
     pub title: String,
     /// The revision of the last edit in its log; 0 for a report never written in.
     pub revision: i64,
@@ -18,7 +20,7 @@ pub struct Report {
 }
 
 pub enum ReportColumns {
-    UserId,
+    LibraryId,
     Title,
     Revision,
     UpdatedAt,
@@ -29,7 +31,7 @@ pub enum ReportColumns {
 impl AsRef<str> for ReportColumns {
     fn as_ref(&self) -> &str {
         match self {
-            ReportColumns::UserId => "user_id",
+            ReportColumns::LibraryId => "library_id",
             ReportColumns::Title => "title",
             ReportColumns::Revision => "revision",
             ReportColumns::UpdatedAt => "updated_at",

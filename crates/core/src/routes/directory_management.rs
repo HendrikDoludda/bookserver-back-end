@@ -30,7 +30,8 @@ struct OwnLibrary {
 /// Adds the folder at `new.path` and answers it. Refused unless the path names an existing folder
 /// that is neither added yet nor inside or around another directory, `cover_folder` or the
 /// database's folder. Asking for a library of its own for one the scans don't read is 400
-/// `invalid_request`; one the scans read is 409 `module_off` while no module that is on would read
+/// `invalid_request`, and so is one of a type no folder fills (`LibraryType::reads_folders`); one
+/// the scans read is 409 `module_off` while no module that is on would read
 /// it (`libraries::check_read`, `ModuleSwitches::reader_is_off`).
 pub async fn add_directory(
     db: Arc<Database>,
@@ -45,6 +46,9 @@ pub async fn add_directory(
     let library = match (new.create_library, new.library_type) {
         (false, _) => None,
         (true, None) => return Err(AppErrors::InvalidRequest),
+        (true, Some(library_type)) if !library_type.reads_folders() => {
+            return Err(AppErrors::InvalidRequest);
+        }
         (true, Some(library_type)) => Some(OwnLibrary {
             name: new.library_name.as_deref().map(checked_name).transpose()?,
             library_type,
@@ -596,6 +600,22 @@ mod tests {
         add(dir.path().join("books"))
             .await
             .expect("beside the database's folder");
+    }
+
+    #[tokio::test]
+    async fn a_folder_gets_no_library_of_a_type_no_folder_fills() {
+        let temp = TempDatabase::open();
+        let dir = TempDir::new();
+        let reports = reader(ModuleId::Reports, &[LibraryType::Reports]);
+        let new = request(dir.path(), Some((LibraryType::Reports, None)));
+        let refused = add_switched(&temp, vec![reports], &ModuleSwitches::default(), new).await;
+        assert!(matches!(refused, Err(AppErrors::InvalidRequest)));
+        assert!(all_directories(Arc::clone(&temp.db))
+            .await
+            .unwrap()
+            .is_empty());
+        let libraries = temp.db.get_all_entries::<LibraryMetadata>().unwrap();
+        assert!(libraries.is_empty());
     }
 
     #[tokio::test]

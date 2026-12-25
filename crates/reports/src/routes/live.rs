@@ -1,4 +1,4 @@
-//! A report's event stream: what each of its owner's open devices is told as it changes. A change
+//! A report's event stream: what each device that has it open is told as it changes. A change
 //! only wakes the streams; what changed, each reads from the log after the revision it sent last,
 //! so none is missed, sent twice or out of order.
 
@@ -12,7 +12,8 @@ use tokio::sync::watch;
 
 use crate::{
     api_models::BatchAnswer,
-    routes::reports::{news, owned, snapshot, MAX_ENTRIES},
+    report_models::Report,
+    routes::reports::{news, readable, snapshot, MAX_ENTRIES},
 };
 use bookserver_core::{
     db::Database,
@@ -109,9 +110,9 @@ struct Reading {
     ended: bool,
 }
 
-/// The events of the report `id` of the user `user_id`, from the revision `after` on: its title
-/// first, then the edits since and each change as it comes, until the report is deleted. 404
-/// `not_found` for a report that isn't theirs, 400 `invalid_request` for a revision it never had.
+/// The events of the report `id` for the user `user_id`, from the revision `after` on: its title
+/// first, then the edits since and each change as it comes, until the report is deleted or
+/// the user no longer sees its library. 404 `not_found` unless they see it, 400 `invalid_request` for a revision it never had.
 pub async fn events(
     db: Arc<Database>,
     open: OpenReports,
@@ -122,7 +123,7 @@ pub async fn events(
     // Before the first read, so a change right after it is heard.
     let listener = open.listen(id);
     let revision = Arc::clone(&db)
-        .read(move |conn| Ok(owned(conn, user_id, id)?.revision))
+        .read(move |conn| Ok(readable(conn, user_id, id)?.revision))
         .await?;
     if !(0..=revision).contains(&after) {
         return Err(AppErrors::InvalidRequest);
@@ -161,11 +162,19 @@ impl Reading {
     async fn read(&mut self) {
         let (user_id, id, after) = (self.user_id, self.id, self.after);
         let read = snapshot(Arc::clone(&self.db), move |conn| {
-            news(conn, user_id, id, after)
+            match news(conn, user_id, id, after) {
+                // Not told as deleted, on which a device drops its copy, unsent edits with it.
+                Err(AppErrors::Database(DatabaseError::EntryNotFound))
+                    if Database::get_entry_with_connection::<Report>(conn, id).is_ok() =>
+                {
+                    Ok(None)
+                }
+                read => read.map(Some),
+            }
         })
         .await;
         match read {
-            Ok((title, news)) => {
+            Ok(Some((title, news))) => {
                 self.more = news.ops.len() == MAX_ENTRIES;
                 if self.title.as_ref() != Some(&title) {
                     self.title = Some(title.clone());
@@ -177,6 +186,7 @@ impl Reading {
                     self.waiting.push_back(ReportEvent::Ops(news));
                 }
             }
+            Ok(None) => self.ended = true,
             Err(AppErrors::Database(DatabaseError::EntryNotFound)) => {
                 self.ended = true;
                 self.waiting.push_back(ReportEvent::Deleted);
@@ -197,16 +207,16 @@ mod tests {
     use crate::{
         api_models::{EditBatch, SentOp},
         routes::reports,
-        test_support::{edit, insert, reports_database},
+        test_support::{edit, insert, reports_database, LIBRARY},
     };
-    use bookserver_core::test_support::{insert_user, TempDatabase};
+    use bookserver_core::test_support::{insert_user, restrict, TempDatabase};
 
     async fn report(temp: &TempDatabase) -> (i64, i64) {
         let user = temp
             .db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
-        let created = reports::create(Arc::clone(&temp.db), user, "Trip")
+        let created = reports::create(Arc::clone(&temp.db), user, LIBRARY, "Trip")
             .await
             .unwrap();
         (user, created.id)
@@ -315,6 +325,30 @@ mod tests {
         reports::delete(db(), open.clone(), user, id).await.unwrap();
         assert_eq!(events.next().await, Some(ReportEvent::Deleted));
         assert_eq!(events.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_stream_ends_without_a_word_once_its_user_no_longer_sees_the_library() {
+        let temp = reports_database();
+        let (alice, id) = report(&temp).await;
+        let bob = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_user(conn, "bob")))
+            .unwrap();
+        let (db, open) = (|| Arc::clone(&temp.db), OpenReports::default());
+        let mut bobs = Box::pin(events(db(), open.clone(), bob, id, 0).await.unwrap());
+        let mut alices = Box::pin(events(db(), open.clone(), alice, id, 0).await.unwrap());
+        bobs.next().await;
+        alices.next().await;
+
+        restrict(&temp, "bob", &[]);
+        reports::apply(db(), open.clone(), alice, id, batch(0, 1, 0))
+            .await
+            .unwrap();
+
+        assert_eq!(bobs.next().await, None, "neither the edit nor a deletion");
+        assert_eq!(revisions(alices.next().await), [1]);
+        assert!(events(db(), open.clone(), bob, id, 0).await.is_err());
     }
 
     #[tokio::test]

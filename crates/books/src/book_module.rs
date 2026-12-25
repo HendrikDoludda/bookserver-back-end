@@ -339,7 +339,7 @@ mod tests {
     use bookserver_core::modules::Modules;
 
     #[test]
-    fn books_owns_every_library_type_but_music_and_photos() {
+    fn books_owns_every_library_type_but_those_of_music_photos_and_reports() {
         let metadata = MetadataProviders::at(
             &format!("http://127.0.0.1:{}", unused_port()),
             Duration::from_secs(5),
@@ -348,8 +348,11 @@ mod tests {
         let modules = Modules::new(vec![Arc::new(books)]).unwrap();
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());
-            let expected = (!matches!(library_type, LibraryType::Music | LibraryType::Photos))
-                .then_some(ModuleId::Books);
+            let expected = (!matches!(
+                library_type,
+                LibraryType::Music | LibraryType::Photos | LibraryType::Reports
+            ))
+            .then_some(ModuleId::Books);
             assert_eq!(owner, expected, "{library_type:?}");
         }
     }

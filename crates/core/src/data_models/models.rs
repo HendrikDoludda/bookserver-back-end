@@ -14,8 +14,8 @@ pub struct WithId<T: Serialize> {
 
 // === Library type ============================================================
 /// What a library holds; stored as text in `library.library_type`, and sent as `"books"`,
-/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"`, `"others"`, `"music"` or
-/// `"photos"`.
+/// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"`, `"others"`, `"music"`,
+/// `"photos"` or `"reports"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryType {
@@ -28,10 +28,11 @@ pub enum LibraryType {
     Others,
     Music,
     Photos,
+    Reports,
 }
 
 impl LibraryType {
-    pub const ALL: [LibraryType; 9] = [
+    pub const ALL: [LibraryType; 10] = [
         LibraryType::Books,
         LibraryType::Audiobooks,
         LibraryType::Comics,
@@ -41,7 +42,13 @@ impl LibraryType {
         LibraryType::Others,
         LibraryType::Music,
         LibraryType::Photos,
+        LibraryType::Reports,
     ];
+
+    /// Whether libraries of this type are filled from folders; reports are written in the app.
+    pub fn reads_folders(&self) -> bool {
+        !matches!(self, LibraryType::Reports)
+    }
 
     #[allow(
         clippy::should_implement_trait,
@@ -57,6 +64,7 @@ impl LibraryType {
             "documents" => LibraryType::Documents,
             "music" => LibraryType::Music,
             "photos" => LibraryType::Photos,
+            "reports" => LibraryType::Reports,
             _ => LibraryType::Others,
         }
     }
@@ -71,6 +79,7 @@ impl LibraryType {
             LibraryType::Others => "others",
             LibraryType::Music => "music",
             LibraryType::Photos => "photos",
+            LibraryType::Reports => "reports",
         }
     }
 }

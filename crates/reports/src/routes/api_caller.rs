@@ -27,32 +27,34 @@ use bookserver_core::{
     models::WithId,
     routes::api_caller::{
         event_stream::event_stream,
-        extractors::{AuthSession, JsonBody, PathParams, QueryParams},
+        extractors::{AuthSession, JsonBody, LibraryReader, PathParams, QueryParams},
     },
 };
 
-/// `GET /api/v1/reports`: the caller's reports, the last changed first.
-pub async fn get_reports(
-    session: AuthSession,
+/// `GET /api/v1/reports/libraries/{id}/items`: the library's reports, the last changed first, each
+/// with whether the caller may rename and delete it; 404 `not_found` for a library that holds no
+/// reports or that the caller doesn't see.
+pub async fn get_library_reports(
+    LibraryReader { user_id, id }: LibraryReader,
     State(db): State<Arc<Database>>,
 ) -> Result<Json<Vec<WithId<ReportEntry>>>, AppErrors> {
-    Ok(Json(reports::reports_of(db, session.0.user_id).await?))
+    Ok(Json(reports::reports_of(db, user_id, id).await?))
 }
 
-/// `POST /api/v1/reports` with `{"title"}`: 201 with the caller's new, empty report; 400
-/// `invalid_name` for a title of no or more than 200 characters once trimmed, 409
-/// `too_many_reports` for a caller with 1,000.
+/// `POST /api/v1/reports/libraries/{id}/items` with `{"title"}`: 201 with the library's new, empty
+/// report; 404 as [`get_library_reports`], 400 `invalid_name` for a title of no or more than 200 characters once trimmed, 409
+/// `too_many_reports` for a library with 1,000.
 pub async fn create_report(
-    session: AuthSession,
+    LibraryReader { user_id, id }: LibraryReader,
     State(db): State<Arc<Database>>,
     JsonBody(body): JsonBody<ReportTitle>,
 ) -> Result<(StatusCode, Json<WithId<ReportText>>), AppErrors> {
-    let created = reports::create(db, session.0.user_id, &body.title).await?;
+    let created = reports::create(db, user_id, id, &body.title).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 /// `GET /api/v1/reports/{id}`: the report with its lines and their revision; 404 `not_found` for
-/// one that isn't the caller's, as on every route below.
+/// one in a library the caller doesn't see, as on every route below.
 pub async fn get_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -62,7 +64,7 @@ pub async fn get_report(
 }
 
 /// `PATCH /api/v1/reports/{id}` with `{"title"}`: the renamed report; 400 `invalid_name` as on
-/// creation.
+/// creation, 403 `not_report_creator` to anyone but its creator and admins.
 pub async fn rename_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -75,7 +77,7 @@ pub async fn rename_report(
     ))
 }
 
-/// `DELETE /api/v1/reports/{id}`: 204; its log goes with it.
+/// `DELETE /api/v1/reports/{id}`: 204; its log goes with it. 403 as [`rename_report`].
 pub async fn delete_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -107,7 +109,8 @@ pub async fn send_ops(
 /// `GET /api/v1/reports/{id}/events?after=<revision>`: `text/event-stream` of the report's
 /// `title` — first as it is —, its `ops` after that revision, answered as `POST …/ops` does, and
 /// `deleted`, the last. It closes when the caller's session token runs out, so a signed-out or
-/// disabled account stops hearing the report. 400 `invalid_request` for a revision it never had.
+/// disabled account stops hearing the report, and at the next change once the caller no longer sees
+/// its library. 400 `invalid_request` for a revision it never had.
 pub async fn report_events(
     AuthSession(session): AuthSession,
     State(db): State<Arc<Database>>,
@@ -173,10 +176,12 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::test_support::{reports_app, reports_database};
-    use bookserver_core::test_support::{authorized, call, logged_in, TempDatabase};
+    use crate::test_support::{reports_app, reports_database, LIBRARY};
+    use bookserver_core::test_support::{authorized, call, logged_in, restrict, TempDatabase};
 
     const REPORTS: &str = "/api/v1/reports";
+    /// The reports of [`LIBRARY`].
+    const ITEMS: &str = "/api/v1/reports/libraries/1/items";
 
     async fn send(
         app: &Router,
@@ -213,21 +218,23 @@ mod tests {
         let alice = logged_in(&temp, "alice", "member");
         let app = reports_app(&temp);
         assert_eq!(
-            send(&app, &alice, "GET", REPORTS, None).await,
+            send(&app, &alice, "GET", ITEMS, None).await,
             (StatusCode::OK, json!([]))
         );
 
         let title = |title: &str| Some(json!({ "title": title }));
-        let (status, trip) = send(&app, &alice, "POST", REPORTS, title(" Trip ")).await;
+        let (status, trip) = send(&app, &alice, "POST", ITEMS, title(" Trip ")).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(trip["title"], "Trip");
         assert_eq!(trip["revision"], 0);
         assert_eq!(trip["lines"], json!([]));
-        assert!(trip.get("user_id").is_none());
-        let (_, food) = send(&app, &alice, "POST", REPORTS, title("Food")).await;
+        assert!(trip.get("created_by").is_none());
+        assert_eq!(trip["library_id"], json!(LIBRARY));
+        assert_eq!(trip["can_manage"], json!(true));
+        let (_, food) = send(&app, &alice, "POST", ITEMS, title("Food")).await;
         set_updated_at(&temp, &trip["id"], 20);
         set_updated_at(&temp, &food["id"], 10);
-        let (_, listed) = send(&app, &alice, "GET", REPORTS, None).await;
+        let (_, listed) = send(&app, &alice, "GET", ITEMS, None).await;
         assert_eq!(listed[0]["title"], "Trip");
         assert_eq!(listed[1]["title"], "Food");
 
@@ -237,11 +244,11 @@ mod tests {
             (status, &renamed["title"]),
             (StatusCode::OK, &json!("Recipes"))
         );
-        let (_, listed) = send(&app, &alice, "GET", REPORTS, None).await;
+        let (_, listed) = send(&app, &alice, "GET", ITEMS, None).await;
         assert_eq!(listed[0]["title"], "Recipes", "renaming changes it");
 
         for bad in ["", "  ", &"x".repeat(201)] {
-            for (method, uri) in [("POST", REPORTS), ("PATCH", &one)] {
+            for (method, uri) in [("POST", ITEMS), ("PATCH", &one)] {
                 assert_eq!(
                     send(&app, &alice, method, uri, title(bad)).await,
                     (StatusCode::BAD_REQUEST, json!({ "error": "invalid_name" }))
@@ -265,7 +272,7 @@ mod tests {
             &app,
             &alice,
             "POST",
-            REPORTS,
+            ITEMS,
             Some(json!({ "title": "Trip" })),
         )
         .await;
@@ -306,50 +313,126 @@ mod tests {
         }
     }
 
+    /// Every route of the report at `one`, but deleting it.
+    fn routes_of(one: &str) -> Vec<(&'static str, String, Option<Value>)> {
+        vec![
+            ("GET", one.to_string(), None),
+            ("PATCH", one.to_string(), Some(json!({ "title": "Mine" }))),
+            (
+                "POST",
+                format!("{one}/ops"),
+                Some(json!({ "based_on": 0, "ops": [] })),
+            ),
+            ("GET", format!("{one}/versions"), None),
+            ("GET", format!("{one}/versions/0"), None),
+            (
+                "POST",
+                format!("{one}/restorations"),
+                Some(json!({ "revision": 0 })),
+            ),
+        ]
+    }
+
     #[tokio::test]
-    async fn anothers_report_is_not_found_on_every_route_an_admin_included() {
+    async fn whoever_sees_the_library_writes_in_a_report_its_creator_and_admins_manage() {
         let temp = reports_database();
         let alice = logged_in(&temp, "alice", "member");
         let admin = logged_in(&temp, "root", "admin");
         let bob = logged_in(&temp, "bob", "member");
         let app = reports_app(&temp);
-        let (_, made) = send(
-            &app,
-            &alice,
-            "POST",
-            REPORTS,
-            Some(json!({ "title": "Diary" })),
-        )
-        .await;
+        let trip = Some(json!({ "title": "Trip" }));
+        let (_, made) = send(&app, &alice, "POST", ITEMS, trip).await;
         let one = format!("{REPORTS}/{}", made["id"]);
-        let ops = format!("{one}/ops");
-        let events = format!("{one}/events?after=0");
-        let versions = format!("{one}/versions");
-        let version = format!("{one}/versions/0");
-        let restorations = format!("{one}/restorations");
+        let refused = (
+            StatusCode::FORBIDDEN,
+            json!({ "error": "not_report_creator" }),
+        );
 
-        for token in [&admin, &bob] {
-            for (method, uri, body) in [
-                ("GET", &one, None),
-                ("PATCH", &one, Some(json!({ "title": "Mine" }))),
-                ("DELETE", &one, None),
-                ("POST", &ops, Some(json!({ "based_on": 0, "ops": [] }))),
-                ("GET", &events, None),
-                ("GET", &versions, None),
-                ("GET", &version, None),
-                ("POST", &restorations, Some(json!({ "revision": 0 }))),
-            ] {
-                assert_eq!(
-                    send(&app, token, method, uri, body).await,
-                    (StatusCode::NOT_FOUND, json!({ "error": "not_found" })),
-                    "{method} {uri}"
-                );
-            }
-            let (_, listed) = send(&app, token, "GET", REPORTS, None).await;
-            assert_eq!(listed, json!([]));
+        for (token, line) in [(&alice, "a"), (&bob, "b"), (&admin, "c")] {
+            let op = json!({ "type": "insert", "line": line, "after": null, "text": line });
+            let sent = json!({ "based_on": 0, "ops": [{ "id": line, "op": op }] });
+            let (status, _) = send(&app, token, "POST", &format!("{one}/ops"), Some(sent)).await;
+            assert_eq!(status, StatusCode::OK);
         }
-        let (_, still) = send(&app, &alice, "GET", &one, None).await;
-        assert_eq!(still["title"], "Diary");
+        let (_, read) = send(&app, &bob, "GET", &one, None).await;
+        assert_eq!(read["lines"].as_array().unwrap().len(), 3);
+        for (token, manages) in [(&alice, true), (&bob, false), (&admin, true)] {
+            let (_, listed) = send(&app, token, "GET", ITEMS, None).await;
+            assert_eq!(listed[0]["can_manage"], json!(manages));
+            let (_, read) = send(&app, token, "GET", &one, None).await;
+            assert_eq!(read["can_manage"], json!(manages));
+            for (method, uri, body) in routes_of(&one) {
+                let answer = send(&app, token, method, &uri, body).await;
+                match method {
+                    "PATCH" if !manages => assert_eq!(answer, refused),
+                    _ => assert_eq!(answer.0, StatusCode::OK, "{method} {uri}"),
+                }
+            }
+        }
+        assert_eq!(send(&app, &bob, "DELETE", &one, None).await, refused);
+        let (status, _) = send(&app, &admin, "DELETE", &one, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn a_report_is_not_found_on_any_route_by_who_does_not_see_its_library() {
+        let temp = reports_database();
+        let alice = logged_in(&temp, "alice", "member");
+        let bob = logged_in(&temp, "bob", "member");
+        let app = reports_app(&temp);
+        let diary = || Some(json!({ "title": "Diary" }));
+        let (_, by_alice) = send(&app, &alice, "POST", ITEMS, diary()).await;
+        let (_, by_bob) = send(&app, &bob, "POST", ITEMS, diary()).await;
+        restrict(&temp, "bob", &[]);
+
+        let mut asked = vec![
+            ("GET", ITEMS.to_string(), None),
+            ("POST", ITEMS.to_string(), diary()),
+        ];
+        for made in [&by_alice, &by_bob] {
+            let one = format!("{REPORTS}/{}", made["id"]);
+            asked.extend(routes_of(&one));
+            asked.push(("GET", format!("{one}/events?after=0"), None));
+            asked.push(("DELETE", one, None));
+        }
+        for (method, uri, body) in asked {
+            assert_eq!(
+                send(&app, &bob, method, &uri, body).await,
+                (StatusCode::NOT_FOUND, json!({ "error": "not_found" })),
+                "{method} {uri}"
+            );
+        }
+        let (_, still) = send(&app, &alice, "GET", ITEMS, None).await;
+        assert_eq!(still.as_array().unwrap().len(), 2);
+
+        restrict(&temp, "bob", &[LIBRARY]);
+        let (_, back) = send(&app, &bob, "GET", ITEMS, None).await;
+        assert_eq!(back.as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_library_of_another_type_or_none_holds_no_reports() {
+        let temp = reports_database();
+        let admin = logged_in(&temp, "root", "admin");
+        let app = reports_app(&temp);
+        let books = temp
+            .db
+            .setup_new_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO library (library_name, library_type) VALUES ('Novels', 'books')",
+                    [],
+                )
+                .unwrap();
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        for library in [books, books + 1] {
+            let uri = format!("{REPORTS}/libraries/{library}/items");
+            for (method, body) in [("GET", None), ("POST", Some(json!({ "title": "Trip" })))] {
+                let (status, _) = send(&app, &admin, method, &uri, body).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -361,7 +444,7 @@ mod tests {
             &app,
             &alice,
             "POST",
-            REPORTS,
+            ITEMS,
             Some(json!({ "title": "Trip" })),
         )
         .await;

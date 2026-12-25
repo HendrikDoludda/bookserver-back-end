@@ -279,6 +279,7 @@
   "type_music": "Musik",
   "type_others": "Sonstiges",
   "type_photos": "Fotos",
+  "type_reports": "Berichte",
   "upload": "Hochladen",
   "upload_arrived": "Hochgeladen als {path}",
   "upload_directory": "Hinzugefügter Ordner",

@@ -14,11 +14,11 @@ use bookserver_core::{database_related_scripts::db::logged, error_types::Databas
 /// about. Migration 2 counts with it too.
 const ENTRY_BYTES: i64 = 100;
 
-/// How many reports the user `user_id` has.
-pub fn count_of(conn: &Connection, user_id: i64) -> Result<i64, DatabaseError> {
+/// How many reports the library `library_id` holds.
+pub fn count_of(conn: &Connection, library_id: i64) -> Result<i64, DatabaseError> {
     conn.query_row(
-        "SELECT COUNT(*) FROM reports_documents WHERE user_id = ?1",
-        [user_id],
+        "SELECT COUNT(*) FROM reports_documents WHERE library_id = ?1",
+        [library_id],
         |row| row.get(0),
     )
     .map_err(logged(

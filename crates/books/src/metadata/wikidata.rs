@@ -133,7 +133,8 @@ fn kind(library_type: LibraryType) -> (&'static [&'static str], &'static [&'stat
         | LibraryType::Documents
         | LibraryType::Others
         | LibraryType::Music
-        | LibraryType::Photos => (&[], &[]),
+        | LibraryType::Photos
+        | LibraryType::Reports => (&[], &[]),
     }
 }
 

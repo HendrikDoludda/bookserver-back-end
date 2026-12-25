@@ -9,20 +9,25 @@ pub struct ReportTitle {
     pub title: String,
 }
 
-/// A report as the caller's list shows it.
+/// A report as its library's list shows it to the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReportEntry {
+    pub library_id: i64,
     pub title: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Whether the caller may rename and delete it.
+    pub can_manage: bool,
 }
 
-impl From<Report> for ReportEntry {
-    fn from(report: Report) -> Self {
+impl ReportEntry {
+    pub fn new(report: Report, can_manage: bool) -> Self {
         ReportEntry {
+            library_id: report.library_id,
             title: report.title,
             created_at: report.created_at,
             updated_at: report.updated_at,
+            can_manage,
         }
     }
 }

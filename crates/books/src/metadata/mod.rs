@@ -198,7 +198,8 @@ pub fn providers_for(library_type: LibraryType) -> &'static [MetadataProvider] {
         | LibraryType::Documents
         | LibraryType::Others
         | LibraryType::Music
-        | LibraryType::Photos => &[],
+        | LibraryType::Photos
+        | LibraryType::Reports => &[],
     }
 }
 
@@ -213,7 +214,8 @@ pub fn volume_sources_for(library_type: LibraryType) -> &'static [MetadataProvid
         | LibraryType::Documents
         | LibraryType::Others
         | LibraryType::Music
-        | LibraryType::Photos => &[],
+        | LibraryType::Photos
+        | LibraryType::Reports => &[],
     }
 }
 
@@ -1389,7 +1391,8 @@ mod tests {
                 | LibraryType::Documents
                 | LibraryType::Others
                 | LibraryType::Music
-                | LibraryType::Photos => &[],
+                | LibraryType::Photos
+                | LibraryType::Reports => &[],
             };
             assert_eq!(
                 volume_sources_for(library_type),

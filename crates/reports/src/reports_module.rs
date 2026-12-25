@@ -1,4 +1,4 @@
-//! Reports as a module of the core: the markdown texts users write.
+//! Reports as a module of the core: the libraries of markdown texts users write together.
 
 use std::sync::Arc;
 
@@ -8,17 +8,24 @@ use axum::{
     Router,
 };
 
-use crate::routes::{
-    api_caller::{
-        create_report, delete_report, get_report, get_reports, get_version, get_versions,
-        rename_report, report_events, restore_version, send_ops,
+use rusqlite::Connection;
+
+use crate::{
+    database_related_scripts::db_reports,
+    report_errors::ReportError,
+    routes::{
+        api_caller::{
+            create_report, delete_report, get_library_reports, get_report, get_version,
+            get_versions, rename_report, report_events, restore_version, send_ops,
+        },
+        live::OpenReports,
     },
-    live::OpenReports,
 };
 use bookserver_core::{
     app_state::CoreState,
     database_related_scripts::migrations::Migration,
     db::Database,
+    error_types::AppErrors,
     models::LibraryType,
     modules::{Module, ModuleId},
 };
@@ -62,12 +69,21 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0002_history_limit.sql"),
         step: None,
     },
+    Migration {
+        version: 3,
+        name: "libraries",
+        sql: include_str!("../migrations/0003_libraries.sql"),
+        step: None,
+    },
 ];
 
 /// Reports' routes, as the core nests them under `/api/v1/reports`.
 fn report_routes() -> Router<ReportsState> {
     Router::new()
-        .route("/", get(get_reports).post(create_report))
+        .route(
+            "/libraries/{id}/items",
+            get(get_library_reports).post(create_report),
+        )
         .route(
             "/{id}",
             get(get_report).patch(rename_report).delete(delete_report),
@@ -84,9 +100,16 @@ impl Module for ReportsModule {
         ModuleId::Reports
     }
 
-    // Reports are written in the app, so no folder is read.
     fn library_types(&self) -> &'static [LibraryType] {
-        &[]
+        &[LibraryType::Reports]
+    }
+
+    // An admin would delete texts others wrote, for good.
+    fn leaving_library(&self, conn: &Connection, library_id: i64) -> Result<(), AppErrors> {
+        match db_reports::count_of(conn, library_id)? {
+            0 => Ok(()),
+            _ => Err(ReportError::LibraryHasReports.into()),
+        }
     }
 
     fn router(&self, core: &CoreState) -> Router {
@@ -119,9 +142,17 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::test_support::{reports_app_of, reports_database};
-    use bookserver_core::test_support::{
-        add_session, authorized, call, insert_user, unix_now, TempDatabase,
+    use crate::{
+        routes::reports,
+        test_support::{insert_reports_library, reports_app_of, reports_database, LIBRARY},
+    };
+    use bookserver_core::{
+        modules::{ModuleSwitches, Modules},
+        routes::libraries,
+        test_support::{
+            add_session, authorized, call, insert_user, json_object, module_error, reader,
+            unix_now, TempDatabase,
+        },
     };
 
     /// Alice's report, open in a stream: the app, the report's path and the stream's frames.
@@ -145,7 +176,11 @@ mod tests {
         add_session(temp, user, "d2", "phone", "refresh-2", unix_now() + 600);
         let app = reports_app_of(temp, module);
         let title = Some(json!({ "title": "Trip" }));
-        let made = call(&app, authorized("POST", "/api/v1/reports", "phone", title)).await;
+        let made = call(
+            &app,
+            authorized("POST", "/api/v1/reports/libraries/1/items", "phone", title),
+        )
+        .await;
         let made: Value = serde_json::from_slice(&made.2).unwrap();
         let one = format!("/api/v1/reports/{}", made["id"]);
         let events = authorized("GET", &format!("{one}/events?after=0"), "alice", None);
@@ -256,5 +291,82 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(bytes, [205, 0]);
+    }
+
+    #[test]
+    fn the_move_into_libraries_deletes_the_reports_and_gives_no_id_out_again() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (1);
+             CREATE TABLE library (id INTEGER PRIMARY KEY); INSERT INTO library VALUES (1);",
+        )
+        .unwrap();
+        for migration in &MIGRATIONS[..2] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO reports_documents (id, user_id, title, created_at, updated_at)
+             VALUES (6, 1, 'Trip', 0, 0), (7, 1, 'Gone', 0, 0);
+             DELETE FROM reports_documents WHERE id = 7;
+             INSERT INTO reports_lines VALUES (6, 'a', NULL, 'x', 1, 0);
+             INSERT INTO reports_ops VALUES (6, 1, 'a', 'x', 0);
+             INSERT INTO reports_history_start VALUES (6, 0, 'a', 'x');",
+        )
+        .unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        conn.execute_batch(MIGRATIONS[2].sql).unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+
+        for table in ["documents", "lines", "ops", "history_start"] {
+            let count: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM reports_{table}"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        conn.execute(
+            "INSERT INTO reports_documents (library_id, title, created_at, updated_at)
+             VALUES (1, 'New', 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_library_is_deleted_or_retyped_only_once_it_holds_no_reports() {
+        let temp = reports_database();
+        let books = reader(ModuleId::Books, &[LibraryType::Books]);
+        let modules = Modules::new(vec![books, Arc::new(ReportsModule::default())]).unwrap();
+        let admin = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_user(conn, "root")))
+            .unwrap();
+        let db = || Arc::clone(&temp.db);
+        let other = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_reports_library(conn, "Work")))
+            .unwrap();
+        let retype = |library: i64| {
+            let body = json_object(json!({ "library_type": "books" }));
+            let switches = ModuleSwitches::default();
+            libraries::change_library(db(), modules.clone(), switches, admin, library, body)
+        };
+        let delete = |library: i64| libraries::delete_library(db(), modules.clone(), library);
+        let report = reports::create(db(), admin, LIBRARY, "Trip").await.unwrap();
+
+        let held = Some(&ReportError::LibraryHasReports);
+        assert_eq!(module_error(&retype(LIBRARY).await), held);
+        assert_eq!(module_error(&delete(LIBRARY).await), held);
+        retype(other).await.unwrap();
+
+        reports::delete(db(), OpenReports::default(), admin, report.id)
+            .await
+            .unwrap();
+        delete(LIBRARY).await.unwrap();
     }
 }

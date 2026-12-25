@@ -1,7 +1,7 @@
 {
   "changed": "Geändert am {date}",
   "delete": "Bericht löschen",
-  "delete_explanation": "Sein Text und sein Verlauf werden auf dem Server und auf allen deinen Geräten gelöscht.",
+  "delete_explanation": "Sein Text und sein Verlauf werden für alle gelöscht, die diese Bibliothek sehen.",
   "delete_question": "{name} löschen?",
   "edit": "Bearbeiten",
   "empty": "Noch keine Berichte.",
@@ -12,7 +12,7 @@
   "new": "Neuer Bericht",
   "preview": "Vorschau",
   "preview_empty": "Noch nichts geschrieben.",
-  "problem_deleted": "Dieser Bericht wurde auf einem anderen Gerät gelöscht. Was du hier schreibst, wird nicht mehr gespeichert.",
+  "problem_deleted": "Dieser Bericht wurde gelöscht. Was du hier schreibst, wird nicht mehr gespeichert.",
   "problem_line_too_long": "Nicht auf dem Server gespeichert: Eine Zeile fasst höchstens 10.000 Zeichen. Teile die längste auf.",
   "problem_missing": "Der Server hat diesen Bericht im Moment nicht. Deine Änderungen bleiben auf diesem Gerät.",
   "problem_offline": "Keine Verbindung. Deine Änderungen bleiben auf diesem Gerät und werden später gesendet.",

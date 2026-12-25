@@ -71,7 +71,7 @@ impl fmt::Display for ModuleId {
 pub trait Module: Send + Sync {
     fn id(&self) -> ModuleId;
 
-    /// The types of library whose folders this module reads.
+    /// The types of library this module fills and answers for.
     fn library_types(&self) -> &'static [LibraryType];
 
     /// The module's routes, their state given, as the server mounts them under `/api/v1`.
@@ -104,6 +104,12 @@ pub trait Module: Send + Sync {
         _body: &Map<String, Value>,
     ) -> Result<bool, AppErrors> {
         Ok(false)
+    }
+
+    /// The library `library_id`, of a type this module owns, is about to be deleted or to go to
+    /// another module; it runs in the core's transaction, so an error keeps the library as it is.
+    fn leaving_library(&self, _conn: &Connection, _library_id: i64) -> Result<(), AppErrors> {
+        Ok(())
     }
 
     /// This module's scanner, if it reads files of its directories.
@@ -197,7 +203,7 @@ impl Modules {
         self.modules.iter().find(|module| module.id() == id)
     }
 
-    /// The module that reads the folders of libraries of `library_type`, if one is registered.
+    /// The module libraries of `library_type` belong to, if one is registered.
     pub fn owner_of(&self, library_type: LibraryType) -> Option<&Arc<dyn Module>> {
         self.modules
             .iter()

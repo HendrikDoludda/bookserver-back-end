@@ -7,10 +7,14 @@ use bookserver_core::error_types::ModuleError;
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum ReportError {
-    #[error("The user has as many reports as one may have")]
+    #[error("The library has as many reports as one may have")]
     TooManyReports,
     #[error("The report would hold more lines or text than one may")]
     Full,
+    #[error("Only its creator and admins rename or delete a report")]
+    NotCreator,
+    #[error("The library still holds reports")]
+    LibraryHasReports,
 }
 
 impl ModuleError for ReportError {
@@ -18,6 +22,9 @@ impl ModuleError for ReportError {
         match self {
             ReportError::TooManyReports => (StatusCode::CONFLICT, "too_many_reports"),
             ReportError::Full => (StatusCode::CONFLICT, "report_full"),
+            // Not `forbidden`, which the app reads as an admin's role lost.
+            ReportError::NotCreator => (StatusCode::FORBIDDEN, "not_report_creator"),
+            ReportError::LibraryHasReports => (StatusCode::CONFLICT, "library_has_reports"),
         }
     }
 }
@@ -39,6 +46,16 @@ pub fn client_error_cases() -> Vec<(
             ReportError::Full.into(),
             StatusCode::CONFLICT,
             "report_full",
+        ),
+        (
+            ReportError::NotCreator.into(),
+            StatusCode::FORBIDDEN,
+            "not_report_creator",
+        ),
+        (
+            ReportError::LibraryHasReports.into(),
+            StatusCode::CONFLICT,
+            "library_has_reports",
         ),
     ]
 }

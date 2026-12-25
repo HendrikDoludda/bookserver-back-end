@@ -443,8 +443,8 @@ mod tests {
 
     /// Every route of reports'.
     const REPORTS_GUARDED_ROUTES: &[(&str, &str)] = &[
-        ("GET", "/api/v1/reports"),
-        ("POST", "/api/v1/reports"),
+        ("GET", "/api/v1/reports/libraries/1/items"),
+        ("POST", "/api/v1/reports/libraries/1/items"),
         ("GET", "/api/v1/reports/1"),
         ("PATCH", "/api/v1/reports/1"),
         ("DELETE", "/api/v1/reports/1"),
@@ -707,6 +707,7 @@ mod tests {
             let expected = match library_type {
                 LibraryType::Music => ModuleId::Music,
                 LibraryType::Photos => ModuleId::Photos,
+                LibraryType::Reports => ModuleId::Reports,
                 _ => ModuleId::Books,
             };
             assert_eq!(owner, Some(expected), "{library_type:?}");

@@ -15,14 +15,17 @@ use crate::{
     routes::live::OpenReports,
 };
 use bookserver_core::{
-    database_related_scripts::db::{convert_system_time_to_unix_time, logged},
+    database_related_scripts::{
+        db::{convert_system_time_to_unix_time, logged},
+        db_library_access::sees_library,
+    },
     db::Database,
     error_types::{AppErrors, DatabaseError},
-    models::{QuerySeparator, WithId},
+    models::{LibraryMetadata, LibraryType, QuerySeparator, Role, UserMetadata, WithId},
     routes::libraries::checked_name,
 };
 
-/// Far beyond what one person writes; it keeps an account from filling the list without end.
+/// Per library, far beyond what its users write; it keeps one from filling the list without end.
 pub const MAX_REPORTS: i64 = 1_000;
 pub const MAX_LINES: usize = 10_000;
 /// A long novel is about 1 MB; a report is read whole into memory with every batch.
@@ -46,21 +49,23 @@ pub const MAX_VERSIONS: i64 = 1_000;
 /// The ids devices make up are UUIDs, 36 characters long.
 const MAX_ID_LENGTH: usize = 36;
 
-/// The reports of the user `user_id`, the last changed first.
+/// The reports of the library `library_id` as the user `user_id` is shown them, the last changed
+/// first; 404 `not_found` for a library that holds no reports.
 pub async fn reports_of(
     db: Arc<Database>,
     user_id: i64,
+    library_id: i64,
 ) -> Result<Vec<WithId<ReportEntry>>, AppErrors> {
-    let mut reports = db
+    let (mut reports, admin) = db
         .read(move |conn| {
-            Ok(
-                Database::search_for_multiple_rows_with_id_with_connection::<Report>(
-                    conn,
-                    &[ReportColumns::UserId],
-                    &[&user_id],
-                    QuerySeparator::And,
-                )?,
-            )
+            check_library(conn, library_id)?;
+            let reports = Database::search_for_multiple_rows_with_id_with_connection::<Report>(
+                conn,
+                &[ReportColumns::LibraryId],
+                &[&library_id],
+                QuerySeparator::And,
+            )?;
+            Ok((reports, is_admin(conn, user_id)?))
         })
         .await?;
     reports.sort_by_key(|report| std::cmp::Reverse((report.data.updated_at, report.id)));
@@ -68,26 +73,33 @@ pub async fn reports_of(
         .into_iter()
         .map(|report| WithId {
             id: report.id,
-            data: report.data.into(),
+            data: {
+                let can_manage = admin || report.data.created_by == Some(user_id);
+                ReportEntry::new(report.data, can_manage)
+            },
         })
         .collect())
 }
 
-/// A new, empty report of the user `user_id`; 400 `invalid_name` for a title of no or more than
+/// A new, empty report of the library `library_id`, made by the user `user_id`; 404 `not_found` as
+/// [`reports_of`], 400 `invalid_name` for a title of no or more than
 /// 200 characters once trimmed, 409 `too_many_reports` past [`MAX_REPORTS`].
 pub async fn create(
     db: Arc<Database>,
     user_id: i64,
+    library_id: i64,
     title: &str,
 ) -> Result<WithId<ReportText>, AppErrors> {
     let title = checked_name(title)?;
     let now = unix_now();
     db.transact(move |conn| {
-        if db_reports::count_of(conn, user_id)? >= MAX_REPORTS {
+        check_library(conn, library_id)?;
+        if db_reports::count_of(conn, library_id)? >= MAX_REPORTS {
             return Err(ReportError::TooManyReports.into());
         }
         let report = Report {
-            user_id,
+            library_id,
+            created_by: Some(user_id),
             title,
             revision: 0,
             created_at: now,
@@ -96,27 +108,27 @@ pub async fn create(
             history_bytes: 0,
         };
         let id = Database::insert_with_connection(conn, &report)?;
-        text(conn, id, report)
+        text(conn, user_id, id, report)
     })
     .await
 }
 
-/// The report `id` of the user `user_id` with its lines; 404 `not_found` for one that isn't
-/// theirs.
+/// The report `id` with its lines; 404 `not_found` unless the user `user_id` sees its library.
 pub async fn read(
     db: Arc<Database>,
     user_id: i64,
     id: i64,
 ) -> Result<WithId<ReportText>, AppErrors> {
     snapshot(db, move |conn| {
-        let report = owned(conn, user_id, id)?;
-        text(conn, id, report)
+        let report = readable(conn, user_id, id)?;
+        text(conn, user_id, id, report)
     })
     .await
 }
 
-/// The report `id` of the user `user_id`, titled `title` from now on; 400 `invalid_name` as
-/// [`create`], 404 `not_found` for one that isn't theirs.
+/// The report `id`, titled `title` from now on; 400 `invalid_name` as
+/// [`create`], 404 `not_found` as [`read`], 403 `not_report_creator` to anyone but its
+/// creator and admins.
 pub async fn rename(
     db: Arc<Database>,
     open: OpenReports,
@@ -127,7 +139,7 @@ pub async fn rename(
     let title = checked_name(title)?;
     let now = unix_now();
     change(db, open, id, move |conn| {
-        owned(conn, user_id, id)?;
+        manageable(conn, user_id, id)?;
         Database::update_multiple_values_with_connection::<Report>(
             conn,
             &[ReportColumns::Title, ReportColumns::UpdatedAt],
@@ -136,14 +148,13 @@ pub async fn rename(
         )?;
         Ok(WithId {
             id,
-            data: owned(conn, user_id, id)?.into(),
+            data: ReportEntry::new(readable(conn, user_id, id)?, true),
         })
     })
     .await
 }
 
-/// Deletes the report `id` of the user `user_id` with its lines and its log; 404 `not_found` for
-/// one that isn't theirs.
+/// Deletes the report `id` with its lines and its log; refused as [`rename`].
 pub async fn delete(
     db: Arc<Database>,
     open: OpenReports,
@@ -151,16 +162,16 @@ pub async fn delete(
     id: i64,
 ) -> Result<(), AppErrors> {
     change(db, open, id, move |conn| {
-        owned(conn, user_id, id)?;
+        manageable(conn, user_id, id)?;
         Database::remove_entry_with_connection::<Report>(conn, id)?;
         Ok(())
     })
     .await
 }
 
-/// Applies `batch` to the report `id` of the user `user_id`, all of it or nothing, and answers
+/// Applies `batch` to the report `id`, all of it or nothing, and answers
 /// what changed since the revision it was made on; an edit the log holds already is skipped. 404
-/// `not_found` for a report that isn't theirs, 400 `invalid_request` for an edit that can't be
+/// `not_found` as [`read`], 400 `invalid_request` for an edit that can't be
 /// one, 409 `report_full` past [`MAX_LINES`] or [`MAX_BYTES`].
 pub async fn apply(
     db: Arc<Database>,
@@ -189,7 +200,7 @@ fn apply_in(
     now: i64,
 ) -> Result<BatchAnswer, AppErrors> {
     let EditBatch { based_on, ops } = batch;
-    let report = owned(conn, user_id, id)?;
+    let report = readable(conn, user_id, id)?;
     let start = report.revision;
     if !(0..=start).contains(&based_on) {
         return Err(AppErrors::InvalidRequest);
@@ -220,7 +231,7 @@ fn apply_in(
     news(conn, user_id, id, based_on).map(|(_, news)| news)
 }
 
-/// The report `id` of the user `user_id`: its title, its revision and its log after `after`, which
+/// The report `id`: its title, its revision and its log after `after`, which
 /// is left out when the log starts later.
 pub(crate) fn news(
     conn: &Connection,
@@ -228,7 +239,7 @@ pub(crate) fn news(
     id: i64,
     after: i64,
 ) -> Result<(String, BatchAnswer), AppErrors> {
-    let report = owned(conn, user_id, id)?;
+    let report = readable(conn, user_id, id)?;
     let ops = match after < report.history_start {
         true => Vec::new(),
         false => db_reports::log_after(conn, id, after, MAX_ENTRIES)?,
@@ -237,18 +248,18 @@ pub(crate) fn news(
     Ok((report.title, BatchAnswer { revision, ops }))
 }
 
-/// The history of the report `id` of the user `user_id`, the newest version first; 404 `not_found`
-/// for a report that isn't theirs.
+/// The history of the report `id`, the newest version first; 404 `not_found`
+/// as [`read`].
 pub async fn versions(db: Arc<Database>, user_id: i64, id: i64) -> Result<Vec<Version>, AppErrors> {
     db.read(move |conn| {
-        owned(conn, user_id, id)?;
+        readable(conn, user_id, id)?;
         Ok(db_reports::versions(conn, id, VERSION_GAP, MAX_VERSIONS)?)
     })
     .await
 }
 
-/// The report `id` of the user `user_id` as it was at `revision`; 404 `not_found` for a report
-/// that isn't theirs, a revision it never had or one its history no longer goes back to.
+/// The report `id` as it was at `revision`; 404 `not_found` as [`read`],
+/// and for a revision it never had or one its history no longer goes back to.
 pub async fn version(
     db: Arc<Database>,
     user_id: i64,
@@ -256,7 +267,7 @@ pub async fn version(
     revision: i64,
 ) -> Result<VersionText, AppErrors> {
     snapshot(db, move |conn| {
-        known_revision(&owned(conn, user_id, id)?, revision)?;
+        known_revision(&readable(conn, user_id, id)?, revision)?;
         Ok(VersionText {
             revision,
             lines: db_reports::lines_at(conn, id, revision)?.shown(),
@@ -265,7 +276,7 @@ pub async fn version(
     .await
 }
 
-/// Makes the report `id` of the user `user_id` what it was at `revision`, by adding edits: nothing
+/// Makes the report `id` what it was at `revision`, by adding edits: nothing
 /// leaves its history, so a restoration can be undone by another. 404 as [`version`].
 pub async fn restore(
     db: Arc<Database>,
@@ -276,7 +287,7 @@ pub async fn restore(
 ) -> Result<WithId<ReportText>, AppErrors> {
     let now = unix_now();
     change(db, open, id, move |conn| {
-        let report = owned(conn, user_id, id)?;
+        let report = readable(conn, user_id, id)?;
         known_revision(&report, revision)?;
         let target = db_reports::lines_at(conn, id, revision)?.shown();
         let mut lines = db_reports::lines(conn, id)?;
@@ -290,7 +301,7 @@ pub async fn restore(
         if last > first {
             store(conn, id, report, lines, (last, added), now)?;
         }
-        text(conn, id, owned(conn, user_id, id)?)
+        text(conn, user_id, id, readable(conn, user_id, id)?)
     })
     .await
 }
@@ -397,24 +408,56 @@ fn well_formed(sent: &SentOp) -> bool {
         }
 }
 
-/// The report `id`, when the user `user_id` owns it; `not_found` otherwise, as for one that
-/// doesn't exist, so nobody learns which ids others' reports have.
-pub(crate) fn owned(conn: &Connection, user_id: i64, id: i64) -> Result<Report, AppErrors> {
+/// The report `id`, if the user sees its library: whoever does reads and writes it.
+pub(crate) fn readable(conn: &Connection, user_id: i64, id: i64) -> Result<Report, AppErrors> {
     let report = Database::get_entry_with_connection::<Report>(conn, id)?;
-    if report.user_id != user_id {
-        return Err(DatabaseError::EntryNotFound.into());
+    match sees_library(conn, user_id, report.library_id)? {
+        true => Ok(report),
+        false => Err(DatabaseError::EntryNotFound.into()),
     }
-    Ok(report)
 }
 
-fn text(conn: &Connection, id: i64, report: Report) -> Result<WithId<ReportText>, AppErrors> {
+/// Refuses a change only the report's creator and admins make: renaming or deleting it.
+fn manageable(conn: &Connection, user_id: i64, id: i64) -> Result<(), AppErrors> {
+    let report = readable(conn, user_id, id)?;
+    match may_manage(conn, user_id, &report)? {
+        true => Ok(()),
+        false => Err(ReportError::NotCreator.into()),
+    }
+}
+
+fn may_manage(conn: &Connection, user_id: i64, report: &Report) -> Result<bool, DatabaseError> {
+    Ok(report.created_by == Some(user_id) || is_admin(conn, user_id)?)
+}
+
+fn is_admin(conn: &Connection, user_id: i64) -> Result<bool, DatabaseError> {
+    let user = Database::get_entry_with_connection::<UserMetadata>(conn, user_id)?;
+    Ok(user.role == Role::Admin)
+}
+
+/// `not_found` for a library that is unknown or holds no reports.
+fn check_library(conn: &Connection, library_id: i64) -> Result<(), DatabaseError> {
+    let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+    match library.library_type {
+        LibraryType::Reports => Ok(()),
+        _ => Err(DatabaseError::EntryNotFound),
+    }
+}
+
+fn text(
+    conn: &Connection,
+    user_id: i64,
+    id: i64,
+    report: Report,
+) -> Result<WithId<ReportText>, AppErrors> {
+    let can_manage = may_manage(conn, user_id, &report)?;
     let lines = db_reports::lines(conn, id)?.shown();
     Ok(WithId {
         id,
         data: ReportText {
             revision: report.revision,
             lines,
-            entry: report.into(),
+            entry: ReportEntry::new(report, can_manage),
         },
     })
 }
@@ -426,7 +469,9 @@ fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{delete as gone, edit, insert, replay, reports_database};
+    use crate::test_support::{
+        delete as gone, edit, insert, insert_reports_library, replay, reports_database, LIBRARY,
+    };
     use bookserver_core::test_support::{insert_user, module_error, TempDatabase};
 
     async fn report(temp: &TempDatabase) -> (i64, i64) {
@@ -434,7 +479,9 @@ mod tests {
             .db
             .setup_new_transaction(|conn| Ok(insert_user(conn, "alice")))
             .unwrap();
-        let created = create(Arc::clone(&temp.db), user, " Trip ").await.unwrap();
+        let created = create(Arc::clone(&temp.db), user, LIBRARY, " Trip ")
+            .await
+            .unwrap();
         assert_eq!(created.data.entry.title, "Trip");
         (user, created.id)
     }
@@ -647,7 +694,7 @@ mod tests {
         assert_eq!(module_error(&refused), Some(&ReportError::Full));
         assert_eq!(texts(&temp, user, id).await.len(), MAX_LINES);
 
-        let heavy = create(db(), user, "Heavy").await.unwrap().id;
+        let heavy = create(db(), user, LIBRARY, "Heavy").await.unwrap().id;
         let text = "x".repeat(MAX_LINE_CHARS);
         let fitting = MAX_BYTES / (MAX_LINE_CHARS + 1);
         apply(
@@ -754,7 +801,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_user_has_at_most_so_many_reports_and_another_user_is_not_held_back() {
+    async fn a_library_holds_at_most_so_many_reports_and_another_is_not_held_back() {
         let temp = reports_database();
         let (user, _) = report(&temp).await;
         let other = temp
@@ -762,26 +809,28 @@ mod tests {
             .setup_new_transaction(|conn| {
                 for _ in 1..MAX_REPORTS {
                     conn.execute(
-                        "INSERT INTO reports_documents (user_id, title, created_at, updated_at) \
+                        "INSERT INTO reports_documents (library_id, title, created_at, updated_at) \
                          VALUES (?1, 'x', 0, 0)",
-                        [user],
+                        [LIBRARY],
                     )
                     .unwrap();
                 }
-                Ok(insert_user(conn, "bob"))
+                Ok(insert_reports_library(conn, "Work"))
             })
             .unwrap();
-        let refused = create(Arc::clone(&temp.db), user, "One more").await;
+        let refused = create(Arc::clone(&temp.db), user, LIBRARY, "One more").await;
         assert_eq!(module_error(&refused), Some(&ReportError::TooManyReports));
-        create(Arc::clone(&temp.db), other, "Mine").await.unwrap();
+        create(Arc::clone(&temp.db), user, other, "Mine")
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
-    async fn a_deleted_report_and_a_deleted_account_leave_no_rows() {
+    async fn a_deleted_report_leaves_no_rows_and_a_deleted_account_leaves_its_reports() {
         let temp = reports_database();
         let (user, first) = report(&temp).await;
         let db = || Arc::clone(&temp.db);
-        let second = create(db(), user, "Second").await.unwrap().id;
+        let second = create(db(), user, LIBRARY, "Second").await.unwrap().id;
         for id in [first, second] {
             let ops = vec![("s", insert("a", None, "a"))];
             apply(db(), OpenReports::default(), user, id, batch(0, ops))
@@ -816,7 +865,14 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(rows(), [0, 0, 0]);
+        assert_eq!(rows(), [1, 1, 1]);
+        let bob = temp
+            .db
+            .setup_new_transaction(|conn| Ok(insert_user(conn, "bob")))
+            .unwrap();
+        assert_eq!(texts(&temp, bob, second).await, ["a"]);
+        let refused = delete(db(), OpenReports::default(), bob, second).await;
+        assert_eq!(module_error(&refused), Some(&ReportError::NotCreator));
     }
 
     #[tokio::test]
@@ -927,7 +983,7 @@ mod tests {
         let mut round = 0;
         let stored = || {
             temp.db
-                .read_now(|conn| Ok(owned(conn, user, id).unwrap()))
+                .read_now(|conn| Ok(readable(conn, user, id).unwrap()))
                 .unwrap()
         };
         while stored().history_start == 0 {

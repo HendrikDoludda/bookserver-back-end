@@ -2,13 +2,15 @@
 
 State: blocked
 
-**Blocked:** builds on the markdown [reports](21-reports.md), which come first.
+**Blocked:** lives in the libraries of [reports](21-reports.md), which come first.
 
-Editing docx / xlsx / pptx in the app. These are zipped XML trees, not text, so an edit is an
-XML-tree change rather than a text op — meaningfully more work than markdown. The zip half is
-already a dependency (`zip`, used for CBZ covers); the XML half is the work.
+Editing docx / xlsx / pptx in the app, beside the markdown reports of a reports library. These are
+zipped XML trees, not text, so an edit is an XML-tree change rather than a text op — meaningfully
+more work than markdown. The zip half is already a dependency (`zip`, used for CBZ covers); the XML
+half is the work.
 
 ## Build
+- [ ] ? h · A kind for each report — markdown, Word, Excel, PowerPoint — and a New menu in a reports library that offers each [DB] [BE] [FE]
 - [ ] ? h · Import an Office file into the document model, per the Office-model decision [BE]
 - [ ] ? h · Export back to the Office file, only on an explicit save, per the Office-model decision [BE]
 - [ ] ? h · Edit Office documents in the app [FE]

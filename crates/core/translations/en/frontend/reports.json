@@ -2,7 +2,7 @@
   "changed": "Changed {date}",
   "@changed": "Under a report's title in the list; {date} is the day and time of its last change.",
   "delete": "Delete report",
-  "delete_explanation": "Its text and its history are deleted on the server and on all your devices.",
+  "delete_explanation": "Its text and its history are deleted for everyone who sees this library.",
   "delete_question": "Delete {name}?",
   "@delete_question": "{name} is the report's title.",
   "edit": "Edit",
@@ -19,10 +19,10 @@
   "preview": "Preview",
   "@preview": "The button that shows a report's Markdown as formatted text.",
   "preview_empty": "Nothing written yet.",
-  "problem_deleted": "This report was deleted on another device. What you write here is no longer saved.",
+  "problem_deleted": "This report was deleted. What you write here is no longer saved.",
   "problem_line_too_long": "Not saved on the server: a line takes 10,000 characters at most. Split the longest one.",
   "problem_missing": "The server doesn't have this report at the moment. Your changes stay on this device.",
-  "@problem_missing": "Over a report's text when an admin switched reports off, or the report was deleted.",
+  "@problem_missing": "Over a report's text when an admin switched reports off or took the library away from the user, or the report was deleted.",
   "problem_offline": "No connection. Your changes stay on this device and are sent later.",
   "problem_refused": "The server didn't take your last changes. They stay on this device and are sent with your next one.",
   "rename": "Rename",
@@ -34,5 +34,5 @@
   "saving": "Saving…",
   "@saving": "Over a report's text: the last changes are on their way to the server.",
   "title": "Reports",
-  "@title": "The card on the libraries' grid and the entry in the sidebar, and the title of the screen they open: the texts the user writes in the app."
+  "@title": "The card on the start screen without a connection, and the title of the screen it opens: the reports kept on the device."
 }

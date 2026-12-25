@@ -29,7 +29,8 @@ impl Keyed for Report {
 impl FromRow for Report {
     fn from_row(row: &Row) -> rusqlite::Result<Self> {
         Ok(Self {
-            user_id: row.get("user_id")?,
+            library_id: row.get("library_id")?,
+            created_by: row.get("created_by")?,
             title: row.get("title")?,
             revision: row.get("revision")?,
             created_at: row.get("created_at")?,
@@ -41,16 +42,18 @@ impl FromRow for Report {
 }
 
 impl Extract for Report {
-    const COLUMNS: &'static str = "id, user_id, title, revision, created_at, updated_at, \
-        history_start, history_bytes";
+    const COLUMNS: &'static str = "id, library_id, created_by, title, revision, created_at, \
+        updated_at, history_start, history_bytes";
 }
 
 impl Insert for Report {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
-        let query = "INSERT INTO reports_documents (user_id, title, revision, created_at, \
-            updated_at, history_start, history_bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let query = "INSERT INTO reports_documents (library_id, created_by, title, revision, \
+            created_at, updated_at, history_start, history_bytes) \
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
         let params = params![
-            self.user_id,
+            self.library_id,
+            self.created_by,
             self.title,
             self.revision,
             self.created_at,
@@ -82,7 +85,7 @@ impl Delete for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::reports_modules;
+    use crate::test_support::{insert_reports_library, reports_modules};
     use bookserver_core::{
         db::Database,
         test_support::{assert_tables_and_keys_in, insert_user, keyed, migrated_with},
@@ -93,7 +96,8 @@ mod tests {
         let conn = migrated_with(&reports_modules());
         assert_tables_and_keys_in(&conn, &[keyed::<Report>()]);
         let report = Report {
-            user_id: insert_user(&conn, "alice"),
+            library_id: insert_reports_library(&conn, "Family"),
+            created_by: Some(insert_user(&conn, "alice")),
             title: "Trip".to_string(),
             revision: 3,
             created_at: 10,
