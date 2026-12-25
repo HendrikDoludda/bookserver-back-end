@@ -6,6 +6,8 @@ pub mod file_writer;
 pub mod files;
 pub mod lines;
 pub mod office;
+pub mod powerpoint;
+pub mod presentations;
 pub mod report_errors;
 pub mod report_models;
 pub mod reports_module;

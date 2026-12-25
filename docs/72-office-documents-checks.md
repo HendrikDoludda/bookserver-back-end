@@ -28,3 +28,17 @@ Use **copies** of real documents: a save changes the file.
 - [ ] Coloured cells can be read in dark mode
 - [ ] Open one workbook on two devices, save on both: the second is told, keeps its changes, and Reload shows the first one's
 - [ ] New → Excel workbook: the empty file opens in Excel
+
+## PowerPoint
+
+- [ ] Open a presentation with pictures, a chart, animations and notes, change a title, a list, a table cell and the notes, save, open it in PowerPoint: no repair message, everything else looks as before
+- [ ] The same file opens in Keynote
+- [ ] The slides in the app can be recognised: places, colours, pictures, the design's background
+- [ ] A file saved by Keynote, and one from Google Slides if at hand: opens and saves the same way
+- [ ] New lines in a list, one moved in a level and one out: PowerPoint shows them with the right bullets
+- [ ] Bold taken from a title that is bold by its design: thin in PowerPoint too
+- [ ] A link in a text still works after an edit beside it
+- [ ] A presentation with a password for changes opens to read only; one with a password for opening is named in the scan's report
+- [ ] A large presentation with many pictures scrolls smoothly on a phone
+- [ ] On a phone: tap a box, the slide stays in sight above the panel with the keyboard open, umlauts work
+- [ ] Open one presentation on two devices, save on both: the second is told, keeps its changes, and Reload shows the first one's

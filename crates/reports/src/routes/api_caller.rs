@@ -5,19 +5,19 @@ use std::sync::Arc;
 use axum::{
     body::Body,
     extract::State,
-    http::{Response, StatusCode},
-    response::sse::Event,
+    http::{header, Response, StatusCode},
+    response::{sse::Event, IntoResponse},
     Json,
 };
 use futures::StreamExt;
 
 use crate::{
     api_models::{
-        BatchAnswer, EditBatch, EditedDocument, EditedWorkbook, EventsQuery, NewReport,
-        ReportDocument, ReportEntry, ReportText, ReportTitle, ReportWorkbook, Restoration,
-        SheetQuery, Version, VersionText,
+        BatchAnswer, EditBatch, EditedDocument, EditedPresentation, EditedWorkbook, EventsQuery,
+        NewReport, PictureQuery, ReportDocument, ReportEntry, ReportPresentation, ReportText,
+        ReportTitle, ReportWorkbook, Restoration, SheetQuery, Version, VersionText,
     },
-    documents,
+    documents, presentations,
     routes::{
         live::{self, OpenReports, ReportEvent},
         reports,
@@ -63,7 +63,7 @@ pub async fn create_report(
 
 /// `GET /api/v1/reports/{id}`: the report with its lines and their revision; 404 `not_found` for
 /// one in a library the caller doesn't see, as on every route below. 409 `report_is_document` for a
-/// Word or Excel file, as on the routes of edits, events and versions.
+/// Word, Excel or PowerPoint file, as on the routes of edits, events and versions.
 pub async fn get_report(
     session: AuthSession,
     State(db): State<Arc<Database>>,
@@ -127,6 +127,49 @@ pub async fn save_workbook(
     Ok(Json(
         workbooks::save(db, session.0.user_id, id, edited).await?,
     ))
+}
+
+/// `GET /api/v1/reports/{id}/presentation`: the PowerPoint file's slides as they show, each text
+/// that is edited with its number. Refused as [`get_document`].
+pub async fn get_presentation(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+) -> Result<Json<WithId<ReportPresentation>>, AppErrors> {
+    Ok(Json(presentations::read(db, session.0.user_id, id).await?))
+}
+
+/// `PUT /api/v1/reports/{id}/presentation` with `{"based_on", "changes": [{"slide", "text",
+/// "paragraphs"}]}`: the file with those texts changed, answered as [`get_presentation`] does.
+/// Refused as [`save_document`], 400 `invalid_request` for a text that isn't edited.
+pub async fn save_presentation(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(edited): JsonBody<EditedPresentation>,
+) -> Result<Json<WithId<ReportPresentation>>, AppErrors> {
+    Ok(Json(
+        presentations::save(db, session.0.user_id, id, edited).await?,
+    ))
+}
+
+/// `GET /api/v1/reports/{id}/presentation/pictures/{number}?revision=`: a picture of the
+/// PowerPoint file, as [`get_presentation`] numbered it at that revision; 409 `report_changed`
+/// when the file has changed since, 404 `not_found` for what is no picture an app can show.
+pub async fn get_picture(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams((id, number)): PathParams<(i64, usize)>,
+    QueryParams(query): QueryParams<PictureQuery>,
+) -> Result<Response<Body>, AppErrors> {
+    let user_id = session.0.user_id;
+    let picture = presentations::picture(db, user_id, id, number, query.revision).await?;
+    let headers = [
+        (header::CONTENT_TYPE, picture.media_type),
+        // The bytes are a stranger's: a browser must not take them for anything else.
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    Ok((headers, picture.bytes).into_response())
 }
 
 /// `PATCH /api/v1/reports/{id}` with `{"title"}`: the renamed report; 400 `invalid_name` as on

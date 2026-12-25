@@ -79,20 +79,31 @@ impl<R: Read + Seek> Package<R> {
             Err(ZipError::FileNotFound) => return Ok(None),
             Err(_) => return Err(OfficeError::Unreadable),
         };
-        let mut bytes = Vec::new();
-        // Counted as it unpacks: the size the zip states may be a lie.
-        entry
-            .take(MAX_PART_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| OfficeError::Unreadable)?;
-        if bytes.len() as u64 > MAX_PART_BYTES {
-            return Err(OfficeError::TooLarge);
-        }
+        let bytes = unpacked(entry, MAX_PART_BYTES)?;
         let text = String::from_utf8(bytes).map_err(|_| OfficeError::Unreadable)?;
         Ok(Some(match text.strip_prefix('\u{feff}') {
             Some(rest) => rest.to_string(),
             None => text,
         }))
+    }
+
+    /// The names of the parts, each at its place in the file; empty for one that can't be read.
+    pub fn names(&self) -> impl Iterator<Item = String> + '_ {
+        self.archive
+            .file_names()
+            .map(|name| name.map(|name| name.to_string()).unwrap_or_default())
+    }
+
+    /// What the part at `place` in the file holds; `None` when there is none.
+    pub fn bytes_at(&mut self, place: usize, most: u64) -> Result<Option<Vec<u8>>, OfficeError> {
+        if place >= self.archive.len() {
+            return Ok(None);
+        }
+        let entry = self
+            .archive
+            .by_index(place)
+            .map_err(|_| OfficeError::Unreadable)?;
+        unpacked(entry, most).map(Some)
     }
 
     /// The name of the element the document's part is, read without unpacking all of it.
@@ -256,6 +267,20 @@ impl<R: Read + Seek> Package<R> {
     }
 }
 
+/// What `entry` holds, at most `most` bytes.
+fn unpacked(entry: impl Read, most: u64) -> Result<Vec<u8>, OfficeError> {
+    let mut bytes = Vec::new();
+    // Counted as it unpacks: the size the zip states may be a lie.
+    entry
+        .take(most + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| OfficeError::Unreadable)?;
+    match bytes.len() as u64 > most {
+        true => Err(OfficeError::TooLarge),
+        false => Ok(bytes),
+    }
+}
+
 /// A new package of these parts.
 pub fn packed(parts: &[(&str, String)]) -> io::Result<Vec<u8>> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -304,13 +329,13 @@ fn without(
 }
 
 /// The name of the part that holds the relations of the part `of`.
-fn relations_name(of: &str) -> String {
+pub fn relations_name(of: &str) -> String {
     let folder = folder_of(of);
     format!("{folder}_rels/{}.rels", &of[folder.len()..])
 }
 
 /// The folder of the part `name`, with its `/`; empty for one at the top.
-fn folder_of(name: &str) -> &str {
+pub fn folder_of(name: &str) -> &str {
     &name[..name.rfind('/').map_or(0, |at| at + 1)]
 }
 
@@ -322,7 +347,8 @@ fn related(relations: &str, kind: &str, folder: &str) -> Result<Option<String>, 
     Ok(found.map(|relation| relation.target))
 }
 
-fn relations_in(relations: &str, folder: &str) -> Result<Vec<Relation>, OfficeError> {
+/// The parts `relations` name, seen from `folder`; those outside the file left out.
+pub fn relations_in(relations: &str, folder: &str) -> Result<Vec<Relation>, OfficeError> {
     let tree = Tree::parse(relations)?;
     let inside = tree
         .children(&tree.root, "Relationship")

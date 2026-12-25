@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     excel::model::{Change, SheetName, SheetView},
     office::ReadOnly,
+    powerpoint::model::{Shape, Slide, TextChange},
     report_models::{LogEntry, Op, Report, ReportKind},
     word::blocks::Block,
 };
@@ -113,6 +114,42 @@ pub struct EditedWorkbook {
     pub changes: Vec<Change>,
     pub sheet: Option<usize>,
     pub language: Option<String>,
+}
+
+/// A PowerPoint file opened, as it is at `revision`. Its slides' lengths are in points.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReportPresentation {
+    #[serde(flatten)]
+    pub entry: ReportEntry,
+    pub revision: i64,
+    /// Why it can't be saved into; `None` when it can.
+    pub read_only: Option<ReadOnly>,
+    pub width: f64,
+    pub height: f64,
+    /// The shapes that stand behind slides, named by their place here.
+    pub backdrops: Vec<Vec<Shape>>,
+    pub slides: Vec<ShownSlide>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShownSlide {
+    /// What it stands on; `None` for a slide without its master's shapes.
+    pub backdrop: Option<usize>,
+    #[serde(flatten)]
+    pub slide: Slide,
+}
+
+/// The texts changed in a PowerPoint file as it was at `based_on`.
+#[derive(Debug, Deserialize)]
+pub struct EditedPresentation {
+    pub based_on: i64,
+    pub changes: Vec<TextChange>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PictureQuery {
+    /// The revision of the presentation that numbers the picture so.
+    pub revision: i64,
 }
 
 /// All of a Word document's blocks, edited on the document as it was at `based_on`.

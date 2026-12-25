@@ -40,6 +40,8 @@ pub enum ReportKind {
     Markdown,
     Word,
     Excel,
+    #[serde(rename = "powerpoint")]
+    PowerPoint,
 }
 
 impl ReportKind {
@@ -52,16 +54,22 @@ impl ReportKind {
             _ if path.file_name()?.to_str()?.starts_with("~$") => None,
             "docx" => Some(ReportKind::Word),
             "xlsx" => Some(ReportKind::Excel),
+            "pptx" => Some(ReportKind::PowerPoint),
             _ => None,
         }
     }
 
-    /// The ending of a file the app makes.
+    /// Whether the app makes new ones.
+    pub fn starts_empty(self) -> bool {
+        self != ReportKind::PowerPoint
+    }
+
     pub fn ending(self) -> &'static str {
         match self {
             ReportKind::Markdown => "md",
             ReportKind::Word => "docx",
             ReportKind::Excel => "xlsx",
+            ReportKind::PowerPoint => "pptx",
         }
     }
 }

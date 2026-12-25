@@ -136,6 +136,44 @@ pub(crate) fn with_file<T>(
     kind: ReportKind,
     work: impl FnOnce(Report, &Path) -> Result<T, AppErrors>,
 ) -> Result<T, AppErrors> {
+    held(db, user_id, id, kind, |_, folder, path| {
+        let found = look(folder, path)?;
+        let report = db.setup_new_transaction(|conn| {
+            files::take_in(conn, id, &found)?;
+            Ok(Database::get_entry_with_connection::<Report>(conn, id)?)
+        })?;
+        work(report, path)
+    })
+}
+
+/// [`with_file`] for a file known to be as it was at `revision`, which it need not read for that;
+/// 409 `report_changed` when it isn't.
+pub(crate) fn with_unchanged<T>(
+    db: &Database,
+    user_id: i64,
+    id: i64,
+    kind: ReportKind,
+    revision: i64,
+    work: impl FnOnce(&Path) -> Result<T, AppErrors>,
+) -> Result<T, AppErrors> {
+    held(db, user_id, id, kind, |report, folder, path| {
+        let metadata = file_in(folder, path)?;
+        let now = files::fingerprint(&metadata).map_err(|_| ReportError::FolderUnavailable)?;
+        if report.revision != revision || report.file.fingerprint != Some(now) {
+            return Err(ReportError::Changed.into());
+        }
+        work(path)
+    })
+}
+
+/// Runs `work` on the report `id` of `kind`, the library's folder and the path of its file, held.
+fn held<T>(
+    db: &Database,
+    user_id: i64,
+    id: i64,
+    kind: ReportKind,
+    work: impl FnOnce(Report, &Folder, &Path) -> Result<T, AppErrors>,
+) -> Result<T, AppErrors> {
     let allowed = |conn: &Connection, id| match readable(conn, user_id, id)?.kind() == kind {
         true => Ok(()),
         false => Err(DatabaseError::EntryNotFound.into()),
@@ -145,26 +183,27 @@ pub(crate) fn with_file<T>(
     let (folder, path) = placed.ok_or(ReportError::FolderUnavailable)?;
     folder.check()?;
     let _held = files::hold(&path);
-    let (_, placed) = db.read_now(place)?;
+    let (report, placed) = db.read_now(place)?;
     if placed.is_none_or(|(_, now)| now != path) {
         // Renamed since; the next try finds it.
         return Err(ReportError::FolderUnavailable.into());
     }
-    let found = look(&folder, &path)?;
-    let report = db.setup_new_transaction(|conn| {
-        files::take_in(conn, id, &found)?;
-        Ok(Database::get_entry_with_connection::<Report>(conn, id)?)
-    })?;
-    work(report, &path)
+    work(report, &folder, &path)
 }
 
-/// The file at `path` in `folder` as it is now.
-fn look(folder: &Folder, path: &Path) -> Result<files::Found, AppErrors> {
+/// The details of the file at `path`, which lies in `folder` and is no link out of it.
+fn file_in(folder: &Folder, path: &Path) -> Result<fs::Metadata, AppErrors> {
     let metadata = fs::symlink_metadata(path).map_err(files::disk_error)?;
     if !metadata.is_file() {
         return Err(ReportError::FolderUnavailable.into());
     }
     folder.check_inside(path.parent().unwrap_or(&folder.root))?;
+    Ok(metadata)
+}
+
+/// The file at `path` in `folder` as it is now.
+fn look(folder: &Folder, path: &Path) -> Result<files::Found, AppErrors> {
+    file_in(folder, path)?;
     files::read(path).map_err(|problem| match problem {
         ScanProblem::DocumentUnreadable => ReportError::DocumentUnreadable.into(),
         _ => ReportError::FolderUnavailable.into(),

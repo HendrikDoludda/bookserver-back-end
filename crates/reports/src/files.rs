@@ -148,7 +148,7 @@ pub struct Found {
 
 pub enum Contents {
     Text(Text),
-    /// A Word or Excel file, whose contents stay in it alone.
+    /// A Word, Excel or PowerPoint file, whose contents stay in it alone.
     Document,
 }
 
@@ -166,6 +166,7 @@ pub fn read(path: &Path) -> Result<Found, ScanProblem> {
     let root = match ReportKind::of(path) {
         Some(ReportKind::Word) => Some("w:document"),
         Some(ReportKind::Excel) => Some("workbook"),
+        Some(ReportKind::PowerPoint) => Some("p:presentation"),
         Some(ReportKind::Markdown) | None => None,
     };
     if let Some(root) = root {
@@ -830,6 +831,7 @@ pub fn create(
             ReportKind::Markdown => Vec::new(),
             ReportKind::Word => word::template::empty()?,
             ReportKind::Excel => excel::template::empty()?,
+            ReportKind::PowerPoint => return Err(io::ErrorKind::Unsupported.into()),
         };
         file.write_all(&bytes)?;
         file.sync_all()?;

@@ -4,11 +4,10 @@
 use std::{
     collections::HashMap,
     io::{Read, Seek},
-    time::{Duration, Instant},
 };
 
 use quick_xml::escape::partial_escape;
-use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
+use similar::DiffOp;
 
 use super::{
     blocks::{renumbered, Block, List, Paragraph, Span, MAX_LEVEL},
@@ -18,13 +17,10 @@ use super::{
 };
 use crate::office::{
     package::{Changes, Package},
+    text::{compare, insert_after, is_allowed, stayed},
     xml::Tree,
     OfficeError,
 };
-
-/// How long one comparison takes at most: past it the rest counts as changed, which keeps the text
-/// right but may lose a font.
-const DIFF_LIMIT: Duration = Duration::from_secs(1);
 
 /// The parts that make `document` say `blocks`; none when it does already.
 pub fn patch<R: Read + Seek>(
@@ -110,11 +106,6 @@ fn check(blocks: &[Block], source: &Source) -> Result<(), OfficeError> {
     }
 }
 
-/// Whether XML can hold `character`, and a paragraph too: a line break would be another paragraph.
-fn is_allowed(character: char) -> bool {
-    character == '\t' || (character >= ' ' && !matches!(character, '\u{fffe}' | '\u{ffff}'))
-}
-
 /// Blocks of the document, by their places in it, that others take the place of.
 struct Region {
     old: std::ops::Range<usize>,
@@ -160,11 +151,6 @@ fn key_of(block: &Block) -> String {
         });
     }
     key
-}
-
-fn compare<T: std::hash::Hash + Eq + Ord>(old: &[T], new: &[T]) -> Vec<DiffOp> {
-    let deadline = Some(Instant::now() + DIFF_LIMIT);
-    capture_diff_slices_deadline(Algorithm::Myers, old, new, deadline)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -377,20 +363,7 @@ impl<'a> Patching<'_, 'a> {
             .iter()
             .flat_map(|draft| draft.letters.iter().map(|letter| letter.key))
             .collect();
-        let mut was = vec![None; keys.len()];
-        for step in compare(&old.keys, &keys) {
-            if let DiffOp::Equal {
-                old_index,
-                new_index,
-                len,
-            } = step
-            {
-                for offset in 0..len {
-                    was[new_index + offset] = Some(old_index + offset);
-                }
-            }
-        }
-        let mut was = was.into_iter();
+        let mut was = stayed(&old.keys, &keys).into_iter();
         let mut above = region.old.start.checked_sub(1);
         for draft in &mut drafts {
             for letter in &mut draft.letters {
@@ -616,15 +589,6 @@ fn push_between(mark: &Mark, xml: &mut String) {
     if mark.anywhere {
         xml.push_str(&mark.xml);
     }
-}
-
-/// Puts `part` behind the last of `before` in `parts`: Word refuses a file with them out of order.
-fn insert_after(parts: &mut Vec<(String, String)>, before: &[&str], part: (String, String)) {
-    let at = parts
-        .iter()
-        .rposition(|(name, _)| before.contains(&name.as_str()))
-        .map_or(0, |last| last + 1);
-    parts.insert(at, part);
 }
 
 type LetterLook<'a> = (Option<&'a str>, bool, bool);

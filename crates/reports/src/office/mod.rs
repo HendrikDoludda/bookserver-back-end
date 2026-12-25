@@ -1,6 +1,7 @@
-//! What Word and Excel files share: a zip of XML parts, untrusted and possibly hostile.
+//! What Word, Excel and PowerPoint files share: a zip of XML parts, untrusted and possibly hostile.
 
 pub mod package;
+pub mod text;
 pub mod xml;
 
 use serde::Serialize;

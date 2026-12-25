@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::office::text::tidied;
+pub use crate::office::text::{Kept, KeptKind, Span, TextSpan};
+
 pub const MAX_LEVEL: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,78 +37,13 @@ pub enum ListKind {
     Number,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Span {
-    Text(TextSpan),
-    Kept(Kept),
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextSpan {
-    pub text: String,
-    #[serde(default)]
-    pub bold: bool,
-    #[serde(default)]
-    pub italic: bool,
-}
-
-/// Something the app shows but doesn't edit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Kept {
-    /// Its number among all of the document's, counted from 0 in reading order.
-    pub kept: usize,
-    #[serde(default)]
-    pub kind: KeptKind,
-    #[serde(default)]
-    pub text: String,
-}
-
-// A device sends back the number alone; the rest is for showing it.
-impl PartialEq for Kept {
-    fn eq(&self, other: &Self) -> bool {
-        self.kept == other.kept
-    }
-}
-
-impl Eq for Kept {}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeptKind {
-    Table,
-    Picture,
-    Link,
-    Field,
-    Note,
-    LineBreak,
-    PageBreak,
-    Change,
-    #[default]
-    #[serde(other)]
-    Other,
-}
-
 impl Paragraph {
-    /// It with neighbouring pieces of one look joined and empty ones left out, so that two
-    /// paragraphs that look the same are equal.
+    /// It as any other that looks the same is: see [`tidied`].
     pub fn tidied(self) -> Paragraph {
-        let mut spans: Vec<Span> = Vec::with_capacity(self.spans.len());
-        for span in self.spans {
-            match (spans.last_mut(), span) {
-                (_, Span::Text(new)) if new.text.is_empty() => {}
-                (Some(Span::Text(last)), Span::Text(new))
-                    if (last.bold, last.italic) == (new.bold, new.italic) =>
-                {
-                    last.text.push_str(&new.text);
-                }
-                (_, span) => spans.push(span),
-            }
-        }
         Paragraph {
             heading: self.heading,
             list: self.list.filter(|_| self.heading.is_none()),
-            spans,
+            spans: tidied(self.spans),
         }
     }
 }
