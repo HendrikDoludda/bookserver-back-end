@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     body::Body,
     extract::State,
-    http::{header, Response, StatusCode},
+    http::{header, HeaderValue, Request, Response, StatusCode},
     response::{sse::Event, IntoResponse},
     Json,
 };
@@ -32,6 +32,7 @@ use bookserver_core::{
         event_stream::event_stream,
         extractors::{AuthSession, JsonBody, LibraryReader, PathParams, QueryParams},
     },
+    stream_reader::serve_file,
 };
 
 /// `GET /api/v1/reports/libraries/{id}/items`: the library's reports, the last changed first, each
@@ -170,6 +171,24 @@ pub async fn get_picture(
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
     Ok((headers, picture.bytes).into_response())
+}
+
+/// `GET /api/v1/reports/{id}/file`: the Word, Excel or PowerPoint file as it is on the disk, with
+/// HTTP range support; 404 `not_found` as [`get_document`], and for a Markdown report.
+pub async fn get_file(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    request: Request<Body>,
+) -> Result<Response<Body>, AppErrors> {
+    let (path, kind) = documents::file(db, session.0.user_id, id).await?;
+    let mut response = serve_file(&path, Some(kind.media_type()), request).await;
+    // As in [`get_picture`].
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
 }
 
 /// `PATCH /api/v1/reports/{id}` with `{"title"}`: the renamed report; 400 `invalid_name` as on

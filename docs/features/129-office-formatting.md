@@ -1,0 +1,53 @@
+# Office formatting
+
+State: in progress
+
+More of a Word or Excel file edited in the app ([Office documents](72-office-documents.md)): text looks, fonts,
+styles, alignment and tables in Word; the looks of cells, merging and conditional formatting in Excel. As there, a
+save patches the original, and what the app can't edit stays as it was. Word, Excel and
+PowerPoint files can also be downloaded.
+
+Colours are chosen from one fixed palette in both, the 15 of Word's highlighter: yellow, bright green, turquoise,
+pink, blue, red, dark blue, teal, green, violet, dark red, dark yellow, dark grey, light grey, black; or none. Any
+other colour a file has is shown and kept.
+
+## Build
+
+### Word
+- [ ] 0.4 h · Underline, strikethrough, text colour and highlight of a piece of text, read and written; `TextSpan` is shared with PowerPoint, which stays at bold and italic; a look a save leaves out stays as it is, so an older app strips none [BE]
+- [ ] 0.2 h · A paragraph's alignment, that of its style included, read and written [BE]
+- [ ] 0.3 h · Both in the Word editor and its toolbar; colours that stay readable in dark mode, as in a sheet [FE]
+- [ ] 0.3 h · Changed copies of `fleather` 1.28.0 and `parchment` 1.27.0 in the app's repository, their MIT licences kept, with formats for font, font size and paragraph style; every change to them listed beside them for the next update [FE]
+- [ ] 0.3 h · Font and font size of a piece of text, those its style gives it included, read and written [BE]
+- [ ] 0.3 h · A paragraph's style: Title, Subtitle, Quote and the document's own by name, one the document lacks added as headings are [BE]
+- [ ] 0.4 h · Font, size and style in the Word editor and its toolbar: the document's fonts and a few common ones offered, one the device lacks drawn in the app's own [FE]
+- [ ] 0.5 h · A table read as rows of cells, each with its paragraphs, fill and merged area; it stays a kept block for an older app; one inside another table, or with tracked changes, stays kept as a whole [BE]
+- [ ] 0.5 h · Changed cell texts and fills patched into the table, every other cell copied as it is, and read back before it counts [BE]
+- [ ] 0.4 h · Rows and columns added and deleted, refused where they cut through a merged area; a new table with borders [BE]
+- [ ] 0.5 h · Tables drawn in the document; a tapped cell edited in a panel, as a slide's text is [FE]
+- [ ] 0.3 h · Inserting a table, adding and deleting rows and columns, a cell's fill, with undo [FE]
+- [ ] 0.4 h · Table cells merged, their texts joined as Word does, and split again [BE]
+- [ ] 0.2 h · Selecting several cells of a table, merging and splitting them [FE]
+- [ ] 0.5 h · Word formatting and tables checked by hand
+
+### Excel
+- [ ] 0.4 h · Underline, strikethrough, font size, text colour, fill, alignment both ways and line wrap in `Look` and `Change`, each written as a new look made from the cell's old one [BE]
+- [ ] 0.3 h · Borders: none, all, outline and bottom, thin or thick, read and written [BE]
+- [ ] 0.3 h · A cell's number format chosen from number, thousands, currency, percentage, date and text, with its decimals [BE]
+- [ ] 0.2 h · Column widths and row heights written; both refused on a protected sheet [BE]
+- [ ] 0.4 h · Selecting several cells, whole rows and columns, by drag, long press and Shift; today only one can be [FE]
+- [ ] 0.3 h · One change over all selected cells, undone as one step and within the 10,000 cells a save takes [FE]
+- [ ] 0.4 h · The new looks drawn in the grid and set from the toolbar [FE]
+- [ ] 0.2 h · Column widths and row heights changed by dragging the header's edge [FE]
+- [ ] 0.3 h · Cells merged and split; refused over a table, an array formula, a pivot table or part of a merged area [BE]
+- [ ] 0.2 h · Merge and split in the toolbar, with a question first when more than the top left cell holds something: the rest is lost, as in Excel [FE]
+- [ ] 0.5 h · Conditional formatting read and its looks worked out for the cells shown: comparisons, texts, duplicates, highest and lowest, colour scales; other rules, those with a formula included, listed as not shown and kept [BE]
+- [ ] 0.4 h · Rules of the kinds shown added, changed, deleted and reordered, every other rule copied as it is [BE]
+- [ ] 0.4 h · Conditional looks drawn in the grid, marked as outdated while a value is unsaved; a panel with the sheet's rules [FE]
+- [ ] 0.5 h · Excel formatting checked by hand
+
+### Download
+- [x] 0.2 h · `GET /reports/{id}/file`: a Word, Excel or PowerPoint file as it is on the disk, for whoever may read the report; its path checked to lie in the library's folder [BE]
+- [x] 0.3 h · Download in the menu of the three screens, read-only files included, saved under the file's own name where the user chooses; with unsaved changes it asks first whether to save them [FE]
+- [ ] 0.2 h · Downloads checked by hand on a phone and a computer: each kind opens in its Office program
+- [ ] 0.3 h · Markdown reports downloaded as `.md` the same way, one that is only in the database included: its lines written out as a file's would be [BE + FE]

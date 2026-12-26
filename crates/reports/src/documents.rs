@@ -4,7 +4,7 @@
 use std::{
     fs::{self, File},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -79,6 +79,26 @@ pub async fn save(
             }
             let (_, document) = open(path)?;
             answer(&db, user_id, id, &document)
+        })
+    })
+    .await
+}
+
+/// Where the file of the Word, Excel or PowerPoint document `id` lies, and its kind; refused as
+/// [`read`], but a file the app can't read is found too.
+pub async fn file(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+) -> Result<(PathBuf, ReportKind), AppErrors> {
+    files::on_disk(move || {
+        let kind = db.read_now(|conn| Ok::<_, AppErrors>(readable(conn, user_id, id)?.kind()))?;
+        if kind == ReportKind::Markdown {
+            return Err(DatabaseError::EntryNotFound.into());
+        }
+        held(&db, user_id, id, kind, |_, folder, path| {
+            file_in(folder, path)?;
+            Ok((path.to_path_buf(), kind))
         })
     })
     .await
@@ -244,13 +264,18 @@ pub(crate) fn entry_of(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use axum::{http::StatusCode, Router};
+    use axum::{
+        body::to_bytes,
+        http::{header, HeaderMap, StatusCode},
+        Router,
+    };
     use serde_json::{json, Value};
+    use tower::ServiceExt; // for `oneshot`
 
     use super::*;
     use crate::{
+        excel::test_files::workbook,
+        powerpoint::test_files::deck,
         report_models::ReportColumns,
         test_support::{reports_app, ReportFolder},
         word::test_files::{blocks, body, plain, word, word_with, zip_of},
@@ -555,6 +580,93 @@ mod tests {
             ));
         }
         assert_eq!(blocks(&fs::read(&path).unwrap()), [plain("Rome")]);
+    }
+
+    async fn download(files: &ReportFolder, token: &str, id: i64) -> (u16, HeaderMap, Vec<u8>) {
+        let request = authorized("GET", &format!("/api/v1/reports/{id}/file"), token, None);
+        let answer = reports_app(&files.temp).oneshot(request).await.unwrap();
+        let (status, headers) = (answer.status().as_u16(), answer.headers().clone());
+        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        (status, headers, body.to_vec())
+    }
+
+    #[tokio::test]
+    async fn each_kind_of_file_is_downloaded_as_it_is() {
+        let settings = "<w:settings><w:documentProtection w:enforcement=\"1\"/></w:settings>";
+        let files = ReportFolder::new();
+        let token = logged_in(&files.temp, "reader", "member");
+        let office = "application/vnd.openxmlformats-officedocument";
+        let all = [
+            (
+                "Trips/Übersicht.docx",
+                word(TRIP),
+                "wordprocessingml.document",
+            ),
+            (
+                "Form.docx",
+                word_with(TRIP, &[("word/settings.xml", settings)]),
+                "wordprocessingml.document",
+            ),
+            ("Costs.xlsx", workbook(""), "spreadsheetml.sheet"),
+            ("Talk.pptx", deck(""), "presentationml.presentation"),
+        ];
+        for (name, bytes, _) in &all {
+            put(&files, name, bytes);
+        }
+        assert_eq!(files.scan().added, all.len());
+        for (name, bytes, kind) in all {
+            let (status, headers, body) = download(&files, &token, files.id_of(name)).await;
+            assert_eq!(status, 200, "{name}");
+            assert!(body == bytes, "{name} came changed");
+            assert_eq!(headers[header::CONTENT_TYPE], format!("{office}.{kind}"));
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_download_has_what_was_saved_last() {
+        let (files, path, id) = trip();
+        let token = logged_in(&files.temp, "reader", "member");
+        write(&files, id, 0, "Oslo").await.unwrap();
+        let (_, _, body) = download(&files, &token, id).await;
+        assert_eq!(blocks(&body), [plain("Oslo")]);
+        // One the app can't read is still the user's file.
+        fs::write(&path, b"damaged").unwrap();
+        assert_eq!(download(&files, &token, id).await.2, b"damaged");
+    }
+
+    #[tokio::test]
+    async fn only_who_sees_the_library_downloads_and_no_markdown() {
+        let (files, _, id) = trip();
+        files.put("Text.md", "x\n");
+        files.scan();
+        let token = logged_in(&files.temp, "reader", "member");
+        assert_eq!(download(&files, &token, id).await.0, 200);
+        for missing in [files.id_of("Text.md"), 999] {
+            assert_eq!(download(&files, &token, missing).await.0, 404);
+        }
+        assert_eq!(download(&files, "wrong", id).await.0, 401);
+        restrict(&files.temp, "reader", &[]);
+        assert_eq!(download(&files, &token, id).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn a_file_gone_or_replaced_by_a_link_is_not_downloaded() {
+        let (files, path, id) = trip();
+        let token = logged_in(&files.temp, "reader", "member");
+        fs::remove_file(&path).unwrap();
+        let (status, _, body) = download(&files, &token, id).await;
+        assert!(status >= 400, "{status}");
+        assert!(serde_json::from_slice::<Value>(&body).unwrap()["error"].is_string());
+        #[cfg(unix)]
+        {
+            let secret = files.dir.path().join("secret.docx");
+            fs::write(&secret, b"secret").unwrap();
+            std::os::unix::fs::symlink(&secret, &path).unwrap();
+            let (status, _, body) = download(&files, &token, id).await;
+            assert!(status >= 400, "{status}");
+            assert!(!body.windows(6).any(|part| part == b"secret"));
+        }
     }
 
     #[tokio::test]

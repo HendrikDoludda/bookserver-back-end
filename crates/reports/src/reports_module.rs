@@ -19,7 +19,7 @@ use crate::{
     report_models::{Report, ReportColumns},
     routes::{
         api_caller::{
-            create_report, delete_report, get_document, get_library_reports, get_picture,
+            create_report, delete_report, get_document, get_file, get_library_reports, get_picture,
             get_presentation, get_report, get_version, get_versions, get_workbook, rename_report,
             report_events, restore_version, save_document, save_presentation, save_workbook,
             send_ops,
@@ -126,6 +126,7 @@ fn report_routes() -> Router<ReportsState> {
                 .put(save_presentation)
                 .layer(DefaultBodyLimit::max(MAX_PART_BYTES as usize)),
         )
+        .route("/{id}/file", get(get_file))
         .route("/{id}/presentation/pictures/{number}", get(get_picture))
         .route("/{id}/ops", post(send_ops))
         .route("/{id}/events", get(report_events))

@@ -11,7 +11,7 @@ person holding the device can capture.
 - [ ] ? h · Schema for the permission on [92](92-per-library-permissions.md)'s user↔library table, per the decisions below [DB]
 - [ ] ? h · Model and `FromRow` / `Insert` / `Update` / `Search` impls for it [BE]
 - [ ] ? h · A `DownloadPermitted` extractor composed on `AuthSession`, reading the permission from the user's row on every request — never from the request itself, and not cached in the session, so a change applies on the next request [BE]
-- [ ] ? h · Put `DownloadPermitted` where the download-route decision says: a restricted user gets 403 with a generic body and no bytes, and can still stream and read the same title [BE]
+- [ ] ? h · Put `DownloadPermitted` where the download-route decision says: a restricted user gets 403 with a generic body and no bytes, and can still stream and read the same title; `GET /reports/{id}/file` ([129](129-office-formatting.md)) is such a route, and nothing but Download uses it [BE]
 - [ ] ? h · Include the permission in the current user's API response, so the app can hide the download button — a courtesy; the server still refuses [BE]
 - [ ] ? h · Hide the download button for users without the permission [FE]
 - [ ] ? h · Admin UI: set the permission per user (and per library, if the access model goes that way) [FE]

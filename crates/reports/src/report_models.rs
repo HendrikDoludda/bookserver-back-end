@@ -72,6 +72,21 @@ impl ReportKind {
             ReportKind::PowerPoint => "pptx",
         }
     }
+
+    pub fn media_type(self) -> &'static str {
+        match self {
+            ReportKind::Markdown => "text/markdown; charset=utf-8",
+            ReportKind::Word => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
+            ReportKind::Excel => {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            }
+            ReportKind::PowerPoint => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
+        }
+    }
 }
 
 impl Report {
