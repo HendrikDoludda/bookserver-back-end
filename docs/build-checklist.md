@@ -14,7 +14,7 @@
 | OPDS catalog feed | Phase 2 | not started | [23-opds-feed](features/23-opds-feed.md) |
 | Download permission | Phase 2 | not started | [24-download-permissions](features/24-download-permissions.md) |
 | Desktop auto-update | Phase 2 | blocked | [25-desktop-auto-update](features/25-desktop-auto-update.md) |
-| Office documents | Phase 2 | in progress | [72-office-documents](features/72-office-documents.md) |
+| Office documents | Phase 2 | completed | [72-office-documents](features/72-office-documents.md) |
 | Loan window | Phase 2 | blocked | [75-loan-window](features/75-loan-window.md) |
 | Release pipeline | Phase 2 | blocked | [76-release-pipeline](features/76-release-pipeline.md) |
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |
@@ -39,5 +39,5 @@
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
 | Database server instead of SQLite | — | blocked | [125-database-server](features/125-database-server.md) |
-| Replace chrono | cross-cutting | in progress | [127-replace-chrono](features/127-replace-chrono.md) |
+| Replace chrono | cross-cutting | completed | [127-replace-chrono](features/127-replace-chrono.md) |
 | Bugfixes | ongoing | in progress | [99-bugfixes](features/99-bugfixes.md) |

@@ -1,2 +1,0 @@
-- [ ] Put a screenshot into a photo folder and scan it: the app dates it to the minute Finder shows as its last change
-- [ ] Reading and listening statistics and the reading goal show the same numbers as before the update

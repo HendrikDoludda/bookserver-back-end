@@ -1,6 +1,6 @@
 # Replace chrono
 
-State: in progress
+State: completed
 
 `chrono`, the date and time crate, is no longer maintained (RUSTSEC-2026-0543): a hole found in it
 would not be fixed. A maintained crate takes its place, and nothing a user sees changes.
