@@ -391,12 +391,15 @@ mod tests {
         let dressed = json!({ "sheet": 0, "cell": "H9",
             "value": { "type": "text", "text": "Trip" }, "underline": true, "strikethrough": true,
             "size": 14.5, "color": "#0000FF", "fill": "#ffff00", "align": "right",
-            "vertical": "center", "wrap": true });
+            "vertical": "center", "wrap": true,
+            "borders": { "left": "thin", "bottom": "thick", "top": "none", "right": null } });
         let (status, saved) = save(&opened["revision"], dressed).await;
         assert_eq!(status, 200, "{saved}");
         let expected = json!({ "bold": false, "italic": false, "underline": true,
             "strikethrough": true, "size": 14.5, "color": "#0000ff", "fill": "#ffff00",
-            "align": "right", "vertical": "center", "wrap": true, "format": "number" });
+            "align": "right", "vertical": "center", "wrap": true, "format": "number",
+            "borders": { "left": { "width": "thin", "color": null },
+                "bottom": { "width": "thick", "color": null } } });
         assert_eq!(look_in(&saved), expected);
 
         // What an app from before these looks sends.
@@ -414,6 +417,8 @@ mod tests {
             json!({ "align": "justify" }),
             json!({ "vertical": "auto" }),
             json!({ "size": 0 }),
+            json!({ "borders": { "left": "medium" } }),
+            json!({ "borders": "all" }),
         ] {
             let mut change = json!({ "sheet": 0, "cell": "H9" });
             change

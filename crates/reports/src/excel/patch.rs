@@ -108,13 +108,15 @@ pub fn patch<R: Read + Seek>(
         let grid = Grid::read(&tree)?;
         let locked = locked(package, &part, &grid)?;
         let covered = merged(&tree);
-        // A locked cell may still look different, but a pivot table is drawn anew by Excel.
+        // A locked cell may still look different, but a pivot table is drawn anew by Excel. The
+        // cells under a merged one hold the lines at its right and bottom.
         let is_locked = |place, change: &Change| {
             locked.iter().any(|(area, why)| {
                 area.contains(place) && (change.value.is_some() || *why == Lock::Pivot)
-            }) || covered
-                .iter()
-                .any(|area| area.contains(place) && area.first != place)
+            }) || !change.is_only_borders()
+                && covered
+                    .iter()
+                    .any(|area| area.contains(place) && area.first != place)
         };
         if is_protected(&tree) {
             return Err(OfficeError::Misfit);
@@ -280,6 +282,7 @@ fn edit_of(
         align: change.align,
         vertical: change.vertical,
         wrap: change.wrap,
+        borders: change.borders,
         format: None,
     };
     let content = match &change.value {
@@ -719,7 +722,10 @@ fn recalculated(xml: &str) -> Result<String, OfficeError> {
 mod tests {
     use super::*;
     use crate::excel::{
-        model::{Align, AlignChoice, Paint, SheetView, VerticalAlign},
+        model::{
+            Align, AlignChoice, BorderChange, Borders, LineChoice, LineWidth, Paint, SheetView,
+            VerticalAlign,
+        },
         test_files::{
             cleared, date, formula as typed, number, opened, part, sheet_xml, text, view, workbook,
             workbook_with, written, SECOND, SHEET,
@@ -1001,6 +1007,106 @@ mod tests {
         }
     }
 
+    /// Lines at the sides of `cell` that `sides` names by their first letters.
+    fn lined(cell: &str, sides: &str, choice: LineChoice) -> Change {
+        let side = |letter| sides.contains(letter).then_some(choice);
+        Change {
+            value: None,
+            borders: Some(BorderChange {
+                left: side('l'),
+                right: side('r'),
+                top: side('t'),
+                bottom: side('b'),
+            }),
+            ..number(cell, 0.0)
+        }
+    }
+
+    /// The sides of `cell` with a line, as [`lined`] names them, thick ones in capitals.
+    fn lines_of(view: &SheetView, name: &str) -> String {
+        let Borders {
+            left,
+            right,
+            top,
+            bottom,
+        } = &view.looks[cell(view, name).look].borders;
+        [(left, 'l'), (right, 'r'), (top, 't'), (bottom, 'b')]
+            .into_iter()
+            .filter_map(|(line, letter)| {
+                Some(match line.as_ref()?.width {
+                    LineWidth::Thick => letter.to_ascii_uppercase(),
+                    _ => letter,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn borders_are_set_on_full_empty_new_and_locked_cells() {
+        let relations = "<Relationships><Relationship Id=\"a\" Type=\"x/table\" \
+            Target=\"../tables/table1.xml\"/></Relationships>";
+        let table = "<table ref=\"A2:B4\"/>";
+        let rows = format!("{ONE}<row r=\"3\"><c r=\"A3\" s=\"3\"/></row>");
+        let file = workbook_with(&[
+            (SHEET, &sheet_xml("", &rows, "")),
+            ("xl/worksheets/_rels/sheet1.xml.rels", relations),
+            ("xl/tables/table1.xml", table),
+        ]);
+        let changes = vec![
+            lined("A2", "lrtb", LineChoice::Thin),
+            lined("A3", "b", LineChoice::Thick),
+            lined("D9", "t", LineChoice::Thin),
+            Change {
+                value: Some(Value::Bool { bool: true }),
+                ..lined("D1", "r", LineChoice::Thin)
+            },
+        ];
+        let file = written(&file, changes).unwrap();
+        let view = view(&file, 0, Language::German);
+        let lines = ["A2", "A3", "D9", "D1"].map(|name| lines_of(&view, name));
+        assert_eq!(lines, ["lrtb", "B", "t", "r"]);
+        assert_eq!(cell(&view, "A2").shown.as_deref(), Some("1,00 €"));
+
+        let bare = written(&file, vec![lined("A2", "lt", LineChoice::None)]).unwrap();
+        let view = crate::excel::test_files::view(&bare, 0, Language::German);
+        assert_eq!(lines_of(&view, "A2"), "rb");
+    }
+
+    #[test]
+    fn a_merged_area_gets_its_frame_through_the_cells_under_it() {
+        let merged = "<mergeCells><mergeCell ref=\"D1:E2\"/></mergeCells>";
+        let file = workbook_with(&[(SHEET, &sheet_xml("", ONE, merged))]);
+        let frame = [("D1", "lt"), ("E1", "rt"), ("D2", "lb"), ("E2", "rb")];
+        let changes = frame.map(|(name, sides)| lined(name, sides, LineChoice::Thick));
+        let after = written(&file, changes.to_vec()).unwrap();
+        let view = view(&after, 0, Language::German);
+        for (name, sides) in frame {
+            assert_eq!(lines_of(&view, name), sides.to_uppercase(), "{name}");
+        }
+        assert_eq!(view.merged, ["D1:E2"]);
+
+        let line = || lined("E2", "r", LineChoice::Thin);
+        for more in [
+            number("E2", 1.0),
+            cleared("E2"),
+            Change {
+                bold: Some(true),
+                ..line()
+            },
+            Change {
+                fill: Some(Paint::None),
+                ..line()
+            },
+            dressed("E2", None),
+        ] {
+            let shown = format!("{more:?}");
+            assert_eq!(refused(&file, more), Some(OfficeError::Misfit), "{shown}");
+        }
+        let locked = sheet_xml("", ONE, "<sheetProtection sheet=\"1\"/>");
+        let locked = workbook_with(&[(SHEET, &locked)]);
+        assert_eq!(refused(&locked, line()), Some(OfficeError::Misfit));
+    }
+
     #[test]
     fn only_sizes_excel_knows_are_taken() {
         let file = workbook(ONE);
@@ -1042,6 +1148,16 @@ mod tests {
         };
         assert!(says_so(0xff0000));
         assert!(!says_so(0xfe0000));
+
+        let line = |sides| vec![lined("A2", sides, LineChoice::Thin)];
+        let (mut package, mut book) = opened(&file).unwrap();
+        let patch = super::patch(&mut package, &mut book, line("lb")).unwrap();
+        let says_so = |sides| {
+            let file = written(&file, line(sides)).unwrap();
+            says(&mut opened(&file).unwrap().0, &patch).unwrap()
+        };
+        assert!(says_so("lb"));
+        assert!(!says_so("lt"));
     }
 
     #[test]
@@ -1326,6 +1442,18 @@ mod tests {
                         ];
                         change.vertical = verticals[random(3) as usize];
                         change.wrap = [None, Some(true), Some(false)][random(3) as usize];
+                        let lines = [
+                            None,
+                            Some(LineChoice::None),
+                            Some(LineChoice::Thin),
+                            Some(LineChoice::Thick),
+                        ];
+                        change.borders = Some(BorderChange {
+                            left: lines[random(4) as usize],
+                            right: lines[random(4) as usize],
+                            top: None,
+                            bottom: lines[random(4) as usize],
+                        });
                         (format!("{} {name}", change.sheet), change)
                     })
                     .collect();

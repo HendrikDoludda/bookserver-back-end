@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use super::{
-    model::{Align, AlignChoice, FormatKind, Look, Paint, VerticalAlign},
+    model::{
+        Align, AlignChoice, BorderChange, Borders, FormatKind, Line, LineChoice, LineWidth, Look,
+        Paint, VerticalAlign,
+    },
     shown::{Format, Language},
     NAMESPACE,
 };
@@ -77,9 +80,29 @@ struct Fill {
 }
 
 #[derive(Clone)]
+struct Border {
+    lines: Borders,
+    raw: String,
+}
+
+/// The order of a border's parts.
+const BORDER_PARTS: [&str; 7] = [
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "diagonal",
+    "vertical",
+    "horizontal",
+];
+
+const NO_BORDER: &str = "<border/>";
+
+#[derive(Clone)]
 struct CellLook {
     font: usize,
     fill: usize,
+    border: usize,
     format: u32,
     /// As the file names it: it has more kinds than the app.
     horizontal: Option<String>,
@@ -104,10 +127,11 @@ pub struct Styles {
     xml: Option<String>,
     fonts: Vec<Font>,
     fills: Vec<Fill>,
+    borders: Vec<Border>,
     codes: HashMap<u32, String>,
     looks: Vec<CellLook>,
-    /// How many of `fonts`, `fills` and `looks` the file has.
-    known: (usize, usize, usize),
+    /// How many of `fonts`, `fills`, `borders` and `looks` the file has.
+    known: [usize; 4],
     /// What [`Styles::variant`] answered: many cells often change alike.
     made: HashMap<(usize, Wanted), usize>,
 }
@@ -126,6 +150,7 @@ pub struct Wanted {
     pub align: Option<AlignChoice>,
     pub vertical: Option<VerticalAlign>,
     pub wrap: Option<bool>,
+    pub borders: Option<BorderChange>,
     pub format: Option<u32>,
 }
 
@@ -136,9 +161,10 @@ impl Styles {
             xml: None,
             fonts: Vec::new(),
             fills: Vec::new(),
+            borders: Vec::new(),
             codes: HashMap::new(),
             looks: Vec::new(),
-            known: (0, 0, 0),
+            known: [0; 4],
             made: HashMap::new(),
         };
         let base = || {
@@ -167,13 +193,18 @@ impl Styles {
                 styles.codes.insert(id, code);
             }
         }
-        for font in list("fonts", "font") {
-            let color = tree.child(&font, "color");
-            // The theme's first two are the plain text and page, which the app has its own of.
-            let is_plain = color.is_some_and(|color| {
-                tree.attribute(color, "theme").as_deref() == Some("1")
-                    && tree.attribute(color, "tint").is_none()
+        for border in list("borders", "border") {
+            styles.borders.push(Border {
+                lines: Borders {
+                    left: line_of(&tree, &border, "left", theme),
+                    right: line_of(&tree, &border, "right", theme),
+                    top: line_of(&tree, &border, "top", theme),
+                    bottom: line_of(&tree, &border, "bottom", theme),
+                },
+                raw: tree.raw(&border).to_string(),
             });
+        }
+        for font in list("fonts", "font") {
             styles.fonts.push(Font {
                 bold: is_on(&tree, &font, "b"),
                 italic: is_on(&tree, &font, "i"),
@@ -183,9 +214,7 @@ impl Styles {
                     .child(&font, "sz")
                     .and_then(|size| tree.attribute(size, "val")?.parse().ok())
                     .filter(|size: &f64| size.is_finite()),
-                color: color
-                    .filter(|_| !is_plain)
-                    .and_then(|color| color_of(&tree, color, theme)),
+                color: color_in(&tree, &font, theme),
                 raw: tree.raw(&font).to_string(),
             });
         }
@@ -212,6 +241,7 @@ impl Styles {
             styles.looks.push(CellLook {
                 font: number("fontId") as usize,
                 fill: number("fillId") as usize,
+                border: number("borderId") as usize,
                 format: number("numFmtId"),
                 horizontal: aligned("horizontal").filter(|kind| kind != "general"),
                 vertical: match aligned("vertical").as_deref() {
@@ -223,7 +253,7 @@ impl Styles {
                 raw: tree.raw(&look).to_string(),
             });
         }
-        styles.known = (styles.fonts.len(), styles.fills.len(), styles.looks.len());
+        styles.known = styles.counts();
         styles.xml = Some(source);
         Ok(styles)
     }
@@ -264,6 +294,11 @@ impl Styles {
             align: look.align(),
             vertical: look.vertical,
             wrap: look.wrap,
+            borders: self
+                .borders
+                .get(look.border)
+                .map(|border| border.lines.clone())
+                .unwrap_or_default(),
             format: if format.is_text {
                 FormatKind::Text
             } else if format.is_date {
@@ -303,6 +338,15 @@ impl Styles {
             look.fill = fill;
             let fill = fill.to_string();
             look.raw = with_start(&look.raw, &[("fillId", &fill), ("applyFill", "1")])?;
+        }
+        let border = match wanted.borders {
+            Some(change) => self.border_like(look.border, change)?,
+            None => look.border,
+        };
+        if border != look.border {
+            look.border = border;
+            let border = border.to_string();
+            look.raw = with_start(&look.raw, &[("borderId", &border), ("applyBorder", "1")])?;
         }
         align(&mut look, &wanted)?;
         if let Some(format) = wanted.format.filter(|format| *format != look.format) {
@@ -431,20 +475,102 @@ impl Styles {
         self.fills.len() - 1
     }
 
+    fn border_like(&mut self, border: usize, change: BorderChange) -> Result<usize, OfficeError> {
+        let none = || Border {
+            lines: Borders::default(),
+            raw: NO_BORDER.to_string(),
+        };
+        let old = self.borders.get(border).cloned().unwrap_or_else(none);
+        let mut lines = old.lines;
+        let mut changed: Vec<(&str, LineChoice)> = Vec::new();
+        for (name, line, choice) in [
+            ("left", &mut lines.left, change.left),
+            ("right", &mut lines.right, change.right),
+            ("top", &mut lines.top, change.top),
+            ("bottom", &mut lines.bottom, change.bottom),
+        ] {
+            let Some(choice) = choice else {
+                continue;
+            };
+            let width = match choice {
+                LineChoice::None => None,
+                LineChoice::Thin => Some(LineWidth::Thin),
+                LineChoice::Thick => Some(LineWidth::Thick),
+            };
+            if width != line.as_ref().map(|line| line.width) {
+                let color = line.take().and_then(|line| line.color);
+                *line = width.map(|width| Line { width, color });
+                changed.push((name, choice));
+            }
+        }
+        if changed.is_empty() {
+            return Ok(border);
+        }
+
+        let tree = Tree::parse(&old.raw)?;
+        let mut parts: Vec<(&str, String)> = tree
+            .root
+            .children
+            .iter()
+            .map(|child| (tree.name(child), tree.raw(child).to_string()))
+            .filter(|(name, _)| !changed.iter().any(|(changed, _)| changed == name))
+            .collect();
+        for (name, choice) in changed {
+            let style = match choice {
+                LineChoice::None => {
+                    parts.push((name, format!("<{name}/>")));
+                    continue;
+                }
+                LineChoice::Thin => "thin",
+                LineChoice::Thick => "thick",
+            };
+            let color = tree
+                .child(&tree.root, name)
+                .and_then(|side| tree.child(side, "color"))
+                .map_or("<color auto=\"1\"/>", |color| tree.raw(color));
+            let part = format!("<{name} style=\"{style}\">{color}</{name}>");
+            parts.push((name, part));
+        }
+        parts.sort_by_key(|(name, _)| BORDER_PARTS.iter().position(|part| part == name));
+        let start = tree.start_tag(&tree.root);
+        let start = start.trim_end_matches('>').trim_end_matches('/');
+        let inner: String = parts.into_iter().map(|(_, part)| part).collect();
+        let raw = format!("{start}>{inner}</border>");
+        if self.borders.is_empty() {
+            // Every look without a border names the first.
+            self.borders.push(none());
+        }
+        if let Some(same) = self.borders.iter().position(|border| border.raw == raw) {
+            return Ok(same);
+        }
+        self.borders.push(Border { lines, raw });
+        Ok(self.borders.len() - 1)
+    }
+
     /// The part with what was added; `None` when nothing was.
     pub fn added_to(&self) -> Result<Option<String>, OfficeError> {
-        let (fonts, fills, looks) = self.known;
-        let Some(xml) = self.xml.as_ref().filter(|_| {
-            self.fonts.len() > fonts || self.fills.len() > fills || self.looks.len() > looks
-        }) else {
+        let Some(xml) = self.xml.as_ref().filter(|_| self.counts() != self.known) else {
             return Ok(None);
         };
+        let [fonts, fills, borders, looks] = self.known;
         let new_fonts: String = self.fonts[fonts..].iter().map(|f| f.raw.as_str()).collect();
         let new_fills: String = self.fills[fills..].iter().map(|f| f.raw.as_str()).collect();
+        let new_borders = self.borders[borders..].iter().map(|b| b.raw.as_str());
+        let new_borders: String = new_borders.collect();
         let new_looks: String = self.looks[looks..].iter().map(|l| l.raw.as_str()).collect();
         let xml = with_items(xml, "fonts", &new_fonts, self.fonts.len())?;
         let xml = with_items(&xml, "fills", &new_fills, self.fills.len())?;
+        let xml = with_items(&xml, "borders", &new_borders, self.borders.len())?;
         with_items(&xml, "cellXfs", &new_looks, self.looks.len()).map(Some)
+    }
+
+    fn counts(&self) -> [usize; 4] {
+        [
+            self.fonts.len(),
+            self.fills.len(),
+            self.borders.len(),
+            self.looks.len(),
+        ]
     }
 }
 
@@ -608,6 +734,34 @@ fn is_hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
+/// The `color` in `element`; `None` for the default.
+fn color_in(tree: &Tree, element: &Element, theme: &[String]) -> Option<String> {
+    let color = tree.child(element, "color")?;
+    // The theme's first two are the plain text and page, which the app has its own of.
+    let is_plain = tree.attribute(color, "theme").as_deref() == Some("1")
+        && tree.attribute(color, "tint").is_none();
+    match is_plain {
+        true => None,
+        false => color_of(tree, color, theme),
+    }
+}
+
+fn line_of(tree: &Tree, border: &Element, side: &str, theme: &[String]) -> Option<Line> {
+    let side = tree.child(border, side)?;
+    let width = match tree.attribute(side, "style")?.as_str() {
+        "none" => return None,
+        "medium" | "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" | "slantDashDot" => {
+            LineWidth::Medium
+        }
+        "thick" | "double" => LineWidth::Thick,
+        _ => LineWidth::Thin,
+    };
+    Some(Line {
+        width,
+        color: color_in(tree, side, theme),
+    })
+}
+
 fn color_of(tree: &Tree, color: &Element, theme: &[String]) -> Option<String> {
     let attribute = |name| tree.attribute(color, name);
     let base = if let Some(rgb) = attribute("rgb") {
@@ -758,6 +912,7 @@ mod tests {
             align: Some(AlignChoice::Right),
             vertical: Some(VerticalAlign::Top),
             wrap: Some(true),
+            borders: None,
             format: None,
         }
     }
@@ -998,7 +1153,7 @@ mod tests {
     #[test]
     fn many_cells_changed_alike_share_what_is_added() {
         let mut styles = styles();
-        let (fonts, fills, looks) = styles.known;
+        let [fonts, fills, _, looks] = styles.known;
         let new = styles.variant(0, every()).unwrap();
         for _ in 0..3 {
             assert_eq!(styles.variant(0, every()).unwrap(), new);
@@ -1006,6 +1161,161 @@ mod tests {
         assert_eq!(styles.variant(new, every()).unwrap(), new);
         let count = (styles.fonts.len(), styles.fills.len(), styles.looks.len());
         assert_eq!(count, (fonts + 1, fills + 1, looks + 1));
+    }
+
+    /// A workbook whose look 1 has the border `raw`, and the number of borders before it.
+    fn bordered(raw: &str) -> Styles {
+        let xml = format!(
+            "<styleSheet xmlns=\"{NAMESPACE}\"><fonts count=\"1\"><font/></fonts><borders count=\"2\">\
+             <border/>{raw}</borders><cellXfs count=\"2\"><xf/><xf borderId=\"1\"/></cellXfs>\
+             </styleSheet>"
+        );
+        Styles::read(Some(xml), &theme_colors(&test_files::theme())).unwrap()
+    }
+
+    fn line(width: LineWidth, color: Option<&str>) -> Option<Line> {
+        let color = color.map(str::to_string);
+        Some(Line { width, color })
+    }
+
+    #[test]
+    fn every_kind_of_line_is_read_as_its_nearest_width() {
+        use LineWidth::{Medium, Thick, Thin};
+        for (style, width) in [
+            ("hair", Thin),
+            ("thin", Thin),
+            ("dotted", Thin),
+            ("dashed", Thin),
+            ("dashDot", Thin),
+            ("dashDotDot", Thin),
+            ("medium", Medium),
+            ("mediumDashed", Medium),
+            ("mediumDashDot", Medium),
+            ("mediumDashDotDot", Medium),
+            ("slantDashDot", Medium),
+            ("double", Thick),
+            ("thick", Thick),
+        ] {
+            let styles = bordered(&format!(
+                "<border><left style=\"{style}\"><color theme=\"4\"/></left><right/>\
+                 <top style=\"none\"/><bottom style=\"{style}\"><color indexed=\"64\"/></bottom></border>"
+            ));
+            let expected = Borders {
+                left: line(width, Some("#4472c4")),
+                bottom: line(width, None),
+                ..Borders::default()
+            };
+            assert_eq!(look(&styles, 1).borders, expected, "{style}");
+        }
+    }
+
+    #[test]
+    fn each_side_is_set_and_taken_back_alone() {
+        let side = |at: usize, choice| {
+            let mut change = BorderChange::default();
+            let sides = [
+                &mut change.left,
+                &mut change.right,
+                &mut change.top,
+                &mut change.bottom,
+            ];
+            *sides.into_iter().nth(at).unwrap() = Some(choice);
+            Wanted {
+                borders: Some(change),
+                ..Wanted::default()
+            }
+        };
+        for at in 0..4 {
+            for (choice, width) in [
+                (LineChoice::Thin, LineWidth::Thin),
+                (LineChoice::Thick, LineWidth::Thick),
+            ] {
+                let mut styles = styles();
+                let before = look(&styles, 1);
+                let new = styles.variant(1, side(at, choice)).unwrap();
+                let back = styles.variant(new, side(at, LineChoice::None)).unwrap();
+                let mut lines = [None, None, None, None];
+                lines[at] = line(width, None);
+                let [left, right, top, bottom] = lines;
+                let borders = Borders {
+                    left,
+                    right,
+                    top,
+                    bottom,
+                };
+                let expected = Look {
+                    borders,
+                    ..before.clone()
+                };
+                for styles in [&styles, &reread(&styles)] {
+                    assert_eq!(look(styles, new), expected);
+                    assert_eq!(look(styles, back), before);
+                }
+                assert_eq!(styles.variant(1, side(at, LineChoice::None)).unwrap(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_border_keeps_what_isnt_asked_for() {
+        let mut styles = bordered(
+            "<border diagonalUp=\"1\"><left style=\"dashed\"><color rgb=\"FFFF0000\"/></left>\
+             <right style=\"medium\"><color rgb=\"FF00FF00\"/></right><top/>\
+             <bottom style=\"double\"/><diagonal style=\"thin\"/></border>",
+        );
+        let change = BorderChange {
+            left: Some(LineChoice::Thin),
+            right: Some(LineChoice::Thick),
+            top: Some(LineChoice::Thin),
+            bottom: None,
+        };
+        let wanted = Wanted {
+            borders: Some(change),
+            ..Wanted::default()
+        };
+        let new = styles.variant(1, wanted).unwrap();
+        assert_eq!(styles.variant(1, wanted).unwrap(), new);
+        assert_eq!(styles.variant(new, wanted).unwrap(), new);
+        assert_eq!(styles.borders.len(), 3);
+        assert_eq!(
+            styles.borders[2].raw,
+            "<border diagonalUp=\"1\"><left style=\"dashed\"><color rgb=\"FFFF0000\"/></left>\
+             <right style=\"thick\"><color rgb=\"FF00FF00\"/></right>\
+             <top style=\"thin\"><color auto=\"1\"/></top><bottom style=\"double\"/>\
+             <diagonal style=\"thin\"/></border>"
+        );
+        assert_eq!(
+            styles.looks[new].raw,
+            "<xf borderId=\"2\" applyBorder=\"1\"/>"
+        );
+    }
+
+    #[test]
+    fn a_file_without_borders_gets_an_empty_first_one() {
+        let bottom = Wanted {
+            borders: Some(BorderChange {
+                bottom: Some(LineChoice::Thin),
+                ..BorderChange::default()
+            }),
+            ..Wanted::default()
+        };
+        for borders in ["", "<borders/>", "<borders count=\"0\"></borders>"] {
+            let xml = format!(
+                "<styleSheet><fonts><font/></fonts><fills><fill/></fills>{borders}<cellXfs><xf/>\
+                 </cellXfs></styleSheet>"
+            );
+            let mut styles = Styles::read(Some(xml), &[]).unwrap();
+            let new = styles.variant(0, bottom).unwrap();
+            let xml = styles.added_to().unwrap().unwrap();
+            assert!(
+                xml.contains("</fills><borders count=\"2\"><border/><border><bottom"),
+                "{xml}"
+            );
+            assert!(xml.contains("</borders><cellXfs"), "{xml}");
+            let read = reread(&styles);
+            assert!(look(&read, 0).borders.is_none());
+            assert_eq!(look(&read, new).borders.bottom, line(LineWidth::Thin, None));
+        }
     }
 
     #[test]

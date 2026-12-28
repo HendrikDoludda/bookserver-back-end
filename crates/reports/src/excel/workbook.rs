@@ -22,7 +22,8 @@ use crate::office::{
 
 const STRICT_NAMESPACE: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
 
-/// How many filled cells a sheet is shown with: the answer holds them all.
+/// How many cells a sheet is shown with: the answer holds them all. Empty ones only fill what room
+/// is left.
 pub const MAX_CELLS: usize = 200_000;
 
 pub struct Workbook {
@@ -205,10 +206,17 @@ impl Workbook {
             formats: Vec::new(),
             looks: Vec::new(),
         };
+        // Empty cells whose look shows, and those where it only shows once something is typed.
+        let (mut seen, mut unseen) = (Vec::new(), Vec::new());
         for cell in grid.cells() {
             let look = looks.number(cell.look.unwrap_or(0));
-            let is_empty = cell.formula.is_none() && cell.stored == Stored::Nothing;
-            if is_empty && looks.looks[look].fill.is_none() {
+            if cell.formula.is_none() && cell.stored == Stored::Nothing {
+                let own = &looks.looks[look];
+                if own.fill.is_some() || !own.borders.is_none() {
+                    seen.push((cell, look));
+                } else if *own != Look::default() {
+                    unseen.push((cell, look));
+                }
                 continue;
             }
             if view.cells.len() == MAX_CELLS {
@@ -217,6 +225,15 @@ impl Workbook {
             let stored = self.resolved(&cell.stored)?;
             view.cells
                 .push(self.show(cell, stored, (look, &looks.formats[look]), language));
+        }
+        seen.truncate(MAX_CELLS - view.cells.len());
+        if unseen.len() <= MAX_CELLS - view.cells.len() - seen.len() {
+            seen.append(&mut unseen);
+        }
+        for (cell, look) in seen {
+            let format = &looks.formats[look];
+            view.cells
+                .push(self.show(cell, Stored::Nothing, (look, format), language));
         }
         view.looks = looks.looks;
         // An array's other cells hold a result each, but no formula.
@@ -429,7 +446,7 @@ mod tests {
     use super::*;
     use crate::excel::{
         model::{FormatKind, Lock},
-        test_files::{opened, sheet_xml, view, workbook, workbook_with, zip_of, SHEET},
+        test_files::{self, opened, sheet_xml, view, workbook, workbook_with, zip_of, SHEET},
     };
 
     fn cell<'v>(view: &'v SheetView, name: &str) -> &'v Cell {
@@ -634,5 +651,69 @@ mod tests {
         let (mut package, book) = opened(&file).unwrap();
         let refused = book.view(&mut package, 0, Language::German).err();
         assert_eq!(refused, Some(OfficeError::TooLarge));
+    }
+
+    /// `count` cells `cell`, which has no address, in rows from `first` on.
+    fn many(first: usize, count: usize, cell: &str) -> String {
+        let rows = (0..count.div_ceil(1_000)).map(|row| {
+            let cells = cell.repeat((count - row * 1_000).min(1_000));
+            format!("<row r=\"{}\">{cells}</row>", first + row)
+        });
+        rows.collect()
+    }
+
+    #[test]
+    fn empty_cells_with_a_look_of_their_own_are_shown() {
+        let styles = test_files::styles()
+            .replace(
+                "<border/>",
+                "<border/><border><top style=\"thin\"/></border>",
+            )
+            .replace(
+                "</cellXfs>",
+                "<xf borderId=\"1\"/><xf fontId=\"1\"/></cellXfs>",
+            );
+        let rows = "<row r=\"1\"><c r=\"A1\" s=\"6\"/><c r=\"B1\" s=\"7\"/><c r=\"C1\" s=\"0\"/>\
+            <c r=\"D1\"/><c r=\"E1\" s=\"4\"/><c r=\"F1\"><v>1</v></c></row>";
+        let file = workbook_with(&[
+            (SHEET, &sheet_xml("", rows, "")),
+            ("xl/styles.xml", &styles),
+        ]);
+        let view = view(&file, 0, Language::German);
+        let mut names: Vec<&str> = view.cells.iter().map(|cell| cell.cell.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["A1", "B1", "E1", "F1"]);
+        assert!(view.looks[cell(&view, "A1").look].borders.top.is_some());
+        assert!(view.looks[cell(&view, "B1").look].bold);
+        assert_eq!(cell(&view, "A1").value, Value::Empty);
+    }
+
+    #[test]
+    fn empty_cells_only_take_the_room_that_is_left() {
+        let full = "<c><v>1</v></c>";
+        // A fill is seen, a text's format isn't.
+        let (seen, unseen) = ("<c s=\"1\"/>", "<c s=\"4\"/>");
+        let count = |full_cells: usize, seen_cells: usize, unseen_cells: usize| {
+            let rows = many(1, full_cells, full)
+                + &many(1_001, seen_cells, seen)
+                + &many(2_001, unseen_cells, unseen);
+            let view = view(&workbook(&rows), 0, Language::German);
+            let of = |wanted: fn(&Look) -> bool| {
+                let is_so =
+                    |cell: &&Cell| cell.value == Value::Empty && wanted(&view.looks[cell.look]);
+                view.cells.iter().filter(is_so).count()
+            };
+            let (seen, unseen) = (
+                of(|look| look.fill.is_some()),
+                of(|look| look.fill.is_none()),
+            );
+            assert_eq!(view.cells.len() - seen - unseen, full_cells);
+            (seen, unseen)
+        };
+        assert_eq!(count(MAX_CELLS, 5, 5), (0, 0));
+        assert_eq!(count(MAX_CELLS - 7, 5, 2), (5, 2));
+        assert_eq!(count(MAX_CELLS - 7, 5, 3), (5, 0));
+        assert_eq!(count(MAX_CELLS - 7, 9, 1), (7, 0));
+        assert_eq!(count(1, MAX_CELLS + 1, 0), (MAX_CELLS - 1, 0));
     }
 }

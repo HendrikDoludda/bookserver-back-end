@@ -55,6 +55,50 @@ pub struct Change {
     pub align: Option<AlignChoice>,
     pub vertical: Option<VerticalAlign>,
     pub wrap: Option<bool>,
+    pub borders: Option<BorderChange>,
+}
+
+impl Change {
+    pub fn is_only_borders(&self) -> bool {
+        // Named one by one, so that a new field can't be forgotten here.
+        let Change {
+            sheet: _,
+            cell: _,
+            value: None,
+            bold: None,
+            italic: None,
+            underline: None,
+            strikethrough: None,
+            size: None,
+            color: None,
+            fill: None,
+            align: None,
+            vertical: None,
+            wrap: None,
+            borders: _,
+        } = self
+        else {
+            return false;
+        };
+        true
+    }
+}
+
+/// The lines to give a cell's sides; what is left out stays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+pub struct BorderChange {
+    pub left: Option<LineChoice>,
+    pub right: Option<LineChoice>,
+    pub top: Option<LineChoice>,
+    pub bottom: Option<LineChoice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineChoice {
+    None,
+    Thin,
+    Thick,
 }
 
 /// A colour to give a cell: `#rrggbb`, or `none` for the default.
@@ -181,7 +225,44 @@ pub struct Look {
     pub vertical: VerticalAlign,
     /// A long text goes on in a new line instead of beyond the cell.
     pub wrap: bool,
+    #[serde(skip_serializing_if = "Borders::is_none")]
+    pub borders: Borders,
     pub format: FormatKind,
+}
+
+/// The lines at a cell's own sides; the cell beside it may have one at the same place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Borders {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Line>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<Line>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top: Option<Line>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<Line>,
+}
+
+impl Borders {
+    pub fn is_none(&self) -> bool {
+        *self == Borders::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Line {
+    pub width: LineWidth,
+    /// As `#rrggbb`; `None` for the default.
+    pub color: Option<String>,
+}
+
+/// The nearest to Excel's kinds of lines, dashed and double ones among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineWidth {
+    Thin,
+    Medium,
+    Thick,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -212,7 +293,7 @@ pub enum FormatKind {
     Text,
 }
 
-/// A cell that holds something, or has a colour.
+/// A cell that holds something, or has a look of its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Cell {
     pub cell: String,
