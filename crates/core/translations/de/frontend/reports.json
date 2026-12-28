@@ -178,6 +178,7 @@
   "sheet_outdated": "Excel berechnet dieses Ergebnis, wenn es die Datei öffnet.",
   "sheet_protected": "Dieses Blatt ist geschützt, deshalb lässt es sich hier nur lesen.",
   "sheet_rename": "Blatt umbenennen",
+  "sheet_result_pending": "Dieses Ergebnis ist noch nicht berechnet.",
   "sheet_saves_first": "Deine ungespeicherten Änderungen werden zuerst gespeichert.",
   "sheet_select_all": "Alle Zellen auswählen",
   "sheet_sheets_locked": "Die Blätter dieser Datei sind geschützt, deshalb lassen sie sich nur in Excel ändern.",

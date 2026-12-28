@@ -18,7 +18,7 @@ calculated safely keeps the waiting icon, and Excel calculates everything anew w
 - [x] 0.2 h · Trial of `ironcalc_base` on about 80 formulas with known results and on hostile ones; it stops the feature's results if it fails [BE]
 - [x] 0.4 h · Formulas without a valid result calculated, on opening and in a save, `TODAY` and `NOW` each time; limits on functions, cells read and length of texts [BE]
 - [x] 0.3 h · `POST /reports/{id}/workbook/results`: the results the unsaved changes lead to, nothing written [BE]
-- [ ] 0.3 h · Results shown while editing, asked for half a second after a change, one for an older state thrown away [FE]
+- [x] 0.3 h · Results shown while editing, asked for half a second after a change, one for an older state thrown away [FE]
 
 ### Assist
 - [ ] 0.2 h · Formulas shown and typed in German: function names, `;`, decimal commas, `WAHR` and errors; English in the file [FE]
