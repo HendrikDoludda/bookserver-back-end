@@ -11,9 +11,12 @@ use quick_xml::escape::partial_escape;
 
 use super::{
     address::{Area, Place},
+    conditions::{self, with_rules, Planned},
     formula::{self, Names},
     frame::{check_sizes, default_width, merged_after, widths, with_merged, with_widths},
-    model::{Change, Edits, FormatKind, Lock, Look, MergeChange, SheetLine, SizeChange, Value},
+    model::{
+        Change, Edits, FormatKind, Lock, Look, MergeChange, RuleEntry, SheetLine, SizeChange, Value,
+    },
     outdated::{outdated, Cells, Node},
     shown::{self, serial_of, Language},
     source::{escaped, is_true, Cell, Grid, Spread, Stored},
@@ -60,6 +63,7 @@ struct Said {
     /// Of the rows that aren't like the others.
     heights: BTreeMap<u32, (Option<f64>, bool)>,
     merged: HashSet<Area>,
+    rules: conditions::Lines,
 }
 
 /// What changes around the cells of a sheet.
@@ -68,6 +72,8 @@ struct FrameEdit {
     sizes: Vec<SizeChange>,
     /// All areas merged from now on; `None` when they stay.
     merged: Option<Vec<Area>>,
+    /// All rules from now on; `None` when they stay.
+    rules: Option<Vec<Planned>>,
 }
 
 /// The parts that make a workbook hold the changes sent, and what its changed sheets then say.
@@ -76,6 +82,7 @@ pub struct Patch {
     expected: HashMap<usize, Said>,
     /// How the changed cells look.
     looks: Vec<(usize, Place, Look)>,
+    rules: Vec<(usize, Vec<Planned>)>,
 }
 
 /// What becomes of one cell.
@@ -100,6 +107,7 @@ struct SheetEdits {
     cells: BTreeMap<Place, Change>,
     sizes: Vec<SizeChange>,
     merges: Vec<MergeChange>,
+    rules: Option<Vec<RuleEntry>>,
 }
 
 /// The changes `sent`, made on `workbook`; no parts at all when it is so already.
@@ -113,6 +121,7 @@ pub fn patch<R: Read + Seek>(
         changes: Changes::new(),
         expected: HashMap::new(),
         looks: Vec::new(),
+        rules: Vec::new(),
     };
     if sent.changes.len() > MAX_CHANGES {
         return Err(OfficeError::Misfit);
@@ -123,6 +132,12 @@ pub fn patch<R: Read + Seek>(
     }
     for merge in sent.merges {
         by_sheet.entry(merge.sheet).or_default().merges.push(merge);
+    }
+    for change in sent.rules {
+        let sheet = by_sheet.entry(change.sheet).or_default();
+        if sheet.rules.replace(change.rules).is_some() {
+            return Err(OfficeError::Misfit);
+        }
     }
     for change in sent.changes {
         let place = Place::parse(&change.cell).ok_or(OfficeError::Misfit)?;
@@ -178,7 +193,14 @@ pub fn patch<R: Read + Seek>(
         }
         check_sizes(&sent.sizes)?;
         frame.sizes = sent.sizes;
-        if frame.merged.is_some() || !frame.sizes.is_empty() {
+        if let Some(rules) = sent.rules {
+            let from_1904 = workbook.from_1904;
+            frame.rules = conditions::planned(&tree, &mut workbook.styles, rules, from_1904)?;
+        }
+        if let Some(rules) = &frame.rules {
+            patch.rules.push((number, rules.clone()));
+        }
+        if frame.merged.is_some() || !frame.sizes.is_empty() || frame.rules.is_some() {
             frames.insert(number, frame);
         }
         // A locked cell may still look different, but a pivot table is drawn anew by Excel. The
@@ -267,6 +289,10 @@ pub fn says<R: Read + Seek>(package: &mut Package<R>, patch: &Patch) -> Result<b
         let xml = package.part(&part.ok_or(OfficeError::Unreadable)?)?;
         let xml = xml.ok_or(OfficeError::Unreadable)?;
         let tree = Tree::parse(&xml)?;
+        let mut rules = patch.rules.iter().filter(|(sheet, _)| sheet == number);
+        if !rules.all(|(_, rules)| conditions::are(&tree, &workbook.styles, rules)) {
+            return Ok(false);
+        }
         read.insert(*number, said(&workbook, &tree, &Grid::read(&tree)?)?);
     }
     let looks_right = patch.looks.iter().all(|(sheet, place, look)| {
@@ -293,6 +319,7 @@ fn said(workbook: &Workbook, tree: &Tree, grid: &Grid) -> Result<Said, OfficeErr
             .map(|row| (row.row, (row.height, row.hidden)))
             .collect(),
         merged: merged(tree).into_iter().collect(),
+        rules: conditions::lines(tree)?,
     })
 }
 
@@ -673,6 +700,9 @@ fn patch_sheet(
     if let Some(merged) = &frame.merged {
         patched = with_merged(&patched, merged)?;
     }
+    if let Some(rules) = &frame.rules {
+        (patched, said.rules) = with_rules(&patched, rules)?;
+    }
     Ok((Some(patched).filter(|new| *new != original), said))
 }
 
@@ -740,7 +770,7 @@ fn new_cell(place: Place, fact: &Fact) -> Option<String> {
     Some(format!("<c r=\"{place}\"{look}{kind}>{inner}</c>"))
 }
 
-fn number_text(number: f64) -> String {
+pub fn number_text(number: f64) -> String {
     let size = number.abs();
     match size != 0.0 && !(1e-5..1e15).contains(&size) {
         true => format!("{number:E}"),
@@ -921,7 +951,8 @@ mod tests {
     use crate::excel::{
         model::{
             Align, AlignChoice, BorderChange, Borders, Currency, LineChoice, LineWidth, NumberKind,
-            NumberLook, Paint, SheetView, VerticalAlign,
+            NumberLook, Paint, RuleContent, RuleLook, RulesChange, SheetView, Test, TextPart,
+            VerticalAlign,
         },
         test_files::{
             cleared, date, formula as typed, number, opened, part, sheet_xml, text, view, workbook,
@@ -1687,6 +1718,37 @@ mod tests {
                 if had.is_empty() {
                     edits.changes.retain(|change| !is_covered(change));
                 }
+                // The rules moved round by one, the first of three deleted, and a new one last.
+                let mut rules: Vec<RuleEntry> = (view(&file, 0, Language::English).rules)
+                    .into_iter()
+                    .map(|rule| RuleEntry {
+                        id: Some(rule.id),
+                        content: None,
+                    })
+                    .collect();
+                if !rules.is_empty() {
+                    rules.rotate_left(1);
+                }
+                if rules.len() == 3 {
+                    rules.remove(0);
+                }
+                rules.push(RuleEntry {
+                    id: None,
+                    content: Some(RuleContent {
+                        areas: vec![format!("A1:D{}", random(8) + 1)],
+                        test: Some(Test::Text {
+                            part: TextPart::Contains,
+                            text: "<\"&>".to_string(),
+                        }),
+                        stop: random(2) == 0,
+                        look: RuleLook {
+                            bold: [None, Some(true), Some(false)][random(3) as usize],
+                            fill: [None, Some("#00ff00".to_string())][random(2) as usize].clone(),
+                            ..RuleLook::default()
+                        },
+                    }),
+                });
+                edits.rules.push(RulesChange { sheet: 0, rules });
                 // `written` compares.
                 file = written(&file, edits).unwrap();
             }

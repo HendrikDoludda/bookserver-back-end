@@ -1,6 +1,7 @@
 //! Excel files: reading a sheet into its cells, and patching changed cells into the original.
 
 pub mod address;
+pub mod conditions;
 pub mod formula;
 pub mod frame;
 pub mod model;

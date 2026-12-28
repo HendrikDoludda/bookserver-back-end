@@ -67,6 +67,8 @@ pub struct Edits {
     pub sizes: Vec<SizeChange>,
     #[serde(default)]
     pub merges: Vec<MergeChange>,
+    #[serde(default)]
+    pub rules: Vec<RulesChange>,
 }
 
 impl From<Vec<Change>> for Edits {
@@ -233,6 +235,10 @@ pub struct SheetView {
     pub locked: Vec<Locked>,
     /// Tables, whose cells can't be merged.
     pub tables: Vec<String>,
+    /// Its conditional formatting, the rule that counts most first.
+    pub rules: Vec<Rule>,
+    /// The rules can only be read.
+    pub rules_locked: bool,
     pub looks: Vec<Look>,
     pub cells: Vec<Cell>,
 }
@@ -396,4 +402,153 @@ pub struct Cell {
     /// Its result has to be worked out by a program that calculates.
     #[serde(skip_serializing_if = "is_false")]
     pub outdated: bool,
+    /// The `id` of each rule that is true of it, unless it is empty: see [`Rule::fits_empty`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<usize>,
+    /// The fill, as `#rrggbb`, that each rule with a [`Test::Scale`] gives it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scales: Vec<(usize, String)>,
+}
+
+/// How cells look while something is true of them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rule {
+    /// It holds for one state of the file: a save may number the rules anew.
+    pub id: usize,
+    #[serde(flatten)]
+    pub content: RuleContent,
+    /// Why no cell shows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<Hidden>,
+    /// It is true of every empty cell in its areas.
+    #[serde(skip_serializing_if = "is_false")]
+    pub fits_empty: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RuleContent {
+    pub areas: Vec<String>,
+    /// `None` for one the app doesn't offer, which can only be moved in the order.
+    pub test: Option<Test>,
+    /// Where it is true, no rule after it counts.
+    #[serde(default)]
+    pub stop: bool,
+    #[serde(default)]
+    pub look: RuleLook,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hidden {
+    /// The app doesn't offer its kind, or how it looks.
+    Unknown,
+    /// It compares cells with each other, and the result of one has to be worked out first.
+    Outdated,
+    /// The sheet has more rules and cells than are worked out.
+    TooMany,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Test {
+    Compare {
+        operator: Operator,
+        value: Value,
+        /// The upper end, of [`Operator::Between`] and [`Operator::NotBetween`] alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Value>,
+    },
+    Text {
+        part: TextPart,
+        text: String,
+    },
+    Duplicate,
+    Unique,
+    /// The highest or lowest numbers.
+    Top {
+        count: u32,
+        #[serde(default)]
+        percent: bool,
+        #[serde(default)]
+        lowest: bool,
+    },
+    /// A fill between two or three colours.
+    Scale {
+        points: Vec<ScalePoint>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operator {
+    Less,
+    LessOrEqual,
+    Equal,
+    NotEqual,
+    GreaterOrEqual,
+    Greater,
+    Between,
+    NotBetween,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextPart {
+    Contains,
+    NotContains,
+    Begins,
+    Ends,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScalePoint {
+    pub at: ScaleAt,
+    /// `None` for [`ScaleAt::Lowest`] and [`ScaleAt::Highest`].
+    #[serde(default)]
+    pub value: Option<f64>,
+    /// As `#rrggbb`.
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScaleAt {
+    Lowest,
+    Highest,
+    Number,
+    /// Of the way from the lowest to the highest.
+    Percent,
+    /// The number so many percent of the numbers are below.
+    Percentile,
+}
+
+/// What a rule changes in a cell's look; `None` leaves it to the next rule, and at last to the cell.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleLook {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    /// As `#rrggbb`, like `fill`.
+    pub color: Option<String>,
+    pub fill: Option<String>,
+    /// Shown and kept, but not changed.
+    #[serde(skip_deserializing, skip_serializing_if = "Borders::is_none")]
+    pub borders: Borders,
+}
+
+/// All rules a sheet has from now on, in their new order. One left out is deleted.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RulesChange {
+    pub sheet: usize,
+    pub rules: Vec<RuleEntry>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RuleEntry {
+    /// The `id` of one the sheet has; `None` for a new one.
+    pub id: Option<usize>,
+    /// `None` when it stays as it is.
+    pub content: Option<RuleContent>,
 }

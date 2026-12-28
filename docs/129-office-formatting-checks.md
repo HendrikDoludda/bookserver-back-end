@@ -1,4 +1,4 @@
-Restart the server and rebuild the app first: both are API version 25 now.
+Restart the server and rebuild the app first: both are API version 26 now.
 
 ## Download
 
@@ -34,3 +34,12 @@ On a phone:
 - [ ] The toolbar scrolls sideways and every button can be reached
 - [ ] A selected column's and row's handle can be caught with a finger, and a tap on the header still selects it
 - [ ] A large workbook scrolls smoothly
+
+## Conditional formatting
+
+- [ ] The sample workbook of stage C opens in Excel without a repair message, and in each column the cells its heading names are yellow, as in the app
+- [ ] A rule added, changed, moved and deleted in the app is so in Excel under Home > Conditional Formatting > Manage Rules
+- [ ] A file of your own with data bars, icons or formula rules: they are listed as not shown, and still there in Excel after a save
+- [ ] A rule with "Ignore the rules below" and one below it for the same cells: only the upper one shows
+- [ ] A colour scale and light fills can be read in dark mode
+- [ ] On a phone: the rules can be opened, moved by their handle and edited, with the keyboard open too

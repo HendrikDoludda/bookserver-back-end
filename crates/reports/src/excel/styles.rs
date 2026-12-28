@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::{
     model::{
         Align, AlignChoice, BorderChange, Borders, FormatKind, Line, LineChoice, LineWidth, Look,
-        NumberLook, Paint, VerticalAlign,
+        NumberLook, Paint, RuleLook, VerticalAlign,
     },
     shown::{Format, Language},
     NAMESPACE,
@@ -155,6 +155,24 @@ const BORDER_PARTS: [&str; 7] = [
     "horizontal",
 ];
 
+/// The order of the parts of a rule's look.
+const RULE_LOOK_PARTS: [&str; 7] = [
+    "font",
+    "numFmt",
+    "fill",
+    "alignment",
+    "border",
+    "protection",
+    "extLst",
+];
+
+/// How a rule of conditional formatting makes cells look.
+struct Dressing {
+    /// `None` when it does something the app doesn't show.
+    look: Option<RuleLook>,
+    raw: String,
+}
+
 const NO_BORDER: &str = "<border/>";
 
 #[derive(Clone)]
@@ -192,8 +210,9 @@ pub struct Styles {
     new_codes: Vec<u32>,
     theme: Vec<String>,
     looks: Vec<CellLook>,
-    /// How many of `fonts`, `fills`, `borders` and `looks` the file has.
-    known: [usize; 4],
+    dressings: Vec<Dressing>,
+    /// How many of `fonts`, `fills`, `borders`, `looks` and `dressings` the file has.
+    known: [usize; 5],
     /// What [`Styles::variant`] answered: many cells often change alike.
     made: HashMap<(usize, Wanted), usize>,
 }
@@ -239,7 +258,8 @@ impl Styles {
             new_codes: Vec::new(),
             theme: theme.to_vec(),
             looks: Vec::new(),
-            known: [0; 4],
+            dressings: Vec::new(),
+            known: [0; 5],
             made: HashMap::new(),
         };
         let base = || {
@@ -315,6 +335,12 @@ impl Styles {
                 },
                 wrap: matches!(aligned("wrapText").as_deref(), Some("1" | "true")),
                 raw: tree.raw(&look).to_string(),
+            });
+        }
+        for dressing in list("dxfs", "dxf") {
+            styles.dressings.push(Dressing {
+                look: rule_look(&tree, &dressing, theme),
+                raw: tree.raw(&dressing).to_string(),
             });
         }
         styles.known = styles.counts();
@@ -605,12 +631,113 @@ impl Styles {
         Ok(self.borders.len() - 1)
     }
 
+    /// How a rule that names the look `dressing` makes cells look; `None` when that isn't all shown.
+    pub fn rule_look(&self, dressing: Option<usize>) -> Option<RuleLook> {
+        match dressing.and_then(|dressing| self.dressings.get(dressing)) {
+            Some(dressing) => dressing.look.clone(),
+            None => Some(RuleLook::default()),
+        }
+    }
+
+    /// The number of a rule's look that is as `base` but looks as `wanted`, added when there is
+    /// none; `None` for one that changes nothing. Tables and pivot tables name these looks too, so
+    /// none is changed.
+    pub fn dressing_like(
+        &mut self,
+        base: Option<usize>,
+        wanted: &RuleLook,
+    ) -> Result<Option<usize>, OfficeError> {
+        let base = base.filter(|base| *base < self.dressings.len());
+        let old = self.rule_look(base).ok_or(OfficeError::Misfit)?;
+        let wanted = RuleLook {
+            borders: old.borders.clone(),
+            ..wanted.clone()
+        };
+        if wanted == old {
+            return Ok(base);
+        }
+        let paint = |name: &str, color: &Option<String>| match color {
+            None => Ok(None),
+            Some(color) => match Paint::try_from(color.clone()) {
+                Ok(Paint::Rgb(rgb)) => Ok(Some(format!("<{name} rgb=\"FF{rgb:06X}\"/>"))),
+                _ => Err(OfficeError::Misfit),
+            },
+        };
+        let raw = base.map_or("<dxf/>", |base| &self.dressings[base].raw);
+        let tree = Tree::parse(raw)?;
+        let mut font = Vec::new();
+        for (name, old, new, off) in [
+            ("b", old.bold, wanted.bold, "0"),
+            ("i", old.italic, wanted.italic, "0"),
+            ("strike", old.strikethrough, wanted.strikethrough, "0"),
+            ("u", old.underline, wanted.underline, "none"),
+        ] {
+            if old != new {
+                let part = match new {
+                    None => String::new(),
+                    Some(true) => format!("<{name}/>"),
+                    Some(false) => format!("<{name} val=\"{off}\"/>"),
+                };
+                font.push((name, part));
+            }
+        }
+        if old.color != wanted.color {
+            let part = paint("color", &wanted.color)?;
+            font.push(("color", part.unwrap_or_default()));
+        }
+        let mut changed = Vec::new();
+        if !font.is_empty() {
+            let old = tree.child(&tree.root, "font");
+            let font = with_font_parts(old.map_or("<font/>", |font| tree.raw(font)), &font)?;
+            changed.push(("font", Some(font).filter(|font| font != "<font></font>")));
+        }
+        if old.fill != wanted.fill {
+            // Unlike a cell's, a rule's plain fill is its background.
+            let fill = paint("bgColor", &wanted.fill)?.map(|color| {
+                format!("<fill><patternFill patternType=\"solid\">{color}</patternFill></fill>")
+            });
+            changed.push(("fill", fill));
+        }
+        let mut parts: Vec<(&str, &str)> = tree
+            .root
+            .children
+            .iter()
+            .map(|child| (tree.name(child), tree.raw(child)))
+            .filter(|(name, _)| !changed.iter().any(|(changed, _)| changed == name))
+            .collect();
+        for (name, part) in &changed {
+            parts.extend(part.as_deref().map(|part| (*name, part)));
+        }
+        parts.sort_by_key(|(name, _)| RULE_LOOK_PARTS.iter().position(|part| part == name));
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let inner: String = parts.into_iter().map(|(_, part)| part).collect();
+        let raw = format!("<dxf>{inner}</dxf>");
+        if let Some(same) = self.dressings.iter().position(|old| old.raw == raw) {
+            return Ok(Some(same));
+        }
+        if self.dressings.len() >= MAX_LOOKS {
+            return Err(OfficeError::TooLarge);
+        }
+        self.dressings.push(Dressing {
+            look: Some(wanted),
+            raw,
+        });
+        Ok(Some(self.dressings.len() - 1))
+    }
+
+    /// The colour `element` names, as `#rrggbb`.
+    pub fn color(&self, tree: &Tree, element: &Element) -> Option<String> {
+        color_of(tree, element, &self.theme)
+    }
+
     /// The part with what was added; `None` when nothing was.
     pub fn added_to(&self) -> Result<Option<String>, OfficeError> {
         let Some(xml) = self.xml.as_ref().filter(|_| self.counts() != self.known) else {
             return Ok(None);
         };
-        let [fonts, fills, borders, looks] = self.known;
+        let [fonts, fills, borders, looks, dressings] = self.known;
         let new_fonts: String = self.fonts[fonts..].iter().map(|f| f.raw.as_str()).collect();
         let new_fills: String = self.fills[fills..].iter().map(|f| f.raw.as_str()).collect();
         let new_borders = self.borders[borders..].iter().map(|b| b.raw.as_str());
@@ -625,15 +752,19 @@ impl Styles {
         let xml = with_items(&xml, "fonts", &new_fonts, self.fonts.len())?;
         let xml = with_items(&xml, "fills", &new_fills, self.fills.len())?;
         let xml = with_items(&xml, "borders", &new_borders, self.borders.len())?;
-        with_items(&xml, "cellXfs", &new_looks, self.looks.len()).map(Some)
+        let xml = with_items(&xml, "cellXfs", &new_looks, self.looks.len())?;
+        let new_dressings = self.dressings[dressings..].iter().map(|d| d.raw.as_str());
+        let new_dressings: String = new_dressings.collect();
+        with_items(&xml, "dxfs", &new_dressings, self.dressings.len()).map(Some)
     }
 
-    fn counts(&self) -> [usize; 4] {
+    fn counts(&self) -> [usize; 5] {
         [
             self.fonts.len(),
             self.fills.len(),
             self.borders.len(),
             self.looks.len(),
+            self.dressings.len(),
         ]
     }
 }
@@ -827,6 +958,41 @@ fn color_in(tree: &Tree, element: &Element, theme: &[String]) -> Option<String> 
         true => None,
         false => color_of(tree, color, theme),
     }
+}
+
+/// `None` for a look that does more than the app shows.
+fn rule_look(tree: &Tree, dressing: &Element, theme: &[String]) -> Option<RuleLook> {
+    if tree.child(dressing, "numFmt").is_some() {
+        return None;
+    }
+    let mut look = RuleLook::default();
+    if let Some(font) = tree.child(dressing, "font") {
+        let switch = |name| tree.child(font, name).map(|_| is_on(tree, font, name));
+        look.bold = switch("b");
+        look.italic = switch("i");
+        look.underline = switch("u");
+        look.strikethrough = switch("strike");
+        let color = tree.child(font, "color");
+        look.color = color.and_then(|color| color_of(tree, color, theme));
+    }
+    if let Some(fill) = tree.child(dressing, "fill") {
+        let pattern = tree.child(fill, "patternFill")?;
+        let kind = tree.attribute(pattern, "patternType");
+        look.fill = match kind.as_deref() {
+            Some("none") => None,
+            None | Some("solid") => Some(color_of(tree, tree.child(pattern, "bgColor")?, theme)?),
+            Some(_) => return None,
+        };
+    }
+    if let Some(border) = tree.child(dressing, "border") {
+        look.borders = Borders {
+            left: line_of(tree, border, "left", theme),
+            right: line_of(tree, border, "right", theme),
+            top: line_of(tree, border, "top", theme),
+            bottom: line_of(tree, border, "bottom", theme),
+        };
+    }
+    Some(look)
 }
 
 fn line_of(tree: &Tree, border: &Element, side: &str, theme: &[String]) -> Option<Line> {
@@ -1287,7 +1453,7 @@ mod tests {
     #[test]
     fn many_cells_changed_alike_share_what_is_added() {
         let mut styles = styles();
-        let [fonts, fills, _, looks] = styles.known;
+        let [fonts, fills, _, looks, _] = styles.known;
         let new = styles.variant(0, every()).unwrap();
         for _ in 0..3 {
             assert_eq!(styles.variant(0, every()).unwrap(), new);

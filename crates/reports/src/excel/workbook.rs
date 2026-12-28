@@ -8,8 +8,11 @@ use std::{
 
 use super::{
     address::{Area, Place},
+    conditions::{self, Known},
     formula::Names,
-    model::{Cell, Columns, Lock, Locked, Look, Row, SheetName, SheetView, Value},
+    model::{
+        Cell, Columns, FormatKind, Lock, Locked, Look, Row, SheetName, SheetView, Test, Value,
+    },
     shown::{date_of, Format, Language},
     source::{self, is_true, pieces, rich_text, Grid, Spread, Stored},
     styles::{theme_colors, Styles},
@@ -215,6 +218,7 @@ impl Workbook {
             ..SheetView::default()
         };
         read_frame(&tree, &mut view);
+        (view.rules, view.rules_locked) = conditions::rules(&tree, &self.styles);
         view.rows = grid
             .rows
             .iter()
@@ -228,6 +232,8 @@ impl Workbook {
             formats: Vec::new(),
             looks: Vec::new(),
         };
+        // What the cells hold, for the rules.
+        let mut known = Vec::new();
         // Empty cells whose look shows, and those where it only shows once something is typed.
         let (mut seen, mut unseen) = (Vec::new(), Vec::new());
         for cell in grid.cells() {
@@ -245,6 +251,13 @@ impl Workbook {
                 return Err(OfficeError::TooLarge);
             }
             let stored = self.resolved(&cell.stored)?;
+            if !view.rules.is_empty() {
+                known.push(Known {
+                    place: cell.place,
+                    stored: stored.clone(),
+                    is_outdated: false,
+                });
+            }
             view.cells
                 .push(self.show(cell, stored, (look, &looks.formats[look]), language));
         }
@@ -273,7 +286,51 @@ impl Workbook {
                 }
             }
         }
+        // The first cells shown are those that hold something.
+        for (known, cell) in known.iter_mut().zip(&view.cells) {
+            known.is_outdated = cell.outdated;
+        }
+        let hits = conditions::work_out(&mut view.rules, &known, language);
+        for (cell, hits) in view.cells.iter_mut().zip(hits) {
+            (cell.rules, cell.scales) = (hits.rules, hits.scales);
+        }
+        self.name_dates(&mut view);
         Ok(Some(view))
+    }
+
+    /// Shows what rules compare with as the first of their cells shows its numbers: the file has a
+    /// date as a number too.
+    fn name_dates(&self, view: &mut SheetView) {
+        for rule in &mut view.rules {
+            let Some(Test::Compare { value, to, .. }) = &mut rule.content.test else {
+                continue;
+            };
+            let first = rule
+                .content
+                .areas
+                .first()
+                .and_then(|area| Area::parse(area));
+            let first = first.map(|area| area.first.to_string());
+            let cell = view
+                .cells
+                .iter()
+                .find(|cell| Some(&cell.cell) == first.as_ref());
+            let format = cell.map(|cell| view.looks[cell.look].format);
+            for value in std::iter::once(value).chain(to) {
+                let Value::Number { number, percent } = value else {
+                    continue;
+                };
+                match format {
+                    Some(FormatKind::Percent) => *percent = true,
+                    Some(FormatKind::Date) => {
+                        if let Some(date) = date_of(*number, self.from_1904) {
+                            *value = Value::Date { date };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     fn show(
@@ -323,6 +380,8 @@ impl Workbook {
             shown: (!says_it).then_some(shown),
             look,
             numeric,
+            rules: Vec::new(),
+            scales: Vec::new(),
         }
     }
 }

@@ -67,19 +67,24 @@ const SHEET_PARTS: [&str; 38] = [
     "extLst",
 ];
 
+/// Where one more element `name` goes: after those the sheet has.
+pub fn end_of(tree: &Tree, name: &str) -> usize {
+    let place = |name: &str| SHEET_PARTS.iter().position(|part| *part == name);
+    let mut children = tree.root.children.iter().rev();
+    let before = children.find(|child| {
+        let own = place(tree.name(child));
+        own.is_some() && own <= place(name)
+    });
+    before.map_or(tree.root.inner.start, |before| before.range.end)
+}
+
 /// The sheet `xml` with `part` as its only element `name`, or without one.
 fn with_part(xml: &str, name: &str, part: &str) -> Result<String, OfficeError> {
     let tree = Tree::parse(xml)?;
     let range = match tree.child(&tree.root, name) {
         Some(element) => element.range.clone(),
         None => {
-            let place = |name: &str| SHEET_PARTS.iter().position(|part| *part == name);
-            let mut children = tree.root.children.iter().rev();
-            let before = children.find(|child| {
-                let own = place(tree.name(child));
-                own.is_some() && own < place(name)
-            });
-            let at = before.map_or(tree.root.inner.start, |before| before.range.end);
+            let at = end_of(&tree, name);
             at..at
         }
     };

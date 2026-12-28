@@ -506,4 +506,39 @@ mod tests {
         assert!(is_missing(refused.unwrap_err()));
         assert_eq!(fs::read(&path).unwrap(), before);
     }
+
+    #[tokio::test]
+    async fn rules_are_exchanged_as_the_app_knows_them() {
+        let (files, _, id) = costs();
+        let revision = open(&files, id).await.unwrap().revision;
+        let rule = json!({
+            "areas": ["A1:B1"],
+            "test": {"type": "compare", "operator": "between",
+                "value": {"type": "number", "number": 1}, "to": {"type": "number", "number": 2}},
+            "stop": true,
+            "look": {"bold": true, "fill": "#ffff00"},
+        });
+        let scale = json!({
+            "areas": ["A1:B1"],
+            "test": {"type": "scale", "points": [
+                {"at": "lowest", "color": "#ffffff"}, {"at": "highest", "color": "#ff0000"}]},
+        });
+        let edited = json!({
+            "based_on": revision, "changes": [],
+            "rules": [{"sheet": 0, "rules": [{"content": rule}, {"content": scale}]}],
+        });
+        let edited: EditedWorkbook = serde_json::from_value(edited).unwrap();
+        let saved = save(Arc::clone(&files.temp.db), files.user, id, edited).await;
+        let sheet = serde_json::to_value(saved.unwrap().data.sheet).unwrap();
+        assert_eq!(sheet["rules_locked"], false);
+        assert_eq!(sheet["rules"][0]["id"], 0);
+        assert_eq!(sheet["rules"][0]["test"]["to"]["number"], 2.0);
+        assert_eq!(sheet["rules"][0]["stop"], true);
+        assert_eq!(sheet["rules"][0]["look"]["fill"], "#ffff00");
+        assert_eq!(sheet["rules"][0]["look"]["italic"], Json::Null);
+        assert_eq!(sheet["rules"][1]["test"]["points"][0]["at"], "lowest");
+        assert_eq!(sheet["cells"][0]["rules"], json!([0]));
+        assert_eq!(sheet["cells"][0]["scales"], json!([[1, "#ffffff"]]));
+        assert_eq!(sheet["cells"][1].get("rules"), None);
+    }
 }

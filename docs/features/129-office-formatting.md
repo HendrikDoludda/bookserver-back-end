@@ -42,9 +42,9 @@ other colour a file has is shown and kept.
 - [x] 0.2 h · Column widths and row heights changed by dragging the header's edge [FE]
 - [x] 0.3 h · Cells merged and split; refused over a table, an array formula, a pivot table or part of a merged area; the cells underneath are emptied but keep their looks, and take new ones [BE]
 - [x] 0.2 h · Merge and split in the toolbar, with a question first when more than the top left cell holds something: the rest is lost, as in Excel [FE]
-- [ ] 0.5 h · Conditional formatting read and its looks worked out for the cells shown: comparisons, texts, duplicates, highest and lowest, colour scales; other rules, those with a formula included, listed as not shown and kept [BE]
-- [ ] 0.4 h · Rules of the kinds shown added, changed, deleted and reordered, every other rule copied as it is [BE]
-- [ ] 0.4 h · Conditional looks drawn in the grid, marked as outdated while a value is unsaved; a panel with the sheet's rules [FE]
+- [x] 0.5 h · Conditional formatting read and its looks worked out for the cells shown: comparisons, texts, duplicates, highest and lowest, colour scales; other rules, those with a formula or a number format included, listed as not shown and kept [BE]
+- [x] 0.4 h · Rules of the kinds shown added, changed, deleted and reordered, every other rule copied as it is; those of a sheet with a pivot table's rules, or with more than 1,000, only read [BE]
+- [x] 0.4 h · Conditional looks drawn in the grid, marked as outdated while a value is unsaved; a panel with the sheet's rules [FE]
 - [ ] 0.5 h · Excel formatting checked by hand
 
 ### Download
