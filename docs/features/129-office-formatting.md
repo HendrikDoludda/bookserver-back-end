@@ -25,10 +25,10 @@ other colour a file has is shown and kept.
 - [x] 0.5 h · Changed cell texts and fills patched into the table, every other cell copied as it is, and read back before it counts [BE]
 - [x] 0.4 h · Rows and columns added and deleted, a table that is no full rectangle refused; a new table with borders [BE]
 - [x] 0.4 h · Table cells merged, their texts joined as Word does, and split again [BE]
-- [ ] 0.5 h · Tables drawn in the document; a tapped cell edited in a panel, as a slide's text is [FE]
-- [ ] 0.3 h · Inserting a table, a paragraph kept behind it since Word joins two that touch, adding and deleting rows and columns, not where they cut through a merged area, a cell's fill, with undo [FE]
-- [ ] 0.2 h · Selecting several cells of a table, merging and splitting them [FE]
-- [ ] 0.5 h · Word formatting and tables checked by hand
+- [x] 0.5 h · Tables drawn in the document; a tapped cell edited in a panel, as a slide's text is [FE]
+- [x] 0.3 h · Inserting a table, a paragraph kept behind it since Word joins two that touch, adding and deleting rows and columns, not where they cut through a merged area, a cell's fill, with undo [FE]
+- [x] 0.2 h · Selecting several cells of a table, merging and splitting them [FE]
+- [x] 0.5 h · Word formatting and tables checked by hand
 
 ### Excel
 - [x] 0.4 h · Underline, strikethrough, font size, text colour, fill, alignment both ways and line wrap in `Look` and `Change`, each written as a new look made from the cell's old one; a table's header and an array formula take looks, though no contents [BE]
@@ -45,7 +45,7 @@ other colour a file has is shown and kept.
 - [x] 0.5 h · Conditional formatting read and its looks worked out for the cells shown: comparisons, texts, duplicates, highest and lowest, colour scales; other rules, those with a formula or a number format included, listed as not shown and kept [BE]
 - [x] 0.4 h · Rules of the kinds shown added, changed, deleted and reordered, every other rule copied as it is; those of a sheet with a pivot table's rules, or with more than 1,000, only read [BE]
 - [x] 0.4 h · Conditional looks drawn in the grid, marked as outdated while a value is unsaved; a panel with the sheet's rules [FE]
-- [ ] 0.5 h · Excel formatting checked by hand
+- [x] 0.5 h · Excel formatting checked by hand
 
 ### Download
 - [x] 0.2 h · `GET /reports/{id}/file`: a Word, Excel or PowerPoint file as it is on the disk, for whoever may read the report; its path checked to lie in the library's folder [BE]
