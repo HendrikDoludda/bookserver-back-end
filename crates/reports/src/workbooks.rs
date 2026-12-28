@@ -371,6 +371,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn looks_are_sent_and_saved_and_an_older_app_strips_none() {
+        let (files, _, id) = costs();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let book = format!("/{id}/workbook");
+        let save = async |revision: &Json, change: Json| {
+            let edited = json!({ "based_on": revision, "changes": [change] });
+            send(&app, &token, "PUT", &book, Some(edited)).await
+        };
+        let look_in = |saved: &Json| {
+            let cells = saved["sheet"]["cells"].as_array().unwrap();
+            let cell = cells.iter().find(|cell| cell["cell"] == "H9").unwrap();
+            saved["sheet"]["looks"][cell["look"].as_u64().unwrap() as usize].clone()
+        };
+        let (_, opened) = send(&app, &token, "GET", &book, None).await;
+        assert_eq!(opened["sheet"]["default_size"], 11.0);
+
+        let dressed = json!({ "sheet": 0, "cell": "H9",
+            "value": { "type": "text", "text": "Trip" }, "underline": true, "strikethrough": true,
+            "size": 14.5, "color": "#0000FF", "fill": "#ffff00", "align": "right",
+            "vertical": "center", "wrap": true });
+        let (status, saved) = save(&opened["revision"], dressed).await;
+        assert_eq!(status, 200, "{saved}");
+        let expected = json!({ "bold": false, "italic": false, "underline": true,
+            "strikethrough": true, "size": 14.5, "color": "#0000ff", "fill": "#ffff00",
+            "align": "right", "vertical": "center", "wrap": true, "format": "number" });
+        assert_eq!(look_in(&saved), expected);
+
+        // What an app from before these looks sends.
+        let old = json!({ "sheet": 0, "cell": "H9", "value": { "type": "number", "number": 1 },
+            "bold": true });
+        let (_, saved) = save(&saved["revision"], old).await;
+        let mut bold = expected;
+        bold["bold"] = json!(true);
+        assert_eq!(look_in(&saved), bold);
+
+        for bad in [
+            json!({ "color": "red" }),
+            json!({ "color": "#ff00" }),
+            json!({ "fill": "#+12345" }),
+            json!({ "align": "justify" }),
+            json!({ "vertical": "auto" }),
+            json!({ "size": 0 }),
+        ] {
+            let mut change = json!({ "sheet": 0, "cell": "H9" });
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert_eq!(save(&saved["revision"], change).await.0, 400, "{bad}");
+        }
+
+        let cleared = json!({ "sheet": 0, "cell": "H9", "color": "none", "fill": "none",
+            "align": "auto", "wrap": null });
+        let (_, saved) = save(&saved["revision"], cleared).await;
+        let look = look_in(&saved);
+        assert_eq!(
+            [&look["color"], &look["fill"], &look["align"]],
+            [&Json::Null; 3]
+        );
+        assert_eq!(look["wrap"], true);
+    }
+
+    #[tokio::test]
     async fn only_who_sees_the_library_opens_or_saves_and_only_an_excel_file() {
         let (files, path, id) = costs();
         put(&files, "Letter.docx", &word(""));

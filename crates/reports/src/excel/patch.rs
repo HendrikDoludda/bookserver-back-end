@@ -11,7 +11,7 @@ use quick_xml::escape::partial_escape;
 use super::{
     address::{Area, Place},
     formula::{self, Names},
-    model::{Change, FormatKind, Value},
+    model::{Change, FormatKind, Lock, Look, Value},
     outdated::{outdated, Cells, Node},
     shown::{self, serial_of, Language},
     source::{escaped, Cell, Grid, Spread, Stored},
@@ -48,8 +48,8 @@ type Facts = BTreeMap<Place, Fact>;
 pub struct Patch {
     pub changes: Changes,
     expected: HashMap<usize, Facts>,
-    /// Whether these cells are bold and italic.
-    emphasis: Vec<(usize, Place, (bool, bool))>,
+    /// How the changed cells look.
+    looks: Vec<(usize, Place, Look)>,
 }
 
 /// What becomes of one cell.
@@ -73,7 +73,7 @@ pub fn patch<R: Read + Seek>(
     let mut patch = Patch {
         changes: Changes::new(),
         expected: HashMap::new(),
-        emphasis: Vec::new(),
+        looks: Vec::new(),
     };
     if sent.len() > MAX_CHANGES {
         return Err(OfficeError::Misfit);
@@ -108,18 +108,20 @@ pub fn patch<R: Read + Seek>(
         let grid = Grid::read(&tree)?;
         let locked = locked(package, &part, &grid)?;
         let covered = merged(&tree);
-        let is_locked = |place| {
-            locked.iter().any(|(area, _)| area.contains(place))
-                || covered
-                    .iter()
-                    .any(|area| area.contains(place) && area.first != place)
+        // A locked cell may still look different, but a pivot table is drawn anew by Excel.
+        let is_locked = |place, change: &Change| {
+            locked.iter().any(|(area, why)| {
+                area.contains(place) && (change.value.is_some() || *why == Lock::Pivot)
+            }) || covered
+                .iter()
+                .any(|area| area.contains(place) && area.first != place)
         };
         if is_protected(&tree) {
             return Err(OfficeError::Misfit);
         }
         let columns = column_looks(&tree);
         for (place, change) in changes {
-            if is_locked(place) {
+            if is_locked(place, &change) {
                 return Err(OfficeError::Misfit);
             }
             let old = grid.cell(place);
@@ -133,8 +135,8 @@ pub fn patch<R: Read + Seek>(
                 let had = old.is_some_and(|old| old.formula.is_some());
                 had != matches!(content, Content::Formula(_))
             });
-            let emphasis = workbook.styles.emphasis(edit.look);
-            patch.emphasis.push((number, place, emphasis));
+            let look = look_of(workbook, edit.look);
+            patch.looks.push((number, place, look));
             edits.entry(number).or_default().insert(place, edit);
         }
     }
@@ -189,11 +191,19 @@ pub fn says<R: Read + Seek>(package: &mut Package<R>, patch: &Patch) -> Result<b
         let tree = Tree::parse(&xml)?;
         read.insert(*number, facts(&workbook, &Grid::read(&tree)?)?);
     }
-    let looks_right = patch.emphasis.iter().all(|(sheet, place, emphasis)| {
+    let looks_right = patch.looks.iter().all(|(sheet, place, look)| {
         let fact = read.get(sheet).and_then(|facts| facts.get(place));
-        fact.is_none_or(|fact| workbook.styles.emphasis(fact.look) == *emphasis)
+        fact.is_none_or(|fact| look_of(&workbook, fact.look) == *look)
     });
     Ok(looks_right && read == patch.expected)
+}
+
+fn look_of(workbook: &Workbook, look: usize) -> Look {
+    let styles = &workbook.styles;
+    styles.look(
+        look,
+        &styles.format(look, Language::default(), workbook.from_1904),
+    )
 }
 
 /// What the cells of `grid` hold; those that hold nothing and look plain are left out.
@@ -251,13 +261,25 @@ fn edit_of(
     base: usize,
     change: &Change,
 ) -> Result<Edit, OfficeError> {
-    let format = workbook
-        .styles
-        .format(base, Language::default(), workbook.from_1904);
-    let kind = workbook.styles.look(base, &format).format;
+    let kind = look_of(workbook, base).format;
+    let half_points = match change.size.map(|size| size * 2.0) {
+        // Excel's own limits.
+        Some(halves) if !(2.0..=818.0).contains(&halves) || halves.fract() != 0.0 => {
+            return Err(OfficeError::Misfit);
+        }
+        halves => halves.map(|halves| halves as u16),
+    };
     let mut wanted = Wanted {
         bold: change.bold,
         italic: change.italic,
+        underline: change.underline,
+        strikethrough: change.strikethrough,
+        half_points,
+        color: change.color,
+        fill: change.fill,
+        align: change.align,
+        vertical: change.vertical,
+        wrap: change.wrap,
         format: None,
     };
     let content = match &change.value {
@@ -697,7 +719,7 @@ fn recalculated(xml: &str) -> Result<String, OfficeError> {
 mod tests {
     use super::*;
     use crate::excel::{
-        model::SheetView,
+        model::{Align, AlignChoice, Paint, SheetView, VerticalAlign},
         test_files::{
             cleared, date, formula as typed, number, opened, part, sheet_xml, text, view, workbook,
             workbook_with, written, SECOND, SHEET,
@@ -873,6 +895,153 @@ mod tests {
             "ready for a text to come"
         );
         assert!(!sheet_of(&file, "xl/workbook.xml").contains("fullCalcOnLoad=\"0\""));
+    }
+
+    /// Every look the app sets, on `cell`.
+    fn dressed(cell: &str, value: Option<Value>) -> Change {
+        Change {
+            value,
+            underline: Some(true),
+            strikethrough: Some(true),
+            size: Some(14.5),
+            color: Some(Paint::Rgb(0x0000ff)),
+            fill: Some(Paint::Rgb(0xffff00)),
+            align: Some(AlignChoice::Center),
+            vertical: Some(VerticalAlign::Top),
+            wrap: Some(true),
+            ..number(cell, 0.0)
+        }
+    }
+
+    #[test]
+    fn looks_are_set_with_and_without_a_new_value() {
+        let xml = sheet_xml(
+            "<cols><col min=\"6\" max=\"6\" style=\"3\"/></cols>",
+            ONE,
+            "",
+        );
+        let two = Value::Number {
+            number: 2.0,
+            percent: false,
+        };
+        let changes = vec![
+            dressed("A2", None),
+            dressed("B2", Some(two.clone())),
+            dressed("D4", None),
+            dressed("F1", Some(two)),
+        ];
+        let file = written(&workbook_with(&[(SHEET, &xml)]), changes).unwrap();
+        let view = view(&file, 0, Language::German);
+        assert_eq!(view.default_size, 11.0);
+        for name in ["A2", "B2", "D4", "F1"] {
+            let look = &view.looks[cell(&view, name).look];
+            let expected = Look {
+                underline: true,
+                strikethrough: true,
+                size: Some(14.5),
+                color: Some("#0000ff".to_string()),
+                fill: Some("#ffff00".to_string()),
+                align: Some(Align::Center),
+                vertical: VerticalAlign::Top,
+                wrap: true,
+                ..Look::default()
+            };
+            assert_eq!(*look, expected, "{name}");
+        }
+        let shown = |name| cell(&view, name).shown.as_deref();
+        assert_eq!((shown("A2"), shown("F1")), (Some("1,00 €"), Some("2,00 €")));
+    }
+
+    #[test]
+    fn locked_cells_take_looks_but_nothing_else() {
+        let rows = "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Name</t></is></c></row>\
+            <row r=\"3\"><c r=\"A3\"><v>1</v></c></row>\
+            <row r=\"5\"><c r=\"C5\"><f t=\"array\" ref=\"C5:C6\">A2:A3*2</f><v>2</v></c></row>\
+            <row r=\"6\"><c r=\"C6\"><v>4</v></c></row>\
+            <row r=\"9\"><c r=\"A9\"><v>1</v></c></row>";
+        let merged = "<mergeCells><mergeCell ref=\"E1:F1\"/></mergeCells>";
+        let relations = "<Relationships><Relationship Id=\"a\" Type=\"x/table\" \
+            Target=\"../tables/table1.xml\"/><Relationship Id=\"b\" Type=\"x/pivotTable\" \
+            Target=\"../pivotTables/pivotTable1.xml\"/></Relationships>";
+        let file = workbook_with(&[
+            (SHEET, &sheet_xml("", rows, merged)),
+            ("xl/worksheets/_rels/sheet1.xml.rels", relations),
+            (
+                "xl/tables/table1.xml",
+                "<table ref=\"A1:A3\" totalsRowCount=\"1\"/>",
+            ),
+            (
+                "xl/pivotTables/pivotTable1.xml",
+                "<pivotTableDefinition><location ref=\"A9:B12\"/></pivotTableDefinition>",
+            ),
+        ]);
+        let misfit = Some(OfficeError::Misfit);
+        for name in ["A1", "A3", "C5", "C6"] {
+            assert_eq!(refused(&file, number(name, 7.0)), misfit, "{name}");
+            assert_eq!(refused(&file, cleared(name)), misfit, "{name}");
+        }
+        for name in ["A9", "B10", "F1"] {
+            assert_eq!(refused(&file, dressed(name, None)), misfit, "{name}");
+        }
+        let names = ["A1", "A3", "C5", "C6", "E1"];
+        let changes = names.map(|name| dressed(name, None)).to_vec();
+        let after = written(&file, changes).unwrap();
+        let xml = sheet_of(&after, SHEET);
+        for kept in [
+            "<is><t>Name</t></is>",
+            "<f t=\"array\" ref=\"C5:C6\">A2:A3*2</f><v>2</v>",
+            "<v>4</v>",
+        ] {
+            assert!(xml.contains(kept), "{xml}");
+        }
+        assert_eq!(part(&after, "xl/calcChain.xml"), b"<calcChain/>");
+        let view = view(&after, 0, Language::German);
+        for name in names {
+            assert!(view.looks[cell(&view, name).look].wrap, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_sizes_excel_knows_are_taken() {
+        let file = workbook(ONE);
+        let sized = |size| Change {
+            value: None,
+            size: Some(size),
+            ..number("A2", 0.0)
+        };
+        for size in [0.0, 0.5, 409.5, 1e9, 10.25, -12.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                refused(&file, sized(size)),
+                Some(OfficeError::Misfit),
+                "{size}"
+            );
+        }
+        for size in [1.0, 10.5, 409.0] {
+            let view = view(
+                &written(&file, vec![sized(size)]).unwrap(),
+                0,
+                Language::German,
+            );
+            assert_eq!(view.looks[cell(&view, "A2").look].size, Some(size));
+        }
+    }
+
+    #[test]
+    fn a_file_with_another_look_is_noticed() {
+        let file = workbook(ONE);
+        let red = |rgb| Change {
+            value: None,
+            color: Some(Paint::Rgb(rgb)),
+            ..number("A2", 0.0)
+        };
+        let (mut package, mut book) = opened(&file).unwrap();
+        let patch = patch(&mut package, &mut book, vec![red(0xff0000)]).unwrap();
+        let says_so = |rgb| {
+            let file = written(&file, vec![red(rgb)]).unwrap();
+            says(&mut opened(&file).unwrap().0, &patch).unwrap()
+        };
+        assert!(says_so(0xff0000));
+        assert!(!says_so(0xfe0000));
     }
 
     #[test]
@@ -1142,6 +1311,21 @@ mod tests {
                         change.sheet = [0, 3][random(2) as usize];
                         change.bold = [None, Some(true), Some(false)][random(3) as usize];
                         change.italic = [None, Some(true), Some(false)][random(3) as usize];
+                        change.underline = [None, Some(true), Some(false)][random(3) as usize];
+                        change.strikethrough = [None, None, Some(true)][random(3) as usize];
+                        change.size = [None, Some(11.0), Some(20.5)][random(3) as usize];
+                        let paints = [None, Some(Paint::None), Some(Paint::Rgb(0x00ff00))];
+                        change.color = paints[random(3) as usize];
+                        change.fill = paints[random(3) as usize];
+                        let aligns = [None, Some(AlignChoice::Auto), Some(AlignChoice::Left)];
+                        change.align = aligns[random(3) as usize];
+                        let verticals = [
+                            None,
+                            Some(VerticalAlign::Bottom),
+                            Some(VerticalAlign::Center),
+                        ];
+                        change.vertical = verticals[random(3) as usize];
+                        change.wrap = [None, Some(true), Some(false)][random(3) as usize];
                         (format!("{} {name}", change.sheet), change)
                     })
                     .collect();

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::{
-    model::{Align, FormatKind, Look},
+    model::{Align, AlignChoice, FormatKind, Look, Paint, VerticalAlign},
     shown::{Format, Language},
     NAMESPACE,
 };
@@ -15,30 +15,101 @@ use crate::office::{
 /// Excel's own limit for the looks of a workbook.
 const MAX_LOOKS: usize = 65_490;
 
+/// What Excel takes for the size of a font that names none.
+const USUAL_SIZE: f64 = 11.0;
+
+/// The order Excel wants a font's parts in; it calls a file with another one damaged.
+const FONT_PARTS: [&str; 15] = [
+    "b",
+    "i",
+    "strike",
+    "condense",
+    "extend",
+    "outline",
+    "shadow",
+    "u",
+    "vertAlign",
+    "sz",
+    "color",
+    "name",
+    "family",
+    "charset",
+    "scheme",
+];
+
+/// The order of the lists in `styles.xml`.
+const LISTS: [&str; 11] = [
+    "numFmts",
+    "fonts",
+    "fills",
+    "borders",
+    "cellStyleXfs",
+    "cellXfs",
+    "cellStyles",
+    "dxfs",
+    "tableStyles",
+    "colors",
+    "extLst",
+];
+
+/// Excel takes the first two fills for these, whatever the file has there.
+const FIRST_FILLS: [&str; 2] = [
+    "<fill><patternFill patternType=\"none\"/></fill>",
+    "<fill><patternFill patternType=\"gray125\"/></fill>",
+];
+
+#[derive(Clone)]
 struct Font {
     bold: bool,
     italic: bool,
+    underline: bool,
+    strikethrough: bool,
+    size: Option<f64>,
     color: Option<String>,
     raw: String,
 }
 
+struct Fill {
+    /// `None` for a pattern or a gradient too.
+    color: Option<String>,
+    is_empty: bool,
+    raw: String,
+}
+
+#[derive(Clone)]
 struct CellLook {
     font: usize,
     fill: usize,
     format: u32,
-    align: Option<Align>,
+    /// As the file names it: it has more kinds than the app.
+    horizontal: Option<String>,
+    vertical: VerticalAlign,
+    wrap: bool,
     raw: String,
+}
+
+impl CellLook {
+    fn align(&self) -> Option<Align> {
+        match self.horizontal.as_deref() {
+            Some("left") => Some(Align::Left),
+            Some("center" | "centerContinuous") => Some(Align::Center),
+            Some("right") => Some(Align::Right),
+            _ => None,
+        }
+    }
 }
 
 pub struct Styles {
     /// `None` while the workbook has no such part.
     xml: Option<String>,
     fonts: Vec<Font>,
-    fills: Vec<Option<String>>,
+    fills: Vec<Fill>,
     codes: HashMap<u32, String>,
     looks: Vec<CellLook>,
-    /// How many of `fonts` and `looks` the file has.
-    known: (usize, usize),
+    /// How many of `fonts`, `fills` and `looks` the file has.
+    known: (usize, usize, usize),
+    /// What [`Styles::variant`] answered: many cells often change alike.
+    made: HashMap<(usize, Wanted), usize>,
 }
 
 /// What a cell is to look like; the rest stays as it is.
@@ -46,6 +117,15 @@ pub struct Styles {
 pub struct Wanted {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    /// The size in halves of a point.
+    pub half_points: Option<u16>,
+    pub color: Option<Paint>,
+    pub fill: Option<Paint>,
+    pub align: Option<AlignChoice>,
+    pub vertical: Option<VerticalAlign>,
+    pub wrap: Option<bool>,
     pub format: Option<u32>,
 }
 
@@ -58,7 +138,8 @@ impl Styles {
             fills: Vec::new(),
             codes: HashMap::new(),
             looks: Vec::new(),
-            known: (0, 0),
+            known: (0, 0, 0),
+            made: HashMap::new(),
         };
         let base = || {
             format!(
@@ -96,6 +177,12 @@ impl Styles {
             styles.fonts.push(Font {
                 bold: is_on(&tree, &font, "b"),
                 italic: is_on(&tree, &font, "i"),
+                underline: is_on(&tree, &font, "u"),
+                strikethrough: is_on(&tree, &font, "strike"),
+                size: tree
+                    .child(&font, "sz")
+                    .and_then(|size| tree.attribute(size, "val")?.parse().ok())
+                    .filter(|size: &f64| size.is_finite()),
                 color: color
                     .filter(|_| !is_plain)
                     .and_then(|color| color_of(&tree, color, theme)),
@@ -103,13 +190,17 @@ impl Styles {
             });
         }
         for fill in list("fills", "fill") {
-            let pattern = tree.child(&fill, "patternFill").filter(|pattern| {
-                tree.attribute(pattern, "patternType").as_deref() == Some("solid")
+            let pattern = tree.child(&fill, "patternFill");
+            let kind = pattern.and_then(|pattern| tree.attribute(pattern, "patternType"));
+            let color = pattern
+                .filter(|_| kind.as_deref() == Some("solid"))
+                .and_then(|pattern| tree.child(pattern, "fgColor"));
+            styles.fills.push(Fill {
+                color: color.and_then(|color| color_of(&tree, color, theme)),
+                is_empty: matches!(kind.as_deref(), None | Some("none"))
+                    && tree.child(&fill, "gradientFill").is_none(),
+                raw: tree.raw(&fill).to_string(),
             });
-            let color = pattern.and_then(|pattern| tree.child(pattern, "fgColor"));
-            styles
-                .fills
-                .push(color.and_then(|color| color_of(&tree, color, theme)));
         }
         for look in list("cellXfs", "xf") {
             let number = |name| -> u32 {
@@ -117,21 +208,22 @@ impl Styles {
                 text.and_then(|text| text.parse().ok()).unwrap_or(0)
             };
             let alignment = tree.child(&look, "alignment");
-            let align = alignment.and_then(|align| tree.attribute(align, "horizontal"));
+            let aligned = |name| alignment.and_then(|align| tree.attribute(align, name));
             styles.looks.push(CellLook {
                 font: number("fontId") as usize,
                 fill: number("fillId") as usize,
                 format: number("numFmtId"),
-                align: match align.as_deref() {
-                    Some("left") => Some(Align::Left),
-                    Some("center" | "centerContinuous") => Some(Align::Center),
-                    Some("right") => Some(Align::Right),
-                    _ => None,
+                horizontal: aligned("horizontal").filter(|kind| kind != "general"),
+                vertical: match aligned("vertical").as_deref() {
+                    Some("top" | "justify") => VerticalAlign::Top,
+                    Some("center" | "distributed") => VerticalAlign::Center,
+                    _ => VerticalAlign::Bottom,
                 },
+                wrap: matches!(aligned("wrapText").as_deref(), Some("1" | "true")),
                 raw: tree.raw(&look).to_string(),
             });
         }
-        styles.known = (styles.fonts.len(), styles.looks.len());
+        styles.known = (styles.fonts.len(), styles.fills.len(), styles.looks.len());
         styles.xml = Some(source);
         Ok(styles)
     }
@@ -142,6 +234,15 @@ impl Styles {
         Format::new(id, code, language, from_1904)
     }
 
+    /// The size of a cell's text nobody gave another.
+    pub fn default_size(&self) -> f64 {
+        let font = self
+            .looks
+            .first()
+            .and_then(|look| self.fonts.get(look.font));
+        font.and_then(|font| font.size).unwrap_or(USUAL_SIZE)
+    }
+
     pub fn look(&self, look: usize, format: &Format) -> Look {
         let Some(look) = self.looks.get(look) else {
             return Look::default();
@@ -150,9 +251,19 @@ impl Styles {
         Look {
             bold: font.is_some_and(|font| font.bold),
             italic: font.is_some_and(|font| font.italic),
+            underline: font.is_some_and(|font| font.underline),
+            strikethrough: font.is_some_and(|font| font.strikethrough),
+            size: font
+                .and_then(|font| font.size)
+                .filter(|size| *size != self.default_size()),
             color: font.and_then(|font| font.color.clone()),
-            fill: self.fills.get(look.fill).cloned().flatten(),
-            align: look.align,
+            fill: self
+                .fills
+                .get(look.fill)
+                .and_then(|fill| fill.color.clone()),
+            align: look.align(),
+            vertical: look.vertical,
+            wrap: look.wrap,
             format: if format.is_text {
                 FormatKind::Text
             } else if format.is_date {
@@ -165,122 +276,273 @@ impl Styles {
         }
     }
 
-    /// Whether the look `look` is bold and whether it is italic.
-    pub fn emphasis(&self, look: usize) -> (bool, bool) {
-        let font = self
-            .looks
-            .get(look)
-            .and_then(|look| self.fonts.get(look.font));
-        font.map_or((false, false), |font| (font.bold, font.italic))
-    }
-
     /// The number of a look that is as `base` but for what is `wanted`, added when there is none.
     /// No look the file has is changed: other cells have it too.
     pub fn variant(&mut self, base: usize, wanted: Wanted) -> Result<usize, OfficeError> {
-        let (bold, italic) = self.emphasis(base);
-        let (to_bold, to_italic) = (wanted.bold.unwrap_or(bold), wanted.italic.unwrap_or(italic));
+        if let Some(made) = self.made.get(&(base, wanted)) {
+            return Ok(*made);
+        }
+        let made = self.find_or_add(base, wanted)?;
+        self.made.insert((base, wanted), made);
+        Ok(made)
+    }
+
+    fn find_or_add(&mut self, base: usize, wanted: Wanted) -> Result<usize, OfficeError> {
         let old = self.looks.get(base).or(self.looks.first());
-        let old = old.ok_or(OfficeError::Unreadable)?;
-        let (mut font, fill, format, align, mut raw) =
-            (old.font, old.fill, old.format, old.align, old.raw.clone());
-        if (to_bold, to_italic) != (bold, italic) {
-            font = self.font_like(font, to_bold, to_italic)?;
-            raw = with_start(&raw, &[("fontId", &font.to_string()), ("applyFont", "1")])?;
+        let mut look = old.ok_or(OfficeError::Unreadable)?.clone();
+        let font = self.font_like(look.font, &wanted)?;
+        if font != look.font {
+            look.font = font;
+            let font = font.to_string();
+            look.raw = with_start(&look.raw, &[("fontId", &font), ("applyFont", "1")])?;
         }
-        let new_format = wanted.format.unwrap_or(format);
-        if new_format != format {
-            raw = with_start(
-                &raw,
-                &[
-                    ("numFmtId", &new_format.to_string()),
-                    ("applyNumberFormat", "1"),
-                ],
-            )?;
+        let fill = wanted
+            .fill
+            .map_or(look.fill, |paint| self.fill_like(look.fill, paint));
+        if fill != look.fill {
+            look.fill = fill;
+            let fill = fill.to_string();
+            look.raw = with_start(&look.raw, &[("fillId", &fill), ("applyFill", "1")])?;
         }
-        if let Some(same) = self.looks.iter().position(|look| look.raw == raw) {
-            // The one asked for, when it is as wanted already.
-            return Ok(
-                if self.looks.get(base).is_some_and(|look| look.raw == raw) {
-                    base
-                } else {
-                    same
-                },
-            );
+        align(&mut look, &wanted)?;
+        if let Some(format) = wanted.format.filter(|format| *format != look.format) {
+            look.format = format;
+            let format = format.to_string();
+            let attributes = [("numFmtId", &*format), ("applyNumberFormat", "1")];
+            look.raw = with_start(&look.raw, &attributes)?;
+        }
+        // The one asked for, when it is as wanted already.
+        if self.looks.get(base).is_some_and(|old| old.raw == look.raw) {
+            return Ok(base);
+        }
+        if let Some(same) = self.looks.iter().position(|old| old.raw == look.raw) {
+            return Ok(same);
         }
         if self.looks.len() >= MAX_LOOKS {
             return Err(OfficeError::TooLarge);
         }
-        self.looks.push(CellLook {
-            font,
-            fill,
-            format: new_format,
-            align,
-            raw,
-        });
+        self.looks.push(look);
         Ok(self.looks.len() - 1)
     }
 
-    fn font_like(&mut self, font: usize, bold: bool, italic: bool) -> Result<usize, OfficeError> {
-        let old = self.fonts.get(font).ok_or(OfficeError::Unreadable)?;
+    fn font_like(&mut self, font: usize, wanted: &Wanted) -> Result<usize, OfficeError> {
+        let Some(old) = self.fonts.get(font) else {
+            let asks = wanted.bold.is_some()
+                || wanted.italic.is_some()
+                || wanted.underline.is_some()
+                || wanted.strikethrough.is_some()
+                || wanted.half_points.is_some()
+                || wanted.color.is_some();
+            return match asks {
+                true => Err(OfficeError::Unreadable),
+                false => Ok(font),
+            };
+        };
+        let mut new = old.clone();
+        // The parts that change, each with what takes its place.
+        let mut changed: Vec<(&str, String)> = Vec::new();
+        for (name, is, wanted) in [
+            ("b", &mut new.bold, wanted.bold),
+            ("i", &mut new.italic, wanted.italic),
+            ("u", &mut new.underline, wanted.underline),
+            ("strike", &mut new.strikethrough, wanted.strikethrough),
+        ] {
+            if let Some(on) = wanted.filter(|on| on != is) {
+                *is = on;
+                let part = if on {
+                    format!("<{name}/>")
+                } else {
+                    String::new()
+                };
+                changed.push((name, part));
+            }
+        }
+        if let Some(half_points) = wanted.half_points {
+            let size = f64::from(half_points) / 2.0;
+            if new.size != Some(size) {
+                new.size = Some(size);
+                changed.push(("sz", format!("<sz val=\"{size}\"/>")));
+            }
+        }
+        if let Some(paint) = wanted.color.filter(|paint| paint.shown() != new.color) {
+            new.color = paint.shown();
+            let part = match paint {
+                Paint::None => String::new(),
+                Paint::Rgb(rgb) => format!("<color rgb=\"FF{rgb:06X}\"/>"),
+            };
+            changed.push(("color", part));
+        }
+        if changed.is_empty() {
+            return Ok(font);
+        }
+
         let tree = Tree::parse(&old.raw)?;
-        let rest: String = tree
+        let is_changed = |name: &str| changed.iter().any(|(changed, _)| *changed == name);
+        let kept = tree
             .root
             .children
             .iter()
-            .filter(|child| !matches!(tree.name(child), "b" | "i"))
-            .map(|child| tree.raw(child))
-            .collect();
-        let raw = format!(
-            "<font>{}{}{rest}</font>",
-            if bold { "<b/>" } else { "" },
-            if italic { "<i/>" } else { "" }
-        );
-        if let Some(same) = self.fonts.iter().position(|font| font.raw == raw) {
+            .map(|child| (tree.name(child), tree.raw(child)));
+        let mut parts: Vec<(&str, &str)> = kept.filter(|(name, _)| !is_changed(name)).collect();
+        parts.extend(changed.iter().map(|(name, part)| (*name, part.as_str())));
+        parts.sort_by_key(|(name, _)| {
+            let place = FONT_PARTS.iter().position(|part| part == name);
+            place.unwrap_or(FONT_PARTS.len())
+        });
+        let inner: String = parts.into_iter().map(|(_, part)| part).collect();
+        new.raw = format!("<font>{inner}</font>");
+        if let Some(same) = self.fonts.iter().position(|font| font.raw == new.raw) {
             return Ok(same);
         }
-        let color = old.color.clone();
-        self.fonts.push(Font {
-            bold,
-            italic,
-            color,
+        self.fonts.push(new);
+        Ok(self.fonts.len() - 1)
+    }
+
+    fn fill_like(&mut self, fill: usize, paint: Paint) -> usize {
+        let raw = match (paint, self.fills.get(fill)) {
+            (Paint::None, None) => return fill,
+            (Paint::None, Some(old)) if old.is_empty => return fill,
+            (Paint::None, _) => FIRST_FILLS[0].to_string(),
+            (Paint::Rgb(_), Some(old)) if old.color == paint.shown() => return fill,
+            (Paint::Rgb(rgb), _) => format!(
+                "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF{rgb:06X}\"/>\
+                 <bgColor indexed=\"64\"/></patternFill></fill>"
+            ),
+        };
+        while let Some(first) = FIRST_FILLS.get(self.fills.len()) {
+            self.fills.push(Fill {
+                color: None,
+                is_empty: self.fills.is_empty(),
+                raw: first.to_string(),
+            });
+        }
+        let same = |old: &Fill| match paint {
+            Paint::None => old.is_empty,
+            Paint::Rgb(_) => old.raw == raw,
+        };
+        if let Some(same) = self.fills.iter().position(same) {
+            return same;
+        }
+        self.fills.push(Fill {
+            color: paint.shown(),
+            is_empty: paint == Paint::None,
             raw,
         });
-        Ok(self.fonts.len() - 1)
+        self.fills.len() - 1
     }
 
     /// The part with what was added; `None` when nothing was.
     pub fn added_to(&self) -> Result<Option<String>, OfficeError> {
-        let (fonts, looks) = self.known;
-        let Some(xml) = self
-            .xml
-            .as_ref()
-            .filter(|_| self.fonts.len() > fonts || self.looks.len() > looks)
-        else {
+        let (fonts, fills, looks) = self.known;
+        let Some(xml) = self.xml.as_ref().filter(|_| {
+            self.fonts.len() > fonts || self.fills.len() > fills || self.looks.len() > looks
+        }) else {
             return Ok(None);
         };
         let new_fonts: String = self.fonts[fonts..].iter().map(|f| f.raw.as_str()).collect();
+        let new_fills: String = self.fills[fills..].iter().map(|f| f.raw.as_str()).collect();
         let new_looks: String = self.looks[looks..].iter().map(|l| l.raw.as_str()).collect();
         let xml = with_items(xml, "fonts", &new_fonts, self.fonts.len())?;
+        let xml = with_items(&xml, "fills", &new_fills, self.fills.len())?;
         with_items(&xml, "cellXfs", &new_looks, self.looks.len()).map(Some)
     }
 }
 
-/// `xml` with `items` at the end of its list `list`, which then holds `count`.
+/// Gives `look` the alignment `wanted`; what else its `alignment` says, such as a turned text, stays.
+fn align(look: &mut CellLook, wanted: &Wanted) -> Result<(), OfficeError> {
+    let mut changed: Vec<(&str, Option<&str>)> = Vec::new();
+    if let Some(choice) = wanted.align {
+        let (align, name) = match choice {
+            AlignChoice::Auto => (None, None),
+            AlignChoice::Left => (Some(Align::Left), Some("left")),
+            AlignChoice::Center => (Some(Align::Center), Some("center")),
+            AlignChoice::Right => (Some(Align::Right), Some("right")),
+        };
+        let is_so = match align {
+            // One the app doesn't know, such as justified, goes too.
+            None => look.horizontal.is_none(),
+            Some(_) => look.align() == align,
+        };
+        if !is_so {
+            look.horizontal = name.map(str::to_string);
+            changed.push(("horizontal", name));
+            if !matches!(align, Some(Align::Left | Align::Right)) {
+                // Only text at a side is indented.
+                changed.push(("indent", None));
+            }
+        }
+    }
+    if let Some(vertical) = wanted.vertical.filter(|wanted| *wanted != look.vertical) {
+        look.vertical = vertical;
+        let name = match vertical {
+            VerticalAlign::Top => Some("top"),
+            VerticalAlign::Center => Some("center"),
+            VerticalAlign::Bottom => None,
+        };
+        changed.push(("vertical", name));
+    }
+    if let Some(wrap) = wanted.wrap.filter(|wrap| *wrap != look.wrap) {
+        look.wrap = wrap;
+        changed.push(("wrapText", wrap.then_some("1")));
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let raw = with_start(&look.raw, &[("applyAlignment", "1")])?;
+    let tree = Tree::parse(&raw)?;
+    let old = tree.child(&tree.root, "alignment");
+    let mut tag = old
+        .map_or("<alignment/>", |old| tree.start_tag(old))
+        .to_string();
+    for (name, value) in changed {
+        tag = with_attribute(&tag, name, value)?;
+    }
+    if !tag.ends_with("/>") {
+        tag = tag.trim_end_matches('>').to_string() + "/>";
+    }
+    let rest = tree
+        .root
+        .children
+        .iter()
+        .filter(|child| tree.name(child) != "alignment");
+    let rest: String = rest.map(|child| tree.raw(child)).collect();
+    let start = tree
+        .start_tag(&tree.root)
+        .trim_end_matches('>')
+        .trim_end_matches('/');
+    look.raw = format!("{start}>{tag}{rest}</xf>");
+    Ok(())
+}
+
+/// `xml` with `items` at the end of its list `list`, made if there is none, which then holds
+/// `count`.
 fn with_items(xml: &str, list: &str, items: &str, count: usize) -> Result<String, OfficeError> {
     if items.is_empty() {
         return Ok(xml.to_string());
     }
     let tree = Tree::parse(xml)?;
-    let element = tree
-        .child(&tree.root, list)
-        .filter(|element| !element.inner.is_empty())
-        .ok_or(OfficeError::Unreadable)?;
-    let start = with_attribute(tree.start_tag(element), "count", Some(&count.to_string()))?;
+    let (range, start, inner) = match tree.child(&tree.root, list) {
+        Some(element) => {
+            let tag = tree.start_tag(element);
+            let start = with_attribute(tag, "count", Some(&count.to_string()))?;
+            (element.range.clone(), start, &xml[element.inner.clone()])
+        }
+        None => {
+            let place = |name: &str| LISTS.iter().position(|list| *list == name);
+            let after = tree
+                .root
+                .children
+                .iter()
+                .find(|child| place(tree.name(child)) > place(list));
+            let at = after.map_or(tree.root.inner.end, |after| after.range.start);
+            (at..at, format!("<{list} count=\"{count}\">"), "")
+        }
+    };
+    let start = start.trim_end_matches('>').trim_end_matches('/');
     Ok(format!(
-        "{}{start}{}{items}{}",
-        &xml[..element.range.start],
-        &xml[element.inner.clone()],
-        &xml[element.inner.end..]
+        "{}{start}>{inner}{items}</{list}>{}",
+        &xml[..range.start],
+        &xml[range.end..]
     ))
 }
 
@@ -299,7 +561,8 @@ fn is_on(tree: &Tree, element: &Element, name: &str) -> bool {
     tree.child(element, name).is_some_and(|switch| {
         !matches!(
             tree.attribute(switch, "val").as_deref(),
-            Some("0" | "false")
+            // The last is how an underline is off.
+            Some("0" | "false" | "none")
         )
     })
 }
@@ -466,6 +729,285 @@ mod tests {
         assert_eq!(look(&styles, plain), look(&styles, 3));
     }
 
+    /// A workbook whose looks 1 and 2 are those given, over the fonts and fills given.
+    fn styles_with(fonts: &str, fills: &str, looks: &str) -> Styles {
+        let xml = format!(
+            "<styleSheet xmlns=\"{NAMESPACE}\"><fonts count=\"2\"><font><sz val=\"11\"/>\
+             <name val=\"Calibri\"/></font>{fonts}</fonts>{fills}<borders count=\"1\"><border/>\
+             </borders><cellXfs count=\"2\"><xf fontId=\"0\" fillId=\"0\"/>{looks}</cellXfs>\
+             </styleSheet>"
+        );
+        Styles::read(Some(xml), &theme_colors(&test_files::theme())).unwrap()
+    }
+
+    /// `styles` as its file says them once written.
+    fn reread(styles: &Styles) -> Styles {
+        let xml = styles.added_to().unwrap().expect("something was added");
+        Styles::read(Some(xml), &theme_colors(&test_files::theme())).unwrap()
+    }
+
+    fn every() -> Wanted {
+        Wanted {
+            bold: Some(true),
+            italic: Some(true),
+            underline: Some(true),
+            strikethrough: Some(true),
+            half_points: Some(29),
+            color: Some(Paint::Rgb(0x0000ff)),
+            fill: Some(Paint::Rgb(0xffff00)),
+            align: Some(AlignChoice::Right),
+            vertical: Some(VerticalAlign::Top),
+            wrap: Some(true),
+            format: None,
+        }
+    }
+
+    #[test]
+    fn every_part_of_a_look_is_read() {
+        let styles = styles_with(
+            "<font><strike/><u val=\"double\"/><sz val=\"14.5\"/><color theme=\"4\"/></font>\
+             <font><strike val=\"0\"/><u val=\"none\"/></font>",
+            "<fills count=\"1\"><fill><gradientFill/></fill></fills>",
+            "<xf fontId=\"1\" fillId=\"0\"><alignment horizontal=\"centerContinuous\" \
+             vertical=\"distributed\" wrapText=\"true\"/></xf><xf fontId=\"2\"><alignment \
+             horizontal=\"justify\" vertical=\"justify\" wrapText=\"0\"/></xf>",
+        );
+        let expected = Look {
+            underline: true,
+            strikethrough: true,
+            size: Some(14.5),
+            color: Some("#4472c4".to_string()),
+            align: Some(Align::Center),
+            vertical: VerticalAlign::Center,
+            wrap: true,
+            ..Look::default()
+        };
+        assert_eq!(look(&styles, 1), expected);
+        let plain = Look {
+            vertical: VerticalAlign::Top,
+            ..Look::default()
+        };
+        assert_eq!(look(&styles, 2), plain);
+        assert_eq!(styles.default_size(), 11.0);
+    }
+
+    #[test]
+    fn each_part_is_set_and_taken_back_alone() {
+        let on = every();
+        let plain = Wanted::default();
+        let cases = [
+            (
+                Wanted {
+                    underline: on.underline,
+                    ..plain
+                },
+                Wanted {
+                    underline: Some(false),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    strikethrough: on.strikethrough,
+                    ..plain
+                },
+                Wanted {
+                    strikethrough: Some(false),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    half_points: on.half_points,
+                    ..plain
+                },
+                Wanted {
+                    half_points: Some(22),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    color: on.color,
+                    ..plain
+                },
+                Wanted {
+                    color: Some(Paint::None),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    fill: on.fill,
+                    ..plain
+                },
+                Wanted {
+                    fill: Some(Paint::None),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    align: on.align,
+                    ..plain
+                },
+                Wanted {
+                    align: Some(AlignChoice::Auto),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    vertical: on.vertical,
+                    ..plain
+                },
+                Wanted {
+                    vertical: Some(VerticalAlign::Bottom),
+                    ..plain
+                },
+            ),
+            (
+                Wanted {
+                    wrap: on.wrap,
+                    ..plain
+                },
+                Wanted {
+                    wrap: Some(false),
+                    ..plain
+                },
+            ),
+        ];
+        for (set, unset) in cases {
+            let mut styles = styles();
+            let before = look(&styles, 3);
+            let expected = Look {
+                underline: set.underline.is_some(),
+                strikethrough: set.strikethrough.is_some(),
+                size: set.half_points.map(|_| 14.5),
+                color: set.color.and_then(Paint::shown),
+                fill: set.fill.and_then(Paint::shown),
+                align: set.align.map(|_| Align::Right),
+                vertical: set.vertical.unwrap_or_default(),
+                wrap: set.wrap.is_some(),
+                ..before.clone()
+            };
+            let new = styles.variant(3, set).unwrap();
+            let back = styles.variant(new, unset).unwrap();
+            for styles in [&styles, &reread(&styles)] {
+                assert_eq!(look(styles, new), expected, "{set:?}");
+                assert_eq!(look(styles, back), before, "{unset:?}");
+            }
+            assert_eq!(styles.variant(3, unset).unwrap(), 3, "it was so already");
+        }
+    }
+
+    #[test]
+    fn a_font_keeps_its_other_parts_in_the_order_excel_wants() {
+        let mut styles = styles_with(
+            "<font><name val=\"Arial\"/><family val=\"2\"/><u val=\"double\"/><shadow/>\
+             <color theme=\"4\" tint=\"0.5\"/><sz val=\"10\"/><scheme val=\"minor\"/></font>",
+            "<fills/>",
+            "<xf fontId=\"1\"/>",
+        );
+        styles.variant(1, every()).unwrap();
+        assert_eq!(
+            styles.fonts.last().unwrap().raw,
+            "<font><b/><i/><strike/><shadow/><u val=\"double\"/><sz val=\"14.5\"/>\
+             <color rgb=\"FF0000FF\"/><name val=\"Arial\"/><family val=\"2\"/>\
+             <scheme val=\"minor\"/></font>"
+        );
+    }
+
+    #[test]
+    fn a_look_keeps_its_border_format_turn_and_protection() {
+        let mut styles = styles_with(
+            "",
+            "<fills count=\"2\"><fill/><fill/></fills>",
+            "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"7\" xfId=\"0\">\
+             <alignment horizontal=\"left\" textRotation=\"90\" indent=\"2\"/>\
+             <protection locked=\"0\"/></xf>",
+        );
+        let center = Wanted {
+            align: Some(AlignChoice::Center),
+            fill: Some(Paint::Rgb(0xff0000)),
+            ..Wanted::default()
+        };
+        styles.variant(1, center).unwrap();
+        assert_eq!(
+            styles.looks.last().unwrap().raw,
+            "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"2\" borderId=\"7\" xfId=\"0\" \
+             applyFill=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" \
+             textRotation=\"90\"/><protection locked=\"0\"/></xf>"
+        );
+    }
+
+    #[test]
+    fn automatic_alignment_takes_one_the_app_does_not_know() {
+        let mut styles = styles_with(
+            "",
+            "<fills/>",
+            "<xf fontId=\"0\"><alignment horizontal=\"justify\" vertical=\"top\"/></xf>",
+        );
+        let auto = Wanted {
+            align: Some(AlignChoice::Auto),
+            ..Wanted::default()
+        };
+        let new = styles.variant(1, auto).unwrap();
+        assert_ne!(new, 1);
+        assert!(styles.looks[new]
+            .raw
+            .contains("<alignment vertical=\"top\"/>"));
+    }
+
+    #[test]
+    fn a_fill_never_takes_the_two_places_excel_keeps_for_itself() {
+        let yellow = Wanted {
+            fill: Some(Paint::Rgb(0xffff00)),
+            ..Wanted::default()
+        };
+        let one = "<fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills>";
+        for fills in ["", "<fills/>", "<fills count=\"0\"></fills>", one] {
+            let mut styles = styles_with("", fills, "");
+            let new = styles.variant(0, yellow).unwrap();
+            let xml = styles.added_to().unwrap().unwrap();
+            assert!(xml.contains("</fonts><fills count=\"3\"><fill>"), "{xml}");
+            assert!(xml.contains("</fills><borders"), "{xml}");
+            let read = reread(&styles);
+            assert_eq!(read.looks[new].fill, 2);
+            assert_eq!(look(&read, new).fill.as_deref(), Some("#ffff00"));
+        }
+    }
+
+    #[test]
+    fn a_gradient_goes_with_the_fill() {
+        let mut styles = styles_with(
+            "",
+            "<fills count=\"3\"><fill><patternFill patternType=\"none\"/></fill>\
+             <fill><patternFill patternType=\"gray125\"/></fill><fill><gradientFill/></fill></fills>",
+            "<xf fontId=\"0\" fillId=\"2\"/>",
+        );
+        let none = Wanted {
+            fill: Some(Paint::None),
+            ..Wanted::default()
+        };
+        let new = styles.variant(1, none).unwrap();
+        assert_eq!(styles.looks[new].fill, 0);
+        assert_eq!(styles.fills.len(), 3);
+    }
+
+    #[test]
+    fn many_cells_changed_alike_share_what_is_added() {
+        let mut styles = styles();
+        let (fonts, fills, looks) = styles.known;
+        let new = styles.variant(0, every()).unwrap();
+        for _ in 0..3 {
+            assert_eq!(styles.variant(0, every()).unwrap(), new);
+        }
+        assert_eq!(styles.variant(new, every()).unwrap(), new);
+        let count = (styles.fonts.len(), styles.fills.len(), styles.looks.len());
+        assert_eq!(count, (fonts + 1, fills + 1, looks + 1));
+    }
+
     #[test]
     fn a_workbook_without_styles_gets_them() {
         let mut styles = Styles::read(None, &[]).unwrap();
@@ -475,6 +1017,6 @@ mod tests {
         };
         let new = styles.variant(0, bold).unwrap();
         let read = Styles::read(styles.added_to().unwrap(), &[]).unwrap();
-        assert_eq!(read.emphasis(new), (true, false));
+        assert!(look(&read, new).bold);
     }
 }

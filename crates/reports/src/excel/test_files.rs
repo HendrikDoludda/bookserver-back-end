@@ -173,8 +173,7 @@ fn change(cell: &str, value: Value) -> Change {
         sheet: 0,
         cell: cell.to_string(),
         value: Some(value),
-        bold: None,
-        italic: None,
+        ..Change::default()
     }
 }
 

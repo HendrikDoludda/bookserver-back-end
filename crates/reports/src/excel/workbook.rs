@@ -180,6 +180,7 @@ impl Workbook {
         let mut view = SheetView {
             sheet,
             protected: is_protected(&tree),
+            default_size: self.styles.default_size(),
             merged: merged(&tree).iter().map(Area::to_string).collect(),
             locked: locked
                 .into_iter()

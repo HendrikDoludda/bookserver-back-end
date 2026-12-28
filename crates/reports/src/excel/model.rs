@@ -38,7 +38,7 @@ pub enum Value {
 }
 
 /// What a device changed in one cell; what is left out stays.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Change {
     /// The sheet's number, as [`SheetName`] has it.
     pub sheet: usize,
@@ -46,6 +46,60 @@ pub struct Change {
     pub value: Option<Value>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    /// In points, by halves.
+    pub size: Option<f64>,
+    pub color: Option<Paint>,
+    pub fill: Option<Paint>,
+    pub align: Option<AlignChoice>,
+    pub vertical: Option<VerticalAlign>,
+    pub wrap: Option<bool>,
+}
+
+/// A colour to give a cell: `#rrggbb`, or `none` for the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Paint {
+    None,
+    Rgb(u32),
+}
+
+impl TryFrom<String> for Paint {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Paint, Self::Error> {
+        if text == "none" {
+            return Ok(Paint::None);
+        }
+        let digits = text.strip_prefix('#').filter(|digits| {
+            digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        });
+        digits
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            .map(Paint::Rgb)
+            .ok_or("neither #rrggbb nor none")
+    }
+}
+
+impl Paint {
+    /// As a [`Look`] has it.
+    pub fn shown(self) -> Option<String> {
+        match self {
+            Paint::None => None,
+            Paint::Rgb(rgb) => Some(format!("#{rgb:06x}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignChoice {
+    /// It follows from the value.
+    Auto,
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +118,8 @@ pub struct SheetView {
     pub frozen_rows: u32,
     pub frozen_columns: u32,
     pub default_width: Option<f64>,
+    /// Of the text, in points.
+    pub default_size: f64,
     pub columns: Vec<Columns>,
     pub rows: Vec<Row>,
     /// Areas shown as the one cell at their top left, such as `A1:C1`.
@@ -109,16 +165,32 @@ pub enum Lock {
     Pivot,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Look {
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    /// In points; `None` for the sheet's `default_size`.
+    pub size: Option<f64>,
     /// Of the text, as `#rrggbb`; `None` for the default, as `fill`.
     pub color: Option<String>,
     pub fill: Option<String>,
     /// `None` when it follows from the value.
     pub align: Option<Align>,
+    pub vertical: VerticalAlign,
+    /// A long text goes on in a new line instead of beyond the cell.
+    pub wrap: bool,
     pub format: FormatKind,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalAlign {
+    Top,
+    Center,
+    #[default]
+    Bottom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
