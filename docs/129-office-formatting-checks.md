@@ -1,4 +1,4 @@
-Restart the server first: it is API version 27 now. The app is still 26 and works with it.
+Restart the server and rebuild the app first: both are API version 27 now.
 
 ## Download
 
@@ -12,7 +12,25 @@ Restart the server first: it is API version 27 now. The app is still 26 and work
 ## Word
 
 - [ ] `target/word-sample-looks.docx` opens in Word without a repair message, and each piece looks as its text says; "this part not bold" is thin
-- [ ] With the app as it is now: change a word in a copy of a document of your own that has colours, fonts and centred text; in Word all of them are still there
+- [ ] With the app as it was before (API version 26): change a word in a copy of a document of your own that has colours, fonts and centred text; in Word all of them are still there
+
+## Word in the app
+
+On the Mac, with a copy of a document of your own:
+
+- [ ] It looks much as in Word: fonts, sizes, colours, titles and alignment
+- [ ] Each toolbar button on a few words and on several paragraphs, undone and redone; after saving, Word shows the same and opens it without a repair message
+- [ ] Bold taken off a word in a heading; "No colour" on a word in a coloured heading
+- [ ] Title, Subtitle, Quote and a style of the document's own chosen; Enter after a title goes on as plain text
+- [ ] Text selected across a highlighted word: the selection can be seen
+- [ ] Every colour can be read in dark mode
+- [ ] The text of a slide is still edited as before, with bold and italic only
+
+On a phone:
+
+- [ ] The toolbar scrolls sideways, every button can be reached, and the keyboard stays open after a choice
+- [ ] A document in Calibri opens, though the phone lacks the font
+- [ ] Words typed with the keyboard's suggestions keep their look
 
 ## Excel
 
