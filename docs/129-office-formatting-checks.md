@@ -1,4 +1,4 @@
-Restart the server and rebuild the app first: both are API version 24 now.
+Restart the server and rebuild the app first: both are API version 25 now.
 
 ## Download
 
@@ -14,3 +14,23 @@ Restart the server and rebuild the app first: both are API version 24 now.
 - [ ] The sample workbook with every new look opens in Excel without a repair message, and each cell looks as its text says
 - [ ] The sample workbook with borders opens in Excel without a repair message: thin and thick lines, and a frame all around the merged cell
 - [ ] The sample workbook of stage A opens in Excel without a repair message: A1 is underlined and red in both pieces and A2 isn't, each number in B4 to B10 shows as the text beside it says, D4:F6 is one cell, row 12 is high, and all of A14 can be read
+
+## Excel in the app
+
+On the Mac:
+
+- [ ] Cells selected by dragging, Shift+click, Shift+arrows, row and column headers, the corner and Cmd+A; a drag held at the edge scrolls on
+- [ ] Each toolbar button on several cells at once, undone as one step; after saving, Excel shows the same
+- [ ] A border set and taken away between two cells that both had one
+- [ ] Each number format on a number, a percentage and a date; a dimmed one shows properly once saved
+- [ ] A column and a row dragged to another size, and several selected ones at once
+- [ ] Cells merged, with the question if several hold something, undone and split
+- [ ] Colours, borders and the selection can be told apart in dark mode
+- [ ] Your own existing files still look right: text wraps only if the cell says so, stands at the bottom, and none is cut off
+
+On a phone:
+
+- [ ] A long press and drag selects, a plain drag scrolls
+- [ ] The toolbar scrolls sideways and every button can be reached
+- [ ] A selected column's and row's handle can be caught with a finger, and a tap on the header still selects it
+- [ ] A large workbook scrolls smoothly
