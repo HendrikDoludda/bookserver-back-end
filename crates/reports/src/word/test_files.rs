@@ -135,7 +135,7 @@ pub fn dressed(file: &[u8], blocks: Vec<Block>) -> Result<Vec<u8>, OfficeError> 
 fn saved_with(file: &[u8], blocks: Vec<Block>, looks: bool) -> Result<Vec<u8>, OfficeError> {
     let mut package = Package::open(Cursor::new(file.to_vec()))?;
     let document = Document::read(&mut package)?;
-    let changes = patch::patch(&mut package, document, blocks.clone(), looks)?;
+    let (changes, blocks) = patch::patch(&mut package, document, blocks, looks)?;
     let mut new = Cursor::new(Vec::new());
     package.write(&changes, &mut new).unwrap();
     let new = new.into_inner();

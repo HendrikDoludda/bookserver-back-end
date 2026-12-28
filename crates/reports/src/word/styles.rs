@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    blocks::{Alignment, Block, List, ListKind, ParagraphStyle, TextLook, MAX_LEVEL},
+    blocks::{paragraphs, Alignment, Block, List, ListKind, ParagraphStyle, TextLook, MAX_LEVEL},
     runs,
 };
 use crate::office::{
@@ -254,12 +254,9 @@ impl Looks {
     /// The styles to choose from in a document of `blocks`: those Word offers, those in use, and
     /// [`BUILT_IN`].
     pub fn offered(&self, blocks: &[Block]) -> Vec<ParagraphStyle> {
-        let used: HashSet<&String> = blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Paragraph(paragraph) => paragraph.style.as_ref(),
-                Block::Kept(_) => None,
-            })
+        let used: HashSet<&String> = paragraphs(blocks)
+            .into_iter()
+            .filter_map(|paragraph| paragraph.style.as_ref())
             .collect();
         let mut offered: Vec<(usize, ParagraphStyle)> = self
             .styles

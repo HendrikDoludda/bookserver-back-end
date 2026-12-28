@@ -2,7 +2,7 @@
 //! anew, and in those every letter that stayed keeps the look it had.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Read, Seek},
 };
 
@@ -10,10 +10,13 @@ use quick_xml::escape::partial_escape;
 use similar::DiffOp;
 
 use super::{
-    blocks::{renumbered, Alignment, Block, List, Paragraph, Span, TextLook, MAX_LEVEL},
-    document::{Document, Mark, Piece, Source, SourceBlock, SourceParagraph},
+    blocks::{
+        renumbered, Alignment, Block, List, Paragraph, Span, TableBlock, TextLook, MAX_LEVEL,
+    },
+    document::{Document, KeptSource, Mark, Piece, Source, SourceBlock, SourceParagraph},
     runs::{self, dressed},
     styles::{alignment, Looks},
+    table::{self, Content, SourceTable},
     NUMBERING, STYLES,
 };
 use crate::office::{
@@ -63,36 +66,40 @@ const ORDER: [&str; 36] = [
     "w:pPrChange",
 ];
 
-/// The parts that make `document` say `blocks`; none when it does already. Unless `is_whole`, those
-/// come from an app that knows bold, italic, headings and lists alone, and every other look stays.
+/// The parts that make `document` say `blocks`, none when it does already, and all that they say
+/// then: a table sent by its number alone stays as it is. Unless `is_whole`, those come from an app
+/// that knows bold, italic, headings and lists alone, and every other look stays.
 pub fn patch<R: Read + Seek>(
     package: &mut Package<R>,
     document: Document,
     blocks: Vec<Block>,
     is_whole: bool,
-) -> Result<Changes, OfficeError> {
+) -> Result<(Changes, Vec<Block>), OfficeError> {
     let Document { xml, mut looks, .. } = document;
     let tree = Tree::parse(&xml)?;
     let source = Source::read(&tree, &looks)?;
-    let blocks = comparable(blocks, &looks, is_whole);
+    let blocks = comparable(completed(blocks, &source), &looks, is_whole);
     check(&blocks, &source, is_whole.then_some(&looks))?;
 
     let old = source.blocks.iter().map(|block| block.block.clone());
-    let regions = regions(&comparable(old.collect(), &looks, is_whole), &blocks);
+    let was = comparable(old.collect(), &looks, is_whole);
+    let regions = regions(&was, &blocks);
     let mut changes = Changes::new();
     if regions.is_empty() {
-        return Ok(changes);
+        return Ok((changes, blocks));
     }
     let had = (looks.styles_xml.clone(), looks.numbering_xml.clone());
     let patched = Patching {
         tree: &tree,
-        source: &source,
+        old: source.blocks.iter().collect(),
+        was: &was,
+        kept: &source.kept,
         blocks: &blocks,
         is_whole,
         numbers: vec![None; blocks.len()],
         looks: &mut looks,
     }
-    .run(&regions)?;
+    .document(&regions, source.start)?;
     changes.insert(package.document.clone(), patched);
     for (part, had, has) in [
         (STYLES, had.0, looks.styles_xml),
@@ -108,7 +115,25 @@ pub fn patch<R: Read + Seek>(
             _ => package.add_part(part, xml, &mut changes)?,
         }
     }
-    Ok(changes)
+    Ok((changes, blocks))
+}
+
+/// `blocks` with every table that is named by its number alone, as apps before API version 28 do,
+/// as `source` has it.
+fn completed(blocks: Vec<Block>, source: &Source) -> Vec<Block> {
+    let tables: HashMap<usize, &Block> = source
+        .blocks
+        .iter()
+        .filter_map(|over| match &over.block {
+            Block::Table(table) => Some((table.kept?, &over.block)),
+            _ => None,
+        })
+        .collect();
+    let one = |block| match &block {
+        Block::Kept(kept) => tables.get(&kept.kept).copied().cloned().unwrap_or(block),
+        _ => block,
+    };
+    blocks.into_iter().map(one).collect()
 }
 
 /// Whether `package`, just written, says `blocks`.
@@ -126,14 +151,15 @@ pub fn says<R: Read + Seek>(
 /// knows.
 fn comparable(blocks: Vec<Block>, looks: &Looks, is_whole: bool) -> Vec<Block> {
     let one = |block: Block| {
-        let mut block = match is_whole {
+        let block = match is_whole {
             true => block,
             false => block.plain(),
         };
-        if let Block::Paragraph(paragraph) = &mut block {
+        let unnamed = |mut paragraph: Paragraph| {
             paragraph.style.take_if(|style| looks.is_default(style));
-        }
-        block.tidied()
+            paragraph
+        };
+        block.map(&unnamed).tidied()
     };
     blocks.into_iter().map(one).collect()
 }
@@ -149,35 +175,77 @@ fn is_writable(look: &TextLook) -> bool {
 fn check(blocks: &[Block], source: &Source, looks: Option<&Looks>) -> Result<(), OfficeError> {
     let mut next = 0;
     let mut kept = |number: usize, inline: bool| {
-        let fits = number >= next
-            && source
-                .kept
-                .get(number)
-                .is_some_and(|kept| kept.inline == inline);
+        let fits = number >= next && is_kept(&source.kept, number, inline);
         next = number.saturating_add(1);
         fits
     };
     let fits = blocks.iter().all(|block| match block {
         Block::Kept(block) => kept(block.kept, false),
-        Block::Paragraph(paragraph) => {
-            paragraph
-                .heading
-                .is_none_or(|level| (1..=6).contains(&level))
-                && paragraph.list.is_none_or(|list| list.level <= MAX_LEVEL)
-                && looks
-                    .is_none_or(|looks| looks.takes(paragraph.style.as_deref(), paragraph.heading))
-                && paragraph.spans.iter().all(|span| match span {
-                    Span::Kept(span) => kept(span.kept, true),
-                    Span::Text(span) => {
-                        span.text.chars().all(is_allowed) && is_writable(&span.look)
-                    }
-                })
+        Block::Paragraph(paragraph) => paragraph_fits(paragraph, looks, &mut |n| kept(n, true)),
+        Block::Table(block) => {
+            let old = block.kept.map(|number| table_of(&source.blocks, number));
+            block.kept.is_none_or(|number| kept(number, false))
+                && old.is_none_or(|old| old.is_some())
+                && table_fits(block, old.flatten(), looks)
         }
     });
     match fits {
         true => Ok(()),
         false => Err(OfficeError::Misfit),
     }
+}
+
+fn is_kept(all: &[KeptSource], number: usize, inline: bool) -> bool {
+    all.get(number).is_some_and(|kept| kept.inline == inline)
+}
+
+fn paragraph_fits(
+    paragraph: &Paragraph,
+    looks: Option<&Looks>,
+    kept: &mut dyn FnMut(usize) -> bool,
+) -> bool {
+    paragraph
+        .heading
+        .is_none_or(|level| (1..=6).contains(&level))
+        && paragraph.list.is_none_or(|list| list.level <= MAX_LEVEL)
+        && looks.is_none_or(|looks| looks.takes(paragraph.style.as_deref(), paragraph.heading))
+        && paragraph.spans.iter().all(|span| match span {
+            Span::Kept(span) => kept(span.kept),
+            Span::Text(span) => span.text.chars().all(is_allowed) && is_writable(&span.look),
+        })
+}
+
+fn table_fits(block: &TableBlock, old: Option<&SourceTable>, looks: Option<&Looks>) -> bool {
+    let all = old.map_or(&[][..], |old| &old.kept);
+    // In any order: merging puts the texts of a column's cells behind one another.
+    let mut seen = HashSet::new();
+    let mut kept = |number, inline| is_kept(all, number, inline) && seen.insert(number);
+    table::fits(&block.table, old)
+        && block.table.cells().all(|cell| {
+            let ends_well = match cell.blocks.last() {
+                Some(Block::Paragraph(_)) => true,
+                Some(Block::Kept(last)) => all.get(last.kept).is_some_and(|last| {
+                    last.xml.starts_with("<w:p>") || last.xml.starts_with("<w:p ")
+                }),
+                _ => false,
+            };
+            ends_well
+                && cell.blocks.iter().all(|block| match block {
+                    Block::Kept(block) => kept(block.kept, false),
+                    Block::Paragraph(paragraph) => {
+                        paragraph_fits(paragraph, looks, &mut |number| kept(number, true))
+                    }
+                    Block::Table(_) => false,
+                })
+        })
+}
+
+/// The table that is the document's kept thing `number`.
+fn table_of<'s, 'a>(blocks: &'s [SourceBlock<'a>], number: usize) -> Option<&'s SourceTable<'a>> {
+    blocks.iter().find_map(|over| match &over.block {
+        Block::Table(table) if table.kept == Some(number) => over.table.as_ref(),
+        _ => None,
+    })
 }
 
 /// Blocks of the document, by their places in it, that others take the place of.
@@ -215,6 +283,7 @@ fn regions(old: &[Block], new: &[Block]) -> Vec<Region> {
 fn key_of(block: &Block) -> String {
     let paragraph = match block {
         Block::Kept(kept) => return format!("kept {}", kept.kept),
+        Block::Table(block) => return format!("table {:?} {:?}", block.kept, block.table),
         Block::Paragraph(paragraph) => paragraph,
     };
     let mut key = format!(
@@ -234,6 +303,8 @@ fn key_of(block: &Block) -> String {
 enum Key {
     Letter(char),
     Kept(usize),
+    /// A table the document doesn't have yet.
+    Added,
     /// Where a paragraph ends.
     End,
 }
@@ -254,10 +325,10 @@ impl<'a> Old<'a> {
         self.from.push((look, block));
     }
 
-    fn of(blocks: &[SourceBlock<'a>], range: std::ops::Range<usize>) -> Old<'a> {
+    fn of(blocks: &[&SourceBlock<'a>], range: std::ops::Range<usize>) -> Old<'a> {
         let mut old = Old::default();
         for index in range.clone() {
-            let block = &blocks[index];
+            let block = blocks[index];
             // Those before the region's first block stay where they are.
             if index > range.start {
                 for mark in &block.before {
@@ -265,8 +336,13 @@ impl<'a> Old<'a> {
                 }
             }
             let Some(paragraph) = &block.paragraph else {
-                if let Block::Kept(kept) = &block.block {
-                    old.push(Key::Kept(kept.kept), None, index);
+                let number = match &block.block {
+                    Block::Kept(kept) => Some(kept.kept),
+                    Block::Table(table) => table.kept,
+                    Block::Paragraph(_) => None,
+                };
+                if let Some(number) = number {
+                    old.push(Key::Kept(number), None, index);
                 }
                 continue;
             };
@@ -293,6 +369,16 @@ struct Letter<'p> {
     look: Option<&'p TextLook>,
     /// Its place among the old ones, if it was there.
     was: Option<usize>,
+}
+
+impl Letter<'_> {
+    fn of(key: Key) -> Self {
+        Letter {
+            key,
+            look: None,
+            was: None,
+        }
+    }
 }
 
 fn letters_of(paragraph: &Paragraph) -> Vec<Letter<'_>> {
@@ -326,9 +412,14 @@ struct Draft<'p> {
     same: bool,
 }
 
+/// The blocks of the body or of a cell, being written.
 struct Patching<'p, 'a> {
     tree: &'p Tree<'a>,
-    source: &'p Source<'a>,
+    old: Vec<&'p SourceBlock<'a>>,
+    /// What `old` says, as `blocks` are compared with it.
+    was: &'p [Block],
+    /// What the numbers of kept things stand for.
+    kept: &'p [KeptSource],
     blocks: &'p [Block],
     /// Whether they say all their looks: see [`patch`].
     is_whole: bool,
@@ -338,12 +429,49 @@ struct Patching<'p, 'a> {
 }
 
 impl<'p, 'a> Patching<'p, 'a> {
-    /// The document's XML with every region written anew.
-    fn run(mut self, regions: &[Region]) -> Result<String, OfficeError> {
+    /// The document's XML with every region written anew. `start` is where a first block goes.
+    fn document(mut self, regions: &[Region], start: usize) -> Result<String, OfficeError> {
+        let mut xml = String::new();
+        let mut done = 0;
+        for (region, written) in regions.iter().zip(self.write(regions)?) {
+            let (from, to) = self.place(region, start);
+            xml.push_str(&self.tree.source[done..from]);
+            xml.push_str(&written);
+            done = to;
+        }
+        xml.push_str(&self.tree.source[done..]);
+        Ok(xml)
+    }
+
+    /// The blocks one after another, wherever the old ones stand, and then the marks `after` them.
+    fn cell(mut self, regions: &[Region], after: &[&Mark]) -> Result<String, OfficeError> {
+        let mut xml = String::new();
+        let mut done = 0;
+        let written = self.write(regions)?;
+        let ends = regions.iter().map(|region| region.old.clone());
+        let last = self.old.len()..self.old.len();
+        let written = written.into_iter().chain(std::iter::once(String::new()));
+        for (old, written) in ends.chain(std::iter::once(last)).zip(written) {
+            for block in &self.old[done..old.start] {
+                block.before.iter().for_each(|mark| xml.push_str(&mark.xml));
+                xml.push_str(&self.tree.source[block.range.clone()]);
+            }
+            if let Some(first) = self.old[old.clone()].first() {
+                first.before.iter().for_each(|mark| xml.push_str(&mark.xml));
+            }
+            xml.push_str(&written);
+            done = old.end;
+        }
+        after.iter().for_each(|mark| xml.push_str(&mark.xml));
+        Ok(xml)
+    }
+
+    /// The XML of every region's new blocks.
+    fn write(&mut self, regions: &[Region]) -> Result<Vec<String>, OfficeError> {
         self.number_unchanged(regions);
         let mut drafts = Vec::new();
         for region in regions {
-            let old = Old::of(&self.source.blocks, region.old.clone());
+            let old = Old::of(&self.old, region.old.clone());
             let made = self.drafts(region, &old);
             for draft in &made {
                 // One that stays in its list tells its new neighbours which that is.
@@ -353,32 +481,27 @@ impl<'p, 'a> Patching<'p, 'a> {
                     }
                 }
             }
-            drafts.push((region, old, made));
+            drafts.push((old, made));
         }
-        let mut xml = String::new();
-        let mut done = 0;
-        for (region, old, made) in drafts {
-            let (from, to) = self.place(region);
-            xml.push_str(&self.tree.source[done..from]);
+        let mut written = Vec::new();
+        for (old, made) in drafts {
+            let mut xml = String::new();
             self.write_region(&old, &made, &mut xml)?;
-            done = to;
+            written.push(xml);
         }
-        xml.push_str(&self.tree.source[done..]);
-        Ok(xml)
+        Ok(written)
     }
 
     /// The bytes of the document `region` takes the place of.
-    fn place(&self, region: &Region) -> (usize, usize) {
-        let blocks = &self.source.blocks;
+    fn place(&self, region: &Region, start: usize) -> (usize, usize) {
+        let blocks = &self.old;
         if !region.old.is_empty() {
             let last = &blocks[region.old.end - 1];
             return (blocks[region.old.start].range.start, last.range.end);
         }
         let at = match region.old.start.checked_sub(1) {
             Some(above) => blocks[above].range.end,
-            None => blocks
-                .first()
-                .map_or(self.source.start, |first| first.range.start),
+            None => blocks.first().map_or(start, |first| first.range.start),
         };
         (at, at)
     }
@@ -397,7 +520,7 @@ impl<'p, 'a> Patching<'p, 'a> {
     }
 
     fn old_paragraph(&self, index: Option<usize>) -> Option<&SourceParagraph<'a>> {
-        self.source.blocks.get(index?)?.paragraph.as_ref()
+        self.old.get(index?)?.paragraph.as_ref()
     }
 
     fn old_list(&self, index: Option<usize>) -> Option<(String, List)> {
@@ -414,7 +537,7 @@ impl<'p, 'a> Patching<'p, 'a> {
     fn list(&self, index: usize) -> Option<List> {
         match self.blocks.get(index)? {
             Block::Paragraph(paragraph) => paragraph.list,
-            Block::Kept(_) => None,
+            Block::Kept(_) | Block::Table(_) => None,
         }
     }
 
@@ -426,11 +549,10 @@ impl<'p, 'a> Patching<'p, 'a> {
                 index,
                 letters: match &self.blocks[index] {
                     Block::Paragraph(paragraph) => letters_of(paragraph),
-                    Block::Kept(kept) => vec![Letter {
-                        key: Key::Kept(kept.kept),
-                        look: None,
-                        was: None,
-                    }],
+                    Block::Kept(kept) => vec![Letter::of(Key::Kept(kept.kept))],
+                    Block::Table(table) => {
+                        vec![Letter::of(table.kept.map_or(Key::Added, Key::Kept))]
+                    }
                 },
                 like: None,
                 same: false,
@@ -488,8 +610,10 @@ impl<'p, 'a> Patching<'p, 'a> {
                     while let Some((_, mark)) = marks.next_if(|(at, _)| Some(*at) <= letter.was) {
                         push_between(mark, xml);
                     }
-                    if let Key::Kept(number) = letter.key {
-                        xml.push_str(&self.source.kept[number].xml);
+                    match (&self.blocks[draft.index], letter.key) {
+                        (Block::Table(table), _) => xml.push_str(&self.table(table)?),
+                        (_, Key::Kept(number)) => xml.push_str(&self.kept[number].xml),
+                        _ => {}
                     }
                 }
                 continue;
@@ -519,9 +643,9 @@ impl<'p, 'a> Patching<'p, 'a> {
                     }
                     Key::Kept(number) => {
                         run.end(xml);
-                        xml.push_str(&self.source.kept[number].xml);
+                        xml.push_str(&self.kept[number].xml);
                     }
-                    Key::End => run.end(xml),
+                    Key::Added | Key::End => run.end(xml),
                 }
             }
             xml.push_str("</w:p>");
@@ -530,6 +654,53 @@ impl<'p, 'a> Patching<'p, 'a> {
             push_between(mark, xml);
         }
         Ok(())
+    }
+
+    fn table(&mut self, new: &TableBlock) -> Result<String, OfficeError> {
+        let old = self
+            .old
+            .iter()
+            .zip(self.was)
+            .find_map(|(over, was)| match was {
+                Block::Table(was) if was.kept.is_some() && was.kept == new.kept => {
+                    Some((&was.table, over.table.as_ref()?))
+                }
+                _ => None,
+            });
+        let kept = old.map_or(&[][..], |(_, over)| &over.kept);
+        let (tree, is_whole) = (self.tree, self.is_whole);
+        table::written(tree, &new.table, old, &mut |content| {
+            let Content {
+                blocks,
+                old,
+                after,
+                is_new,
+            } = content;
+            let was = old.iter().map(|block| block.block.clone()).collect();
+            let was = comparable(was, self.looks, is_whole);
+            // A new cell takes the look of the last paragraph of another, and none of its text.
+            let regions = match is_new {
+                true => vec![Region {
+                    old: old.len()..old.len(),
+                    new: 0..blocks.len(),
+                }],
+                false => regions(&was, blocks),
+            };
+            let mut patching = Patching {
+                tree,
+                old,
+                was: &was,
+                kept,
+                blocks,
+                is_whole,
+                numbers: vec![None; blocks.len()],
+                looks: &mut *self.looks,
+            };
+            match is_new {
+                true => Ok(patching.write(&regions)?.concat()),
+                false => patching.cell(&regions, &after),
+            }
+        })
     }
 
     /// The old look of each letter; a new one takes that of the letter before it, else after it.
@@ -801,7 +972,7 @@ mod tests {
         let file = word("<w:p w:rsidR=\"1\"><w:r><w:t>a</w:t></w:r></w:p><w:tbl/>");
         let mut package = Package::open(Cursor::new(file.clone())).unwrap();
         let document = Document::read(&mut package).unwrap();
-        let changes = patch(&mut package, document, blocks(&file), false).unwrap();
+        let (changes, _) = patch(&mut package, document, blocks(&file), false).unwrap();
         assert!(changes.is_empty());
     }
 

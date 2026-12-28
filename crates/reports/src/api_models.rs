@@ -85,6 +85,8 @@ pub struct ReportDocument {
     pub revision: i64,
     /// Why it can't be saved into; `None` when it can.
     pub read_only: Option<ReadOnly>,
+    /// How wide its text is, in the unit of a table's columns.
+    pub text_width: u32,
     pub blocks: Vec<Block>,
     /// The styles its paragraphs can have.
     pub styles: Vec<ParagraphStyle>,

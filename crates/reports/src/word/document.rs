@@ -6,9 +6,10 @@ use std::{
 };
 
 use super::{
-    blocks::{Block, Kept, KeptKind, Paragraph, ParagraphStyle, Span, TextSpan},
+    blocks::{Block, Kept, KeptKind, Paragraph, ParagraphStyle, Span, TableBlock, TextSpan},
     runs,
     styles::{alignment, Listed, Looks, NAMESPACE},
+    table::{self, SourceTable},
     NUMBERING, SETTINGS, STYLES, THEME,
 };
 use crate::office::{
@@ -23,11 +24,16 @@ const STRICT_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main
 /// The most characters shown of something kept, such as a long table.
 const MAX_KEPT_TEXT: usize = 5_000;
 
+/// A4's between margins of 2.5 cm, for a document that doesn't say its own.
+const USUAL_PAGE: (u32, u32) = (11_906, 1_417);
+
 /// The parts of a document its blocks come from.
 pub struct Document {
     pub xml: String,
     pub looks: Looks,
     pub read_only: Option<ReadOnly>,
+    /// How wide its text is, in twentieths of a point.
+    pub text_width: u32,
 }
 
 impl Document {
@@ -40,11 +46,15 @@ impl Document {
         // A document can be read without its theme, so a broken one doesn't refuse it.
         let theme = read_part(package, THEME)?;
         let fonts = theme.and_then(|xml| Some(ThemeFonts::read(&Tree::parse(&xml).ok()?)));
+        let (namespace, text_width) = {
+            let tree = Tree::parse(&xml)?;
+            (namespace(&tree)?, text_width(&tree))
+        };
         let read_only = if package.is_signed() {
             Some(ReadOnly::Signed)
         } else if settings.as_deref().map(is_protected).transpose()? == Some(true) {
             Some(ReadOnly::Protected)
-        } else if namespace(&xml)? == STRICT_NAMESPACE {
+        } else if namespace == STRICT_NAMESPACE {
             Some(ReadOnly::Strict)
         } else {
             None
@@ -53,6 +63,7 @@ impl Document {
             looks: Looks::read(styles, numbering, fonts.unwrap_or_default())?,
             xml,
             read_only,
+            text_width,
         })
     }
 
@@ -88,12 +99,31 @@ fn is_protected(settings: &str) -> Result<bool, OfficeError> {
 
 /// The namespace the document's `w:` stands for; every element is told by that prefix, which all
 /// known programs write.
-fn namespace(xml: &str) -> Result<String, OfficeError> {
-    let tree = Tree::parse(xml)?;
+fn namespace(tree: &Tree) -> Result<String, OfficeError> {
     tree.attribute(&tree.root, "xmlns:w")
         .filter(|namespace| [NAMESPACE, STRICT_NAMESPACE].contains(&namespace.as_str()))
         .filter(|_| tree.name(&tree.root) == "w:document")
         .ok_or(OfficeError::Unreadable)
+}
+
+/// How wide the text of the document's last section is.
+fn text_width(tree: &Tree) -> u32 {
+    let section = tree
+        .child(&tree.root, "w:body")
+        .and_then(|body| tree.child(body, "w:sectPr"));
+    let length = |element: &str, name: &str| -> Option<u32> {
+        let element = tree.child(section?, element)?;
+        tree.attribute(element, name)?.parse().ok()
+    };
+    let (page, margin) = USUAL_PAGE;
+    let margins = [("w:left", margin), ("w:right", margin), ("w:gutter", 0)]
+        .map(|(name, usual)| length("w:pgMar", name).unwrap_or(usual));
+    let width = length("w:pgSz", "w:w").unwrap_or(page);
+    let left = margins.into_iter().fold(width, u32::saturating_sub);
+    match left {
+        0 => page - 2 * margin,
+        width => width.min(table::MAX_WIDTH),
+    }
 }
 
 /// A document's blocks over its XML.
@@ -110,6 +140,7 @@ pub struct SourceBlock<'a> {
     /// Bookmarks and the like that stand before it, between the blocks.
     pub before: Vec<Mark<'a>>,
     pub paragraph: Option<SourceParagraph<'a>>,
+    pub table: Option<SourceTable<'a>>,
 }
 
 pub struct SourceParagraph<'a> {
@@ -151,112 +182,144 @@ impl<'a> Source<'a> {
             .child(&tree.root, "w:body")
             .filter(|body| !tree.start_tag(body).ends_with("/>"))
             .ok_or(OfficeError::Unreadable)?;
-        let mut source = Source {
-            blocks: Vec::new(),
-            kept: Vec::new(),
+        let mut kept = Vec::new();
+        let (blocks, _) = read_blocks(tree, body, looks, Some(text_width(tree)), &mut kept);
+        Ok(Source {
+            blocks,
+            kept,
             start: body.inner.start,
-        };
-        let mut before = Vec::new();
-        // How many fields are open: a table of contents is one that spans many paragraphs.
-        let mut fields = 0;
-        for element in &body.children {
-            let name = tree.name(element);
-            if name == "w:sectPr" || name == "w:proofErr" {
-                continue;
-            }
-            if let Some(mark) = mark(tree, element) {
-                before.push(mark);
-                continue;
-            }
-            let (opened, closed) = fields_in(tree, element);
-            let spans_fields = fields > 0 || opened > 0 || closed > 0;
-            fields = (fields - closed).max(0) + opened;
-            let paragraph = match name {
-                "w:p" if !spans_fields && is_editable(tree, element) => {
-                    Some(source.paragraph(tree, element, looks))
-                }
-                _ => None,
-            };
-            let (block, paragraph) = match paragraph {
-                Some((block, paragraph)) => (Block::Paragraph(block), Some(paragraph)),
-                None => {
-                    let kind = match name {
-                        "w:tbl" => KeptKind::Table,
-                        "w:p" | "w:sdt" if spans_fields => KeptKind::Field,
-                        "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" => KeptKind::Change,
-                        _ => KeptKind::Other,
-                    };
-                    let xml = tree.raw(element).to_string();
-                    let text = shown_text(tree, element);
-                    (Block::Kept(source.keep(kind, xml, text, false)), None)
-                }
-            };
-            source.blocks.push(SourceBlock {
-                block,
-                range: element.range.clone(),
-                before: std::mem::take(&mut before),
-                paragraph,
-            });
-        }
-        Ok(source)
+        })
     }
+}
 
-    fn keep(&mut self, kind: KeptKind, xml: String, text: String, inline: bool) -> Kept {
-        self.kept.push(KeptSource { xml, inline });
-        Kept {
-            kept: self.kept.len() - 1,
-            kind,
-            text,
+/// The blocks in `container`, the body or a cell, and what marks stand after the last. Tables in it
+/// are kept whole unless it says how `wide` its text is.
+pub fn read_blocks<'a>(
+    tree: &Tree<'a>,
+    container: &Element,
+    looks: &Looks,
+    wide: Option<u32>,
+    kept: &mut Vec<KeptSource>,
+) -> (Vec<SourceBlock<'a>>, Vec<Mark<'a>>) {
+    let mut blocks = Vec::new();
+    let mut before = Vec::new();
+    // How many fields are open: a table of contents is one that spans many paragraphs.
+    let mut fields = 0;
+    for element in &container.children {
+        let name = tree.name(element);
+        if ["w:sectPr", "w:proofErr", "w:tcPr"].contains(&name) {
+            continue;
         }
-    }
-
-    fn paragraph(
-        &mut self,
-        tree: &Tree<'a>,
-        element: &Element,
-        looks: &Looks,
-    ) -> (Paragraph, SourceParagraph<'a>) {
-        let properties = tree.child(element, "w:pPr").cloned();
-        let style = properties
-            .as_ref()
-            .and_then(|properties| tree.value_of(properties, "w:pStyle"));
-        let list = properties
-            .as_ref()
-            .and_then(|properties| looks.list(tree, properties));
-        let mut reading = Reading {
-            tree,
-            looks,
-            source: self,
-            spans: Vec::new(),
-            pieces: Vec::new(),
-            field: None,
+        if let Some(mark) = mark(tree, element) {
+            before.push(mark);
+            continue;
+        }
+        let (opened, closed) = fields_in(tree, element);
+        let spans_fields = fields > 0 || opened > 0 || closed > 0;
+        fields = (fields - closed).max(0) + opened;
+        let mut source = SourceBlock {
+            block: Block::Paragraph(Paragraph::default()),
+            range: element.range.clone(),
+            before: std::mem::take(&mut before),
+            paragraph: None,
+            table: None,
         };
-        for child in &element.children {
-            match tree.name(child) {
-                "w:pPr" | "w:proofErr" => {}
-                "w:r" => reading.run(child),
-                name => reading.inline(child, name),
+        if name == "w:p" && !spans_fields && is_editable(tree, element) {
+            let (block, paragraph) = paragraph(tree, element, looks, kept);
+            source.block = Block::Paragraph(block);
+            source.paragraph = Some(paragraph);
+            blocks.push(source);
+            continue;
+        }
+        let kind = match name {
+            "w:tbl" => KeptKind::Table,
+            "w:p" | "w:sdt" if spans_fields => KeptKind::Field,
+            "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" => KeptKind::Change,
+            _ => KeptKind::Other,
+        };
+        let text = shown_text(tree, element);
+        let whole = keep(kept, kind, tree.raw(element).to_string(), text, false);
+        let table = wide
+            .filter(|_| name == "w:tbl" && !spans_fields)
+            .and_then(|wide| table::read(tree, element, looks, wide));
+        source.block = match table {
+            Some((table, over)) => {
+                source.table = Some(over);
+                Block::Table(TableBlock {
+                    kept: Some(whole.kept),
+                    kind,
+                    text: whole.text,
+                    table,
+                })
             }
-        }
-        let Reading { spans, pieces, .. } = reading;
-        let paragraph = Paragraph {
-            heading: style.as_ref().and_then(|style| looks.heading(style)),
-            list: list.as_ref().map(|(_, list)| *list),
-            alignment: properties
-                .as_ref()
-                .and_then(|properties| alignment(tree, properties)),
-            style: looks.of_paragraph(style.as_deref()),
-            spans,
+            None => Block::Kept(whole),
         };
-        let source = SourceParagraph {
-            start_tag: tree.start_tag(element),
-            properties,
-            style,
-            list,
-            pieces,
-        };
-        (paragraph.tidied(), source)
+        blocks.push(source);
     }
+    (blocks, before)
+}
+
+fn keep(
+    all: &mut Vec<KeptSource>,
+    kind: KeptKind,
+    xml: String,
+    text: String,
+    inline: bool,
+) -> Kept {
+    all.push(KeptSource { xml, inline });
+    Kept {
+        kept: all.len() - 1,
+        kind,
+        text,
+    }
+}
+
+fn paragraph<'a>(
+    tree: &Tree<'a>,
+    element: &Element,
+    looks: &Looks,
+    kept: &mut Vec<KeptSource>,
+) -> (Paragraph, SourceParagraph<'a>) {
+    let properties = tree.child(element, "w:pPr").cloned();
+    let style = properties
+        .as_ref()
+        .and_then(|properties| tree.value_of(properties, "w:pStyle"));
+    let list = properties
+        .as_ref()
+        .and_then(|properties| looks.list(tree, properties));
+    let mut reading = Reading {
+        tree,
+        looks,
+        kept,
+        spans: Vec::new(),
+        pieces: Vec::new(),
+        field: None,
+    };
+    for child in &element.children {
+        match tree.name(child) {
+            "w:pPr" | "w:proofErr" => {}
+            "w:r" => reading.run(child),
+            name => reading.inline(child, name),
+        }
+    }
+    let Reading { spans, pieces, .. } = reading;
+    let paragraph = Paragraph {
+        heading: style.as_ref().and_then(|style| looks.heading(style)),
+        list: list.as_ref().map(|(_, list)| *list),
+        alignment: properties
+            .as_ref()
+            .and_then(|properties| alignment(tree, properties)),
+        style: looks.of_paragraph(style.as_deref()),
+        spans,
+    };
+    let source = SourceParagraph {
+        start_tag: tree.start_tag(element),
+        properties,
+        style,
+        list,
+        pieces,
+    };
+    (paragraph.tidied(), source)
 }
 
 /// A field being read: its code, and the result Word last put there.
@@ -270,7 +333,7 @@ struct Field {
 struct Reading<'s, 'a> {
     tree: &'s Tree<'a>,
     looks: &'s Looks,
-    source: &'s mut Source<'a>,
+    kept: &'s mut Vec<KeptSource>,
     spans: Vec<Span>,
     pieces: Vec<Piece<'a>>,
     field: Option<Field>,
@@ -388,13 +451,13 @@ impl<'a> Reading<'_, 'a> {
     }
 
     fn keep(&mut self, kind: KeptKind, xml: String, text: String) {
-        let kept = self.source.keep(kind, xml, text, true);
+        let kept = keep(self.kept, kind, xml, text, true);
         self.pieces.push(Piece::Kept(kept.kept));
         self.spans.push(Span::Kept(kept));
     }
 }
 
-fn mark<'a>(tree: &Tree<'a>, element: &Element) -> Option<Mark<'a>> {
+pub fn mark<'a>(tree: &Tree<'a>, element: &Element) -> Option<Mark<'a>> {
     let anywhere = match tree.name(element) {
         "w:bookmarkStart" | "w:bookmarkEnd" | "w:permStart" | "w:permEnd" => true,
         "w:commentRangeStart" | "w:commentRangeEnd" => false,
@@ -429,7 +492,7 @@ fn is_editable(tree: &Tree, element: &Element) -> bool {
 }
 
 /// How many fields `element` leaves open, and how many it closes that were opened before it.
-fn fields_in(tree: &Tree, element: &Element) -> (i64, i64) {
+pub fn fields_in(tree: &Tree, element: &Element) -> (i64, i64) {
     let (mut opened, mut closed) = (0, 0);
     tree.walk(element, &mut |element| {
         if tree.name(element) == "w:fldChar" {
@@ -514,6 +577,7 @@ mod tests {
     fn only_kept(file: &[u8]) -> Kept {
         match blocks(file).remove(0) {
             Block::Kept(kept) => kept,
+            Block::Table(block) => panic!("{block:?} isn't only kept"),
             Block::Paragraph(mut paragraph) => match paragraph.spans.remove(0) {
                 Span::Kept(kept) => kept,
                 span => panic!("{span:?} isn't kept"),

@@ -5,6 +5,7 @@ pub mod document;
 pub mod patch;
 mod runs;
 pub mod styles;
+pub mod table;
 pub mod template;
 
 #[cfg(test)]

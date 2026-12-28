@@ -75,7 +75,7 @@ pub async fn save(
             if document.read_only.is_some() {
                 return Err(ReportError::DocumentReadOnly.into());
             }
-            let changes = patch::patch(&mut package, document, blocks.clone(), looks)?;
+            let (changes, blocks) = patch::patch(&mut package, document, blocks, looks)?;
             if !changes.is_empty() {
                 let write = |file: &mut File| package.write(&changes, file);
                 let says = |package: &mut _| patch::says(package, blocks, looks);
@@ -248,6 +248,7 @@ fn answer(
             revision,
             entry,
             read_only: document.read_only,
+            text_width: document.text_width,
             styles: document.styles(&blocks),
             blocks,
         },
@@ -344,6 +345,44 @@ mod tests {
         assert_eq!((scan.updated, scan.unchanged), (0, 1), "its own write");
         let again = write(&files, id, saved.revision, "Milan").await.unwrap();
         assert_eq!(again.blocks, [plain("Milan")]);
+    }
+
+    #[tokio::test]
+    async fn a_table_is_edited_by_what_an_app_sends() {
+        let cell = |word: &str| format!("<w:tc><w:p><w:r><w:t>{word}</w:t></w:r></w:p></w:tc>");
+        let file = word(&format!(
+            "<w:tbl><w:tr>{}{}</w:tr></w:tbl><w:p/>",
+            cell("a"),
+            cell("b")
+        ));
+        let files = ReportFolder::new();
+        let path = put(&files, "Table.docx", &file);
+        files.scan();
+        let id = files.id_of("Table.docx");
+        let opened = serde_json::to_value(open(&files, id).await.unwrap()).unwrap();
+        assert_eq!(opened["text_width"], 9072);
+        let mut table = opened["blocks"][0].clone();
+        assert_eq!(table["type"], "kept");
+        table["type"] = json!("table");
+        table["table"]["rows"][0]["cells"][1]["fill"] = json!("#00ff00");
+        let edit = |table: &Value| {
+            let edited = json!({
+                "based_on": 0, "looks": true, "blocks": [table, opened["blocks"][1]],
+            });
+            let edited: EditedDocument = serde_json::from_value(edited).unwrap();
+            save(Arc::clone(&files.temp.db), files.user, id, edited)
+        };
+
+        let mut broken = table.clone();
+        broken["table"]["rows"][0]["cells"][1]["rows"] = json!(2);
+        let refused = edit(&broken).await.unwrap_err();
+        assert!(matches!(refused, AppErrors::InvalidRequest));
+        assert_eq!(fs::read(&path).unwrap(), file);
+
+        edit(&table).await.unwrap();
+        let shaded = "<w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"00FF00\"/></w:tcPr>";
+        let written = body(&fs::read(&path).unwrap());
+        assert!(written.contains(&format!("{}<w:tc>{shaded}<w:p>", cell("a"))));
     }
 
     #[tokio::test]

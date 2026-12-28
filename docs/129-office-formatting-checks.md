@@ -1,4 +1,4 @@
-Restart the server and rebuild the app first: both are API version 27 now.
+Restart the server and rebuild the app first: the server is API version 28 now, the app 27.
 
 ## Download
 
@@ -13,6 +13,8 @@ Restart the server and rebuild the app first: both are API version 27 now.
 
 - [ ] `target/word-sample-looks.docx` opens in Word without a repair message, and each piece looks as its text says; "this part not bold" is thin
 - [ ] With the app as it was before (API version 26): change a word in a copy of a document of your own that has colours, fonts and centred text; in Word all of them are still there
+- [ ] `target/word-sample-tables.docx` opens in Word without a repair message; the second table looks as the line above it says
+- [ ] A document of your own with tables, a word outside them changed in the app: in Word every table is as before
 
 ## Word in the app
 
