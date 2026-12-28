@@ -164,7 +164,7 @@
   "sheet_format_text": "Text",
   "sheet_format_thousands": "Tausendertrennzeichen",
   "sheet_formula_open": "Diese Formel ist nicht vollständig.",
-  "sheet_formula_semicolon": "In der Datei stehen Kommas zwischen den Teilen einer Formel und ein Punkt in Dezimalzahlen: =SUM(A1,B1,0.5)",
+  "sheet_formula_semicolon": "Zwischen den Teilen einer Formel stehen Semikolons, in Dezimalzahlen ein Komma: =SUMME(A1;B1;0,5)",
   "sheet_locked_array": "Eine Formel füllt diese und weitere Zellen, deshalb lässt sich ihr Inhalt nur in Excel ändern.",
   "sheet_locked_pivot": "Diese Zelle gehört zu einer Pivot-Tabelle, deshalb lässt sie sich nur in Excel ändern.",
   "sheet_locked_table": "Diese Zelle ist die Überschrift oder das Ergebnis einer Tabelle, deshalb lässt sich ihr Inhalt nur in Excel ändern.",

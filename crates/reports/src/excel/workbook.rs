@@ -353,7 +353,8 @@ impl Workbook {
         let numeric = matches!(stored, Stored::Number(_));
         let shown = match &stored {
             Stored::Nothing | Stored::Shared(_) => String::new(),
-            Stored::Text(text) | Stored::Error(text) => text.clone(),
+            Stored::Text(text) => text.clone(),
+            Stored::Error(error) => language.error(error).to_string(),
             Stored::Number(number) => format.show(*number),
             Stored::Bool(value) => language.truth(*value).to_string(),
         };
@@ -379,10 +380,7 @@ impl Workbook {
                 }
             }
         };
-        let says_it = matches!(
-            &value,
-            Value::Text { .. } | Value::Error { .. } | Value::Empty
-        );
+        let says_it = matches!(&value, Value::Text { .. } | Value::Empty);
         Cell {
             cell: cell.place.to_string(),
             outdated: cell.formula.is_some() && !cell.has_result,
@@ -580,6 +578,13 @@ mod tests {
         );
         assert_eq!(shown("C1"), Some("24.12.2026"));
         assert_eq!(shown("D1"), Some("FALSCH"));
+        assert_eq!(shown("G1"), Some("#NV"));
+        let error = "#N/A".to_string();
+        assert_eq!(
+            cell(&view, "G1").value,
+            Value::Error { error },
+            "as the file has it"
+        );
         assert_eq!(
             cell(&view, "E1").value,
             Value::Formula {

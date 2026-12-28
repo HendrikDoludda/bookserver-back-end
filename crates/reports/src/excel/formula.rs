@@ -13,21 +13,33 @@ const MAX_NESTING: usize = 64;
 /// Functions whose name in a file differs from the one shown: without this prefix Excel doesn't
 /// know them.
 const PREFIX: &str = "_xlfn.";
-const PREFIXED: [&str; 14] = [
+const PREFIXED: [&str; 26] = [
+    "CEILING.MATH",
     "CONCAT",
     "DAYS",
+    "FLOOR.MATH",
+    "FORMULATEXT",
     "IFNA",
     "IFS",
     "ISOWEEKNUM",
     "MAXIFS",
     "MINIFS",
+    "MODE.SNGL",
     "NUMBERVALUE",
+    "PERCENTILE.INC",
+    "QUARTILE.INC",
+    "RANK.EQ",
+    "STDEV.P",
+    "STDEV.S",
     "SWITCH",
     "TEXTAFTER",
     "TEXTBEFORE",
     "TEXTJOIN",
+    "VAR.P",
+    "VAR.S",
     "XLOOKUP",
     "XMATCH",
+    "XOR",
 ];
 
 const ERRORS: [&str; 10] = [
@@ -939,6 +951,10 @@ mod tests {
         assert_eq!(
             check("xlookup(1,A:A,B:B)&TEXTJOIN(\",\",TRUE,A1)").as_deref(),
             Some("_xlfn.xlookup(1,A:A,B:B)&_xlfn.TEXTJOIN(\",\",TRUE,A1)")
+        );
+        assert_eq!(
+            check("STDEV.S(A1:A9)+STDEV(A1:A9)").as_deref(),
+            Some("_xlfn.STDEV.S(A1:A9)+STDEV(A1:A9)")
         );
     }
 

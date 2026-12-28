@@ -1,6 +1,6 @@
 # Excel sheets & formulas
 
-State: in progress
+State: completed
 
 A workbook's sheets added, renamed and deleted in the app, and formulas that show their result while editing, with
 suggestions as they are typed, in German too ([Office documents](72-office-documents.md)). A formula that can't be
@@ -21,7 +21,7 @@ calculated safely keeps the waiting icon, and Excel calculates everything anew w
 - [x] 0.3 h · Results shown while editing, asked for half a second after a change, one for an older state thrown away [FE]
 
 ### Assist
-- [ ] 0.2 h · Formulas shown and typed in German: function names, `;`, decimal commas, `WAHR` and errors; English in the file [FE]
-- [ ] 0.3 h · Function suggestions with descriptions, and the current argument named [FE]
-- [ ] 0.1 h · A cell or area tapped while a formula is typed goes into it [FE]
-- [ ] 0.5 h · Sheets and formulas checked by hand
+- [x] 0.2 h · Formulas shown and typed in German: function names, `;`, decimal commas, `WAHR` and errors; English in the file [FE]
+- [x] 0.3 h · Function suggestions with descriptions, and the current argument named [FE]
+- [x] 0.1 h · A cell or area tapped while a formula is typed goes into it [FE]
+- [x] 0.5 h · Sheets and formulas checked by hand

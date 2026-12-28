@@ -1,6 +1,6 @@
 # Office formatting
 
-State: in progress
+State: completed
 
 More of a Word or Excel file edited in the app ([Office documents](72-office-documents.md)): text looks, fonts,
 styles, alignment and tables in Word; the looks of cells, merging and conditional formatting in Excel. As there, a
@@ -50,5 +50,5 @@ other colour a file has is shown and kept.
 ### Download
 - [x] 0.2 h · `GET /reports/{id}/file`: a Word, Excel or PowerPoint file as it is on the disk, for whoever may read the report; its path checked to lie in the library's folder [BE]
 - [x] 0.3 h · Download in the menu of the three screens, read-only files included, saved under the file's own name where the user chooses; with unsaved changes it asks first whether to save them [FE]
-- [ ] 0.2 h · Downloads checked by hand on a phone and a computer: each kind opens in its Office program
+- [x] 0.2 h · Downloads checked by hand on a phone and a computer: each kind opens in its Office program
 - [x] 0.3 h · Markdown reports downloaded as `.md` the same way, one that is only in the database included: its lines written out as a file's would be [BE + FE]

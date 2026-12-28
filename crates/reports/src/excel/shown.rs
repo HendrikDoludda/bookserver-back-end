@@ -91,6 +91,19 @@ impl Language {
         }
     }
 
+    /// How an error shows, which files hold in English; one Excel writes alike stays.
+    pub fn error(self, error: &str) -> &str {
+        match (self, error) {
+            (Language::German, "#CALC!") => "#KALK!",
+            (Language::German, "#N/A") => "#NV",
+            (Language::German, "#NUM!") => "#ZAHL!",
+            (Language::German, "#REF!") => "#BEZUG!",
+            (Language::German, "#SPILL!") => "#ÜBERLAUF!",
+            (Language::German, "#VALUE!") => "#WERT!",
+            _ => error,
+        }
+    }
+
     /// The code of a format a file names by its number alone: dates among them follow the system.
     fn code(self, id: u32) -> &'static str {
         match (self, id) {
@@ -379,6 +392,23 @@ mod tests {
     fn shown(id: u32, code: Option<&str>, number: f64) -> (String, String) {
         let show = |language| Format::new(id, code, language, false).show(number);
         (show(Language::English), show(Language::German))
+    }
+
+    #[test]
+    fn errors_show_in_the_readers_language() {
+        for (error, german) in [
+            ("#CALC!", "#KALK!"),
+            ("#DIV/0!", "#DIV/0!"),
+            ("#N/A", "#NV"),
+            ("#NAME?", "#NAME?"),
+            ("#NUM!", "#ZAHL!"),
+            ("#REF!", "#BEZUG!"),
+            ("#SPILL!", "#ÜBERLAUF!"),
+            ("#VALUE!", "#WERT!"),
+        ] {
+            assert_eq!(Language::German.error(error), german);
+            assert_eq!(Language::English.error(error), error);
+        }
     }
 
     #[test]

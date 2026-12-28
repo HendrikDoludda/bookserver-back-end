@@ -149,7 +149,7 @@
 - A presentation's picture is asked for by its place in the zip and the revision, and answered only if its bytes are a picture's, with `nosniff`: no other part of a file is ever served.
 - A save removes the stored result of each formula its changes may reach, across all sheets — one it can't follow for certain counts as reached — and tells Excel to work all out on opening (`excel/outdated.rs`).
 - The server calculates only what has no result, and `TODAY` and `NOW`; it writes results in a save alone, never on opening, and leaves out every one it isn't certain of: no result is better than a wrong one (`excel/results.rs`).
-- A function is calculated only once it is in the table of `excel/functions.rs`, tried against Excel's own results and with hostile arguments, and has a test; the library can't be stopped, so what a formula costs is counted before it runs (`excel/calculate.rs`).
+- A function is calculated only once it is in the table of `excel/functions.rs`, tried against Excel's own results and with hostile arguments, and has a test; the app offers exactly these (its `sheet_functions.dart`); the library can't be stopped, so what a formula costs is counted before it runs (`excel/calculate.rs`).
 - A formula is checked before it is written (`excel/formula.rs`, 400 `formula_invalid`): Excel reports a file with a broken one as damaged.
 - A Word text and paragraph carry only the looks of their own, `null` for what the style decides, and the styles come beside them (`styles`): a look of the style sent as the text's would be written into it.
 - A save of a Word document without `looks` comes from an app before API version 27: only bold, italic, headings and lists of it count, every other look stays (`word/patch.rs`).
