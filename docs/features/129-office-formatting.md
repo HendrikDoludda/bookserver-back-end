@@ -4,8 +4,8 @@ State: in progress
 
 More of a Word or Excel file edited in the app ([Office documents](72-office-documents.md)): text looks, fonts,
 styles, alignment and tables in Word; the looks of cells, merging and conditional formatting in Excel. As there, a
-save patches the original, and what the app can't edit stays as it was. Word, Excel and
-PowerPoint files can also be downloaded.
+save patches the original, and what the app can't edit stays as it was. Word, Excel,
+PowerPoint and Markdown files can also be downloaded.
 
 Colours are chosen from one fixed palette in both, the 15 of Word's highlighter: yellow, bright green, turquoise,
 pink, blue, red, dark blue, teal, green, violet, dark red, dark yellow, dark grey, light grey, black; or none. Any
@@ -51,4 +51,4 @@ other colour a file has is shown and kept.
 - [x] 0.2 h · `GET /reports/{id}/file`: a Word, Excel or PowerPoint file as it is on the disk, for whoever may read the report; its path checked to lie in the library's folder [BE]
 - [x] 0.3 h · Download in the menu of the three screens, read-only files included, saved under the file's own name where the user chooses; with unsaved changes it asks first whether to save them [FE]
 - [ ] 0.2 h · Downloads checked by hand on a phone and a computer: each kind opens in its Office program
-- [ ] 0.3 h · Markdown reports downloaded as `.md` the same way, one that is only in the database included: its lines written out as a file's would be [BE + FE]
+- [x] 0.3 h · Markdown reports downloaded as `.md` the same way, one that is only in the database included: its lines written out as a file's would be [BE + FE]

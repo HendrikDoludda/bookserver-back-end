@@ -27,6 +27,7 @@
   "download_question": "Zuerst deine Änderungen speichern?",
   "download_save": "Speichern und herunterladen",
   "download_unsaved": "Ohne sie herunterladen",
+  "download_waiting": "Deine letzten Änderungen sind noch nicht auf dem Server, deshalb wurde nichts heruntergeladen. Versuche es noch einmal, sobald sie gespeichert sind.",
   "downloading": "Wird heruntergeladen …",
   "edit": "Bearbeiten",
   "empty": "Noch keine Berichte.",

@@ -17,7 +17,9 @@ use crate::{
         NewReport, PictureQuery, ReportDocument, ReportEntry, ReportPresentation, ReportText,
         ReportTitle, ReportWorkbook, Restoration, SheetQuery, Version, VersionText,
     },
-    documents, presentations,
+    documents::{self, Download},
+    presentations,
+    report_models::ReportKind,
     routes::{
         live::{self, OpenReports, ReportEvent},
         reports,
@@ -174,15 +176,21 @@ pub async fn get_picture(
 }
 
 /// `GET /api/v1/reports/{id}/file`: the Word, Excel or PowerPoint file as it is on the disk, with
-/// HTTP range support; 404 `not_found` as [`get_document`], and for a Markdown report.
+/// HTTP range support, or a Markdown report's text as its file has it once every edit is written;
+/// 404 `not_found` as [`get_document`].
 pub async fn get_file(
     session: AuthSession,
     State(db): State<Arc<Database>>,
     PathParams(id): PathParams<i64>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    let (path, kind) = documents::file(db, session.0.user_id, id).await?;
-    let mut response = serve_file(&path, Some(kind.media_type()), request).await;
+    let mut response = match documents::download(db, session.0.user_id, id).await? {
+        Download::File(path, kind) => serve_file(&path, Some(kind.media_type()), request).await,
+        Download::Text(text) => {
+            let kind = ReportKind::Markdown.media_type();
+            ([(header::CONTENT_TYPE, kind)], text).into_response()
+        }
+    };
     // As in [`get_picture`].
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,

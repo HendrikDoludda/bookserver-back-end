@@ -12,11 +12,13 @@ use rusqlite::Connection;
 
 use crate::{
     api_models::{EditedDocument, ReportDocument, ReportEntry},
+    database_related_scripts::db_reports,
     files::{self, Folder},
     office::{package::Package, OfficeError},
     report_errors::ReportError,
     report_models::{FileState, Report, ReportKind},
     routes::reports::{entry, may_manage, readable},
+    text_file,
     word::{document::Document, patch},
 };
 use bookserver_core::{
@@ -88,21 +90,35 @@ pub async fn save(
     .await
 }
 
-/// Where the file of the Word, Excel or PowerPoint document `id` lies, and its kind; refused as
-/// [`read`], but a file the app can't read is found too.
-pub async fn file(
-    db: Arc<Database>,
-    user_id: i64,
-    id: i64,
-) -> Result<(PathBuf, ReportKind), AppErrors> {
+/// What a download of a report is sent from.
+pub enum Download {
+    File(PathBuf, ReportKind),
+    /// A Markdown report's lines, written out as its file has them.
+    Text(Vec<u8>),
+}
+
+/// The report `id` to download; refused as [`read`], but a file the app can't read is found too.
+pub async fn download(db: Arc<Database>, user_id: i64, id: i64) -> Result<Download, AppErrors> {
     files::on_disk(move || {
-        let kind = db.read_now(|conn| Ok::<_, AppErrors>(readable(conn, user_id, id)?.kind()))?;
-        if kind == ReportKind::Markdown {
-            return Err(DatabaseError::EntryNotFound.into());
+        let (kind, text) = db.read_now(|conn| {
+            let report = readable(conn, user_id, id)?;
+            let kind = report.kind();
+            // Its file may still lack the last edits, or not be there at all.
+            let text = match kind {
+                ReportKind::Markdown => {
+                    let lines = db_reports::lines(conn, id)?.shown();
+                    Some(text_file::render(&lines, report.form))
+                }
+                _ => None,
+            };
+            Ok::<_, AppErrors>((kind, text))
+        })?;
+        if let Some(text) = text {
+            return Ok(Download::Text(text));
         }
         held(&db, user_id, id, kind, |_, folder, path| {
             file_in(folder, path)?;
-            Ok((path.to_path_buf(), kind))
+            Ok(Download::File(path.to_path_buf(), kind))
         })
     })
     .await
@@ -744,18 +760,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_who_sees_the_library_downloads_and_no_markdown() {
-        let (files, _, id) = trip();
+    async fn only_who_sees_the_library_downloads() {
+        let (files, _, letter) = trip();
         files.put("Text.md", "x\n");
         files.scan();
+        let ids = [letter, files.id_of("Text.md")];
         let token = logged_in(&files.temp, "reader", "member");
-        assert_eq!(download(&files, &token, id).await.0, 200);
-        for missing in [files.id_of("Text.md"), 999] {
-            assert_eq!(download(&files, &token, missing).await.0, 404);
+        assert_eq!(download(&files, &token, 999).await.0, 404);
+        for id in ids {
+            assert_eq!(download(&files, &token, id).await.0, 200);
+            assert_eq!(download(&files, "wrong", id).await.0, 401);
         }
-        assert_eq!(download(&files, "wrong", id).await.0, 401);
         restrict(&files.temp, "reader", &[]);
-        assert_eq!(download(&files, &token, id).await.0, 404);
+        for id in ids {
+            assert_eq!(download(&files, &token, id).await.0, 404);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_markdown_report_is_downloaded_with_its_newest_edits_in_its_files_form() {
+        let files = ReportFolder::new();
+        let token = logged_in(&files.temp, "reader", "member");
+        let text = "\u{feff}# Größe\r\n\r\nlast";
+        files.put("Trips/Notes.md", text);
+        files.scan();
+        let id = files.id_of("Trips/Notes.md");
+        let (status, headers, body) = download(&files, &token, id).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, text.as_bytes());
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            "text/markdown; charset=utf-8"
+        );
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+
+        files.edit_line(id, "last", "new").await;
+        let expected = "\u{feff}# Größe\r\n\r\nnew";
+        assert_eq!(files.read("Trips/Notes.md"), text, "not written yet");
+        assert_eq!(download(&files, &token, id).await.2, expected.as_bytes());
+        files.write(id);
+        assert_eq!(files.read("Trips/Notes.md"), expected);
+    }
+
+    #[tokio::test]
+    async fn a_report_without_a_file_is_downloaded_as_one_would_be_written() {
+        let files = ReportFolder::new();
+        files.sql(|conn| conn.execute("DELETE FROM directories", []).unwrap());
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let new = json!({ "title": "Trip" });
+        let (_, made) = send(&app, &token, "POST", "/libraries/1/items", Some(new)).await;
+        let id = made["id"].as_i64().unwrap();
+        assert_eq!(files.report(id).file_path, None);
+        let (status, _, body) = download(&files, &token, id).await;
+        assert_eq!((status, body), (200, Vec::new()));
+        files.append(id, "one").await;
+        files.append(id, "two").await;
+        assert_eq!(download(&files, &token, id).await.2, b"one\ntwo\n");
     }
 
     #[tokio::test]

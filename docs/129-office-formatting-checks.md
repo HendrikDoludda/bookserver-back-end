@@ -1,4 +1,4 @@
-Restart the server and rebuild the app first: both are API version 28 now.
+Restart the server and rebuild the app first: both are API version 29 now.
 
 ## Download
 
@@ -8,6 +8,8 @@ Restart the server and rebuild the app first: both are API version 28 now.
 - [ ] Change something, Download, "Download without them": the file lacks it, and the app still says "Not saved yet"
 - [ ] A signed or protected document can be downloaded
 - [ ] A large presentation over a mobile connection arrives whole
+- [ ] A Markdown report downloaded right after typing, on the Mac and on a phone: it is a `.md` file with the last words in it
+- [ ] The same without a connection: it says why nothing was downloaded
 
 ## Word
 

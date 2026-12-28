@@ -31,6 +31,7 @@
   "download_question": "Save your changes first?",
   "download_save": "Save and download",
   "download_unsaved": "Download without them",
+  "download_waiting": "Your last changes haven't reached the server yet, so nothing was downloaded. Try again once they are saved.",
   "@download_unsaved": "Answers download_question: without the changes that aren't saved yet.",
   "downloading": "Downloading…",
   "edit": "Edit",
