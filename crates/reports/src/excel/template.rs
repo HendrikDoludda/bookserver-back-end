@@ -9,6 +9,10 @@ const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/rela
 const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
 const TYPES: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
 
+pub fn empty_sheet() -> String {
+    format!("<worksheet xmlns=\"{NAMESPACE}\"><sheetData/></worksheet>")
+}
+
 pub fn empty() -> io::Result<Vec<u8>> {
     let relation = |id: usize, kind: &str, target: &str| {
         format!("<Relationship Id=\"rId{id}\" Type=\"{OFFICE}/{kind}\" Target=\"{target}\"/>")
@@ -49,7 +53,7 @@ pub fn empty() -> io::Result<Vec<u8>> {
         ),
         (
             "xl/worksheets/sheet1.xml",
-            format!("<worksheet xmlns=\"{NAMESPACE}\"><sheetData/></worksheet>"),
+            empty_sheet(),
         ),
         (
             "xl/styles.xml",

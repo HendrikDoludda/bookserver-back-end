@@ -71,6 +71,33 @@ pub struct Edits {
     pub rules: Vec<RulesChange>,
 }
 
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+            && self.sizes.is_empty()
+            && self.merges.is_empty()
+            && self.rules.is_empty()
+    }
+}
+
+/// What becomes of a workbook's sheets, one at a time: a deletion moves the numbers of those
+/// behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SheetChange {
+    /// An empty one behind all others.
+    Add {
+        name: String,
+    },
+    Rename {
+        sheet: usize,
+        name: String,
+    },
+    Delete {
+        sheet: usize,
+    },
+}
+
 impl From<Vec<Change>> for Edits {
     fn from(changes: Vec<Change>) -> Edits {
         Edits {

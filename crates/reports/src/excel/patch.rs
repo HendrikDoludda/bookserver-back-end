@@ -37,7 +37,7 @@ const MAX_TEXT: usize = 32_767;
 const MAX_CHANGES: usize = 10_000;
 
 /// What the sheets read to follow the formulas may take together.
-const MAX_READ: usize = 64 * 1024 * 1024;
+pub(super) const MAX_READ: usize = 64 * 1024 * 1024;
 
 /// What the texts with pieces of different looks may take together: each cell gets its own copy.
 const MAX_PIECES: usize = 32 * 1024 * 1024;
@@ -56,7 +56,7 @@ type Facts = BTreeMap<Place, Fact>;
 
 /// What a sheet says, as far as a save can change it.
 #[derive(Debug, PartialEq)]
-struct Said {
+pub(super) struct Said {
     cells: Facts,
     /// By column, and whether it is hidden.
     widths: Vec<(f64, bool)>,
@@ -68,7 +68,7 @@ struct Said {
 
 /// What changes around the cells of a sheet.
 #[derive(Default)]
-struct FrameEdit {
+pub(super) struct FrameEdit {
     sizes: Vec<SizeChange>,
     /// All areas merged from now on; `None` when they stay.
     merged: Option<Vec<Area>>,
@@ -86,7 +86,7 @@ pub struct Patch {
 }
 
 /// What becomes of one cell.
-struct Edit {
+pub(super) struct Edit {
     /// `None` to leave what it holds.
     content: Option<Content>,
     /// The text it keeps, its pieces in their new looks.
@@ -264,7 +264,9 @@ pub fn patch<R: Read + Seek>(
             Some(name) => {
                 patch.changes.insert(name, xml);
             }
-            None => package.add_part(STYLES, xml, &mut patch.changes)?,
+            None => {
+                package.add_part(STYLES, xml, &mut patch.changes)?;
+            }
         }
     }
     let holds_content = |edit: &Edit| edit.content.is_some();
@@ -584,7 +586,7 @@ enum Height {
 
 /// The sheet `xml` with `edits` and `frame`, and without the results in `stale`, `None` when it stays as it is,
 /// and what it then says.
-fn patch_sheet(
+pub(super) fn patch_sheet(
     workbook: &Workbook,
     xml: String,
     edits: &BTreeMap<Place, Edit>,
@@ -920,7 +922,7 @@ fn with_addresses(xml: String) -> Result<String, OfficeError> {
 }
 
 /// The workbook's part, telling programs to work everything out anew on opening it.
-fn recalculated(xml: &str) -> Result<String, OfficeError> {
+pub(super) fn recalculated(xml: &str) -> Result<String, OfficeError> {
     let tree = Tree::parse(xml)?;
     if let Some(element) = tree.child(&tree.root, "calcPr") {
         let start = tree.start_tag(element);

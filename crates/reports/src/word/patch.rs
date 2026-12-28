@@ -112,7 +112,9 @@ pub fn patch<R: Read + Seek>(
             (Some(_), Some(name)) => {
                 changes.insert(name, xml);
             }
-            _ => package.add_part(part, xml, &mut changes)?,
+            _ => {
+                package.add_part(part, xml, &mut changes)?;
+            }
         }
     }
     Ok((changes, blocks))

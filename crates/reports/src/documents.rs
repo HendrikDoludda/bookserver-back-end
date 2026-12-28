@@ -35,6 +35,9 @@ impl From<OfficeError> for AppErrors {
             OfficeError::TooLarge => ReportError::DocumentTooLarge.into(),
             OfficeError::Misfit => AppErrors::InvalidRequest,
             OfficeError::Formula => ReportError::FormulaInvalid.into(),
+            OfficeError::SheetName => ReportError::SheetNameInvalid.into(),
+            OfficeError::SheetNameTaken => ReportError::SheetNameTaken.into(),
+            OfficeError::SheetInUse => ReportError::SheetInUse.into(),
         }
     }
 }

@@ -6,7 +6,7 @@ use std::{fs::File, path::Path, sync::Arc};
 use crate::{
     api_models::{EditedWorkbook, ReportWorkbook, SheetQuery},
     documents::{entry_of, replace, with_file},
-    excel::{patch, shown::Language, workbook::Workbook},
+    excel::{patch, sheets, shown::Language, workbook::Workbook},
     files,
     office::package::Package,
     report_errors::ReportError,
@@ -36,7 +36,8 @@ pub async fn read(
 }
 
 /// Puts the changes of `edited` into the Excel file `id`; refused as [`read`], 409
-/// `report_changed` when the file isn't what the device opened.
+/// `report_changed` when the file isn't what the device opened. Or changes its sheets: 409
+/// `sheet_name_taken` and `sheet_in_use`, 400 `sheet_name_invalid`.
 pub async fn save(
     db: Arc<Database>,
     user_id: i64,
@@ -46,10 +47,11 @@ pub async fn save(
     let EditedWorkbook {
         based_on,
         edits,
+        sheet_change,
         sheet,
         language,
     } = edited;
-    let query = SheetQuery { sheet, language };
+    let mut query = SheetQuery { sheet, language };
     files::on_disk(move || {
         with_file(&db, user_id, id, ReportKind::Excel, |report, path| {
             if report.revision != based_on {
@@ -60,12 +62,25 @@ pub async fn save(
                 return Err(ReportError::DocumentReadOnly.into());
             }
             // A sheet that isn't there is refused before anything is written.
-            shown_sheet(&workbook, &query)?;
-            let patch = patch::patch(&mut package, &mut workbook, edits)?;
-            if !patch.changes.is_empty() {
-                let write = |file: &mut File| package.write(&patch.changes, file);
-                let says = |package: &mut _| patch::says(package, &patch);
-                replace(&db, id, &report, path, write, says)?;
+            let shown = shown_sheet(&workbook, &query)?;
+            if let Some(change) = sheet_change {
+                if !edits.is_empty() {
+                    return Err(AppErrors::InvalidRequest);
+                }
+                let patch = sheets::patch(&mut package, &workbook, &change, shown)?;
+                if !patch.changes.is_empty() {
+                    let write = |file: &mut File| package.write(&patch.changes, file);
+                    let says = |package: &mut _| sheets::says(package, &patch);
+                    replace(&db, id, &report, path, write, says)?;
+                }
+                query.sheet = Some(patch.shown);
+            } else {
+                let patch = patch::patch(&mut package, &mut workbook, edits)?;
+                if !patch.changes.is_empty() {
+                    let write = |file: &mut File| package.write(&patch.changes, file);
+                    let says = |package: &mut _| patch::says(package, &patch);
+                    replace(&db, id, &report, path, write, says)?;
+                }
             }
             let (mut package, workbook) = open(path)?;
             answer(&db, user_id, id, (&mut package, &workbook), &query)
@@ -110,6 +125,7 @@ fn answer(
             revision,
             read_only: workbook.read_only,
             sheets: workbook.sheet_names(),
+            sheets_locked: workbook.sheets_locked,
             sheet: view.ok_or(DatabaseError::EntryNotFound)?,
         },
     })
@@ -172,6 +188,7 @@ mod tests {
         let edited = EditedWorkbook {
             based_on,
             edits: vec![change].into(),
+            sheet_change: None,
             sheet: None,
             language: None,
         };
@@ -417,6 +434,96 @@ mod tests {
             let (status, answer) = send(&app, &token, "PUT", &book, Some(bad.clone())).await;
             assert_eq!(status, 400, "{bad} {answer}");
         }
+    }
+
+    #[tokio::test]
+    async fn sheets_are_added_renamed_and_deleted_one_at_a_time() {
+        let (files, path, id) = costs();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let book = format!("/{id}/workbook");
+        let put = async |revision: &Json, change: Json, more: Json| {
+            let mut edited = json!({ "based_on": revision, "changes": [], "language": "de",
+                "sheet_change": change });
+            let edited_map = edited.as_object_mut().unwrap();
+            edited_map.extend(more.as_object().unwrap().clone());
+            send(&app, &token, "PUT", &book, Some(edited)).await
+        };
+        let names = |answer: &Json| -> Vec<(u64, String)> {
+            let sheets = answer["sheets"].as_array().unwrap().iter();
+            let name = |sheet: &Json| sheet["name"].as_str().unwrap().to_string();
+            sheets
+                .map(|sheet| (sheet["sheet"].as_u64().unwrap(), name(sheet)))
+                .collect()
+        };
+        let named = |pairs: &[(u64, &str)]| -> Vec<(u64, String)> {
+            let pairs = pairs.iter();
+            pairs.map(|(n, name)| (*n, name.to_string())).collect()
+        };
+        let (_, opened) = send(&app, &token, "GET", &book, None).await;
+        assert_eq!(opened["sheets_locked"], false);
+
+        let add = json!({ "type": "add", "name": "Trip" });
+        let (status, added) = put(&opened["revision"], add.clone(), json!({})).await;
+        assert_eq!(status, 200, "{added}");
+        let all = named(&[(0, "Kosten"), (3, "Zweites & Blatt"), (4, "Trip")]);
+        assert_eq!(names(&added), all);
+        assert_eq!(added["sheet"]["sheet"], 4, "the new one opens");
+        let rename = json!({ "type": "rename", "sheet": 4, "name": "Reise" });
+        let (_, renamed) = put(&added["revision"], rename, json!({ "sheet": 0 })).await;
+        assert_eq!(names(&renamed)[2].1, "Reise");
+        assert_eq!(renamed["sheet"]["sheet"], 0);
+        let delete = json!({ "type": "delete", "sheet": 3 });
+        let (_, deleted) = put(&renamed["revision"], delete, json!({ "sheet": 4 })).await;
+        assert_eq!(names(&deleted), named(&[(0, "Kosten"), (3, "Reise")]));
+        assert_eq!(
+            deleted["sheet"]["sheet"], 3,
+            "the same sheet under its new number"
+        );
+        let scan = files.scan();
+        assert_eq!((scan.updated, scan.unchanged), (0, 1), "its own writes");
+
+        let before = fs::read(&path).unwrap();
+        let now = &deleted["revision"];
+        let typed = json!({ "changes": [{ "sheet": 0, "cell": "A1", "bold": true }] });
+        for (revision, change, more, expected) in [
+            (
+                &opened["revision"],
+                add.clone(),
+                json!({}),
+                (409, "report_changed"),
+            ),
+            (now, add, typed, (400, "invalid_request")),
+            (
+                now,
+                json!({ "type": "add", "name": "REISE" }),
+                json!({}),
+                (409, "sheet_name_taken"),
+            ),
+            (
+                now,
+                json!({ "type": "add", "name": "a/b" }),
+                json!({}),
+                (400, "sheet_name_invalid"),
+            ),
+            (
+                now,
+                json!({ "type": "delete", "sheet": 1 }),
+                json!({}),
+                (400, "invalid_request"),
+            ),
+        ] {
+            let (status, answer) = put(revision, change.clone(), more).await;
+            let answer = (status, answer["error"].as_str().unwrap());
+            assert_eq!(answer, expected, "{change}");
+        }
+        let uses = json!({ "based_on": now, "changes": [{ "sheet": 0, "cell": "C1",
+            "value": { "type": "formula", "formula": "Reise!A1" } }] });
+        let (_, saved) = send(&app, &token, "PUT", &book, Some(uses)).await;
+        let delete = json!({ "type": "delete", "sheet": 3 });
+        let (status, refused) = put(&saved["revision"], delete, json!({})).await;
+        assert_eq!((status, &refused["error"]), (409, &json!("sheet_in_use")));
+        assert_ne!(fs::read(&path).unwrap(), before);
     }
 
     #[tokio::test]

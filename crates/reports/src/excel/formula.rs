@@ -394,6 +394,166 @@ pub fn moved(formula: &str, rows: i64, columns: i64) -> String {
     text
 }
 
+/// Where a formula names a sheet of its own workbook, or all sheets from one to another.
+struct Mention {
+    range: Range<usize>,
+    first: String,
+    last: Option<String>,
+}
+
+/// `None` for a formula that can't be read.
+fn mentions(text: &str) -> Option<Vec<Mention>> {
+    let formula = Formula::read(text)?;
+    let mut mentions = Vec::new();
+    for at in 0..formula.tokens.len() {
+        let Some(name) = formula.sheet(at) else {
+            continue;
+        };
+        let end = formula.tokens[at].range.end;
+        let mut start = at;
+        let (first, last) = match name.split_once(':') {
+            Some((first, last)) => (first.to_string(), Some(last.to_string())),
+            None => {
+                // `One:Three!A1`, but not `A1:Three!B2` nor `One!A:Three!B`.
+                let is_span = at >= 2
+                    && formula.kind(at - 1) == Some(Kind::Colon)
+                    && formula.kind(at - 2) == Some(Kind::Word)
+                    // `ONE` is a column too, but one alone stands for nothing there.
+                    && !end_of(formula.word(at - 2)).is_some_and(|end| end.is_cell())
+                    && (at == 2 || formula.kind(at - 3) != Some(Kind::Bang));
+                match is_span {
+                    true => {
+                        start = at - 2;
+                        (formula.word(start).to_string(), Some(name))
+                    }
+                    false => (name, None),
+                }
+            }
+        };
+        // `[1]Costs!A1` and `'[Other.xlsx]Costs'!A1` are another file's.
+        let is_outside = start > 0 && formula.kind(start - 1) == Some(Kind::Bracket);
+        if !is_outside && !first.contains('[') {
+            mentions.push(Mention {
+                range: formula.tokens[start].range.start..end,
+                first,
+                last,
+            });
+        }
+    }
+    Some(mentions)
+}
+
+/// A formula names the sheet asked about, but can't be read.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unclear;
+
+pub fn is_same_sheet(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+fn read_mentions(formula: &str, sheet: &str) -> Result<Vec<Mention>, Unclear> {
+    match mentions(formula) {
+        Some(mentions) => Ok(mentions),
+        None if formula.to_lowercase().contains(&sheet.to_lowercase()) => Err(Unclear),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// `formula` with the sheet `old` called `new`; `None` when it doesn't name it.
+pub fn renamed(formula: &str, old: &str, new: &str) -> Result<Option<String>, Unclear> {
+    let mut text = String::new();
+    let mut from = 0;
+    let given = |name: String| match is_same_sheet(&name, old) {
+        true => new.to_string(),
+        false => name,
+    };
+    for mention in read_mentions(formula, old)? {
+        let mut names = std::iter::once(&mention.first).chain(&mention.last);
+        if !names.any(|name| is_same_sheet(name, old)) {
+            continue;
+        }
+        text += &formula[from..mention.range.start];
+        text += &match mention.last {
+            // In quotes both names stand between the same pair.
+            Some(last) => quoted(&format!("{}:{}", given(mention.first), given(last))),
+            None => sheet_name(new),
+        };
+        from = mention.range.end;
+    }
+    Ok((from > 0).then(|| text + &formula[from..]))
+}
+
+/// A formula taken apart into the sheets it names and the rest of it, however the names are quoted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Naming {
+    pub sheets: Vec<String>,
+    rest: String,
+}
+
+pub fn naming(formula: &str) -> Naming {
+    let mut naming = Naming {
+        sheets: Vec::new(),
+        rest: String::new(),
+    };
+    let mut from = 0;
+    for mention in mentions(formula).unwrap_or_default() {
+        naming.sheets.push(mention.first);
+        naming.sheets.extend(mention.last);
+        naming.rest += &formula[from..mention.range.start];
+        from = mention.range.end;
+    }
+    naming.rest += &formula[from..];
+    naming
+}
+
+/// Whether `formula` needs `sheet`, by name or as one between two it names; `sheets` are all, in
+/// their order.
+pub fn needs_sheet(formula: &str, sheet: &str, sheets: &[String]) -> Result<bool, Unclear> {
+    let place = |name: &str| sheets.iter().position(|known| is_same_sheet(known, name));
+    let asked = place(sheet);
+    Ok(read_mentions(formula, sheet)?.iter().any(|mention| {
+        let first = place(&mention.first);
+        let last = mention.last.as_deref().map_or(first, place);
+        let (first, last) = (first.min(last), first.max(last));
+        let mut names = std::iter::once(&mention.first).chain(&mention.last);
+        names.any(|name| is_same_sheet(name, sheet))
+            || asked.is_some() && first.is_some() && first <= asked && asked <= last
+    }))
+}
+
+/// Whether the result of `formula` can change with the workbook's sheets, though it names none.
+pub fn asks_for_sheets(formula: &str) -> bool {
+    let Some(formula) = Formula::read(formula) else {
+        return true;
+    };
+    (0..formula.tokens.len()).any(|at| {
+        let word = || formula.word(at).to_ascii_uppercase();
+        formula.kind(at) == Some(Kind::Word)
+            && formula.kind(at + 1) == Some(Kind::Open)
+            && matches!(
+                word().trim_start_matches(PREFIX.to_ascii_uppercase().as_str()),
+                "INDIRECT" | "SHEET" | "SHEETS" | "CELL" | "FORMULATEXT"
+            )
+    })
+}
+
+fn quoted(name: &str) -> String {
+    format!("'{}'", name.replace('\'', "''"))
+}
+
+/// `name` as a formula names the sheet, in quotes unless it surely needs none.
+fn sheet_name(name: &str) -> String {
+    let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        // Four letters are no column, and neither `R1C1` nor `TRUE`.
+        && name.chars().take_while(char::is_ascii_alphabetic).count() > 3
+        && !matches!(name.to_ascii_uppercase().as_str(), "TRUE" | "FALSE");
+    match is_plain {
+        true => name.to_string(),
+        false => quoted(name),
+    }
+}
+
 /// What the formulas of a workbook can name.
 pub struct Names {
     pub sheets: Vec<String>,
@@ -657,6 +817,73 @@ mod tests {
         ] {
             assert_eq!(moved(formula, rows, columns), expected);
         }
+    }
+
+    #[test]
+    fn a_renamed_sheet_is_renamed_wherever_a_formula_names_it() {
+        for (formula, expected) in [
+            ("Costs!A1+costs!B$2", "'New ''one'''!A1+'New ''one'''!B$2"),
+            ("SUM('COSTS'!A1:B2)*2", "SUM('New ''one'''!A1:B2)*2"),
+            ("SUM(Costs:Other!A1)", "SUM('New ''one'':Other'!A1)"),
+            ("SUM('My sheet:Costs'!A1)", "SUM('My sheet:New ''one'''!A1)"),
+            ("A1:Costs!B2", "A1:'New ''one'''!B2"),
+            ("Costs!A:Costs!B", "'New ''one'''!A:'New ''one'''!B"),
+            ("Costs!Tax", "'New ''one'''!Tax"),
+        ] {
+            let new = renamed(formula, "Costs", "New 'one'");
+            assert_eq!(new, Ok(Some(expected.to_string())), "{formula}");
+        }
+        for formula in [
+            "Costs+1",
+            "INDIRECT(\"Costs!A1\")",
+            "[1]Costs!A1",
+            "'[Other.xlsx]Costs'!A1",
+            "Costs2!A1+'My Costs'!A1",
+            "Costs[Net]",
+            "\"never ends",
+        ] {
+            assert_eq!(renamed(formula, "Costs", "New"), Ok(None), "{formula}");
+        }
+        assert_eq!(renamed("Costs!A1&\"open", "Costs", "New"), Err(Unclear));
+    }
+
+    #[test]
+    fn a_sheets_name_is_quoted_unless_it_surely_needs_none() {
+        for (name, expected) in [
+            ("Costs_2", "Costs_2"),
+            ("A1", "'A1'"),
+            ("Q1", "'Q1'"),
+            ("ABC", "'ABC'"),
+            ("RC", "'RC'"),
+            ("True", "'True'"),
+            ("2027", "'2027'"),
+            ("Übersicht", "'Übersicht'"),
+            ("It's", "'It''s'"),
+        ] {
+            assert_eq!(sheet_name(name), expected);
+        }
+    }
+
+    #[test]
+    fn a_formula_needs_the_sheets_it_names_and_those_between() {
+        let sheets = ["One", "Two", "Three", "Four"].map(String::from);
+        for (formula, sheet, expected) in [
+            ("two!A1", "Two", true),
+            ("SUM(One:Three!A1)", "Two", true),
+            ("SUM('Three:One'!A1)", "Two", true),
+            ("SUM(One:Three!A1)", "Four", false),
+            ("Two+1", "Two", false),
+            ("Gone!A1", "One", false),
+        ] {
+            assert_eq!(
+                needs_sheet(formula, sheet, &sheets),
+                Ok(expected),
+                "{formula}"
+            );
+        }
+        assert!(asks_for_sheets("1+sheets()"));
+        assert!(asks_for_sheets("_xlfn.SHEET()"));
+        assert!(!asks_for_sheets("SUM(A1)&\"SHEET()\""));
     }
 
     fn check(formula: &str) -> Option<String> {

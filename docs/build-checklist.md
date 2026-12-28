@@ -16,7 +16,7 @@
 | Desktop auto-update | Phase 2 | blocked | [25-desktop-auto-update](features/25-desktop-auto-update.md) |
 | Office documents | Phase 2 | completed | [72-office-documents](features/72-office-documents.md) |
 | Office formatting | — | in progress | [129-office-formatting](features/129-office-formatting.md) |
-| Excel sheets & formulas | — | not started | [130-excel-sheets-and-formulas](features/130-excel-sheets-and-formulas.md) |
+| Excel sheets & formulas | — | in progress | [130-excel-sheets-and-formulas](features/130-excel-sheets-and-formulas.md) |
 | Loan window | Phase 2 | blocked | [75-loan-window](features/75-loan-window.md) |
 | Release pipeline | Phase 2 | blocked | [76-release-pipeline](features/76-release-pipeline.md) |
 | Menu bar / tray app | Phase 2 | not started | [77-tray-app](features/77-tray-app.md) |

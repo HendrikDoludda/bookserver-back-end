@@ -7,6 +7,7 @@ pub mod frame;
 pub mod model;
 pub mod outdated;
 pub mod patch;
+pub mod sheets;
 pub mod shown;
 pub mod source;
 pub mod styles;
@@ -22,5 +23,12 @@ pub const NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/200
 
 const STYLES: Part = Part {
     kind: "styles",
+    file: "styles",
     content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+};
+
+const WORKSHEET: Part = Part {
+    kind: "worksheet",
+    file: "worksheets/sheet",
+    content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
 };

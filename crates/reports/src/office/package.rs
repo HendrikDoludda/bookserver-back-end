@@ -35,8 +35,10 @@ pub struct Package<R> {
 /// A part the document names by its relations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Part {
-    /// The last word of its relation's type, and what its file is called.
+    /// The last word of its relation's type.
     pub kind: &'static str,
+    /// What its file is called, seen from the document's folder and without its ending.
+    pub file: &'static str,
     pub content_type: &'static str,
 }
 
@@ -94,6 +96,11 @@ impl<R: Read + Seek> Package<R> {
             .map(|name| name.map(|name| name.to_string()).unwrap_or_default())
     }
 
+    /// Whether the part `name` was taken out, and isn't written any more.
+    pub fn is_removed(&self, name: &str) -> bool {
+        self.removed.contains(name)
+    }
+
     /// What the part at `place` in the file holds; `None` when there is none.
     pub fn bytes_at(&mut self, place: usize, most: u64) -> Result<Option<Vec<u8>>, OfficeError> {
         if place >= self.archive.len() {
@@ -149,23 +156,26 @@ impl<R: Read + Seek> Package<R> {
             .any(|name| name.starts_with("_xmlsignatures/"))
     }
 
-    /// Adds to `changes` the new `part` with `xml`, and what tells the programs that it is there.
+    /// Adds to `changes` the new `part` with `xml`, and what tells the programs that it is there;
+    /// answers its relation's id.
     pub fn add_part(
         &mut self,
         part: Part,
         xml: String,
         changes: &mut Changes,
-    ) -> Result<(), OfficeError> {
+    ) -> Result<String, OfficeError> {
         let folder = folder_of(&self.document).to_string();
-        let mut name = format!("{folder}{}.xml", part.kind);
+        let mut name = format!("{folder}{}.xml", part.file);
         let mut number = 1;
         while self.archive.index_for_name(&name).is_some() {
             number += 1;
-            name = format!("{folder}{}{number}.xml", part.kind);
+            name = format!("{folder}{}{number}.xml", part.file);
         }
         let types = self.changed(CONTENT_TYPES, changes)?;
         let types = types.ok_or(OfficeError::Unreadable)?;
-        let Part { kind, content_type } = part;
+        let Part {
+            kind, content_type, ..
+        } = part;
         let types = inserted_last(
             &types,
             &format!("<Override PartName=\"/{name}\" ContentType=\"{content_type}\"/>"),
@@ -189,7 +199,66 @@ impl<R: Read + Seek> Package<R> {
         changes.insert(CONTENT_TYPES.to_string(), types);
         changes.insert(relations_name, relations);
         changes.insert(name, xml);
+        Ok(id)
+    }
+
+    /// Takes the part the document names by the relation `id` out, with every part that nothing
+    /// else leads to.
+    pub fn remove_related(&mut self, id: &str, changes: &mut Changes) -> Result<(), OfficeError> {
+        let listed = self.relations_name();
+        let relations = self.changed(&listed, changes)?;
+        let relations = relations.ok_or(OfficeError::Unreadable)?;
+        let folder = folder_of(&self.document).to_string();
+        let part = relations_in(&relations, &folder)?
+            .into_iter()
+            .find(|relation| relation.id == id)
+            .ok_or(OfficeError::Unreadable)?
+            .target;
+        let relations = without(&relations, "Relationship", |tree, relation| {
+            tree.attribute(relation, "Id").as_deref() == Some(id)
+        })?;
+        let mut left: Vec<String> = relations_in(&relations, &folder)?
+            .into_iter()
+            .map(|relation| relation.target)
+            .collect();
+        changes.insert(listed, relations);
+        let start = self.part(PACKAGE_RELATIONS)?;
+        let start = relations_in(&start.ok_or(OfficeError::Unreadable)?, "")?;
+        left.extend(start.into_iter().map(|relation| relation.target));
+        let document = self.document.clone();
+        let kept = self.reached(left, HashSet::from([document]))?;
+        let gone = self.reached(vec![part], kept.clone())?;
+        let gone: HashSet<String> = gone.difference(&kept).cloned().collect();
+        if let Some(types) = self.changed(CONTENT_TYPES, changes)? {
+            let types = without(&types, "Override", |tree, part| {
+                let name = tree.attribute(part, "PartName");
+                name.is_some_and(|name| gone.contains(name.trim_start_matches('/')))
+            })?;
+            changes.insert(CONTENT_TYPES.to_string(), types);
+        }
+        for name in gone {
+            for name in [relations_name(&name), name] {
+                changes.remove(&name);
+                self.removed.insert(name);
+            }
+        }
         Ok(())
+    }
+
+    /// `known` with the parts `open` and all that they lead to.
+    fn reached(
+        &mut self,
+        mut open: Vec<String>,
+        mut known: HashSet<String>,
+    ) -> Result<HashSet<String>, OfficeError> {
+        while let Some(part) = open.pop() {
+            if !known.contains(&part) {
+                let relations = self.relations(&part)?;
+                open.extend(relations.into_iter().map(|relation| relation.target));
+                known.insert(part);
+            }
+        }
+        Ok(known)
     }
 
     /// Takes the document's part of the relation type `kind` out, and with it every mention of it.

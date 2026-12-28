@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    excel::model::{Edits, SheetName, SheetView},
+    excel::model::{Edits, SheetChange, SheetName, SheetView},
     office::ReadOnly,
     powerpoint::model::{Shape, Slide, TextChange},
     report_models::{LogEntry, Op, Report, ReportKind},
@@ -101,6 +101,8 @@ pub struct ReportWorkbook {
     /// Why it can't be saved into; `None` when it can.
     pub read_only: Option<ReadOnly>,
     pub sheets: Vec<SheetName>,
+    /// Its author locked which sheets it has, and their names.
+    pub sheets_locked: bool,
     pub sheet: SheetView,
 }
 
@@ -117,6 +119,9 @@ pub struct EditedWorkbook {
     pub based_on: i64,
     #[serde(flatten)]
     pub edits: Edits,
+    /// Never together with `edits`.
+    #[serde(default)]
+    pub sheet_change: Option<SheetChange>,
     pub sheet: Option<usize>,
     pub language: Option<String>,
 }

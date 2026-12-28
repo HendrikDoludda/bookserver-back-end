@@ -20,6 +20,13 @@ pub enum OfficeError {
     Misfit,
     #[error("A formula sent isn't one Excel can read")]
     Formula,
+    #[error("Excel takes no such name for a sheet")]
+    SheetName,
+    #[error("Another sheet has this name")]
+    SheetNameTaken,
+    /// Something else in the file needs the sheet, or names it where the server can't follow.
+    #[error("The sheet can't be changed without the rest of the file")]
+    SheetInUse,
 }
 
 /// Why a document can only be read.

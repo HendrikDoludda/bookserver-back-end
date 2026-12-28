@@ -1,6 +1,6 @@
 # Excel sheets & formulas
 
-State: not started
+State: in progress
 
 A workbook's sheets added, renamed and deleted in the app, and formulas that show their result while editing, with
 suggestions as they are typed, in German too ([Office documents](72-office-documents.md)). A formula that can't be
@@ -9,9 +9,9 @@ calculated safely keeps the waiting icon, and Excel calculates everything anew w
 ## Build
 
 ### Sheets
-- [ ] 0.2 h · `sheet_change` in `PUT /reports/{id}/workbook`, alone in a save: `add`, an empty sheet at the end; names checked by Excel's rules; all sheet changes refused when the workbook's structure is protected [BE]
-- [ ] 0.2 h · `rename`: the name rewritten wherever the file names the sheet, texts such as `INDIRECT("Costs!A1")` left alone; refused when a part the server doesn't know names it [BE]
-- [ ] 0.1 h · `delete`: the sheet with the parts only it uses; refused for the last visible one, one with a pivot table and one named elsewhere [BE]
+- [x] 0.2 h · `sheet_change` in `PUT /reports/{id}/workbook`, alone in a save: `add`, an empty sheet at the end; names checked by Excel's rules; all sheet changes refused when the workbook's structure is protected [BE]
+- [x] 0.2 h · `rename`: the name rewritten wherever the file names the sheet, texts such as `INDIRECT("Costs!A1")` left alone; refused when a part the server doesn't know names it [BE]
+- [x] 0.1 h · `delete`: the sheet with the parts only it uses; refused for the last visible one, one with a pivot table and one named elsewhere [BE]
 - [ ] 0.3 h · A + beside the tabs, Rename and Delete in a tab's menu; unsaved changes saved first, and it says so [FE]
 
 ### Results

@@ -41,6 +41,12 @@ pub enum ReportError {
     DocumentNotSaved,
     #[error("A formula sent isn't one Excel can read")]
     FormulaInvalid,
+    #[error("Excel takes no such name for a sheet")]
+    SheetNameInvalid,
+    #[error("Another sheet of the workbook has this name")]
+    SheetNameTaken,
+    #[error("Something else in the workbook needs the sheet")]
+    SheetInUse,
 }
 
 impl ModuleError for ReportError {
@@ -67,6 +73,9 @@ impl ModuleError for ReportError {
             ReportError::DocumentReadOnly => (StatusCode::CONFLICT, "document_read_only"),
             ReportError::DocumentNotSaved => (StatusCode::CONFLICT, "document_not_saved"),
             ReportError::FormulaInvalid => (StatusCode::BAD_REQUEST, "formula_invalid"),
+            ReportError::SheetNameInvalid => (StatusCode::BAD_REQUEST, "sheet_name_invalid"),
+            ReportError::SheetNameTaken => (StatusCode::CONFLICT, "sheet_name_taken"),
+            ReportError::SheetInUse => (StatusCode::CONFLICT, "sheet_in_use"),
         }
     }
 }
@@ -163,6 +172,21 @@ pub fn client_error_cases() -> Vec<(
             ReportError::FormulaInvalid.into(),
             StatusCode::BAD_REQUEST,
             "formula_invalid",
+        ),
+        (
+            ReportError::SheetNameInvalid.into(),
+            StatusCode::BAD_REQUEST,
+            "sheet_name_invalid",
+        ),
+        (
+            ReportError::SheetNameTaken.into(),
+            StatusCode::CONFLICT,
+            "sheet_name_taken",
+        ),
+        (
+            ReportError::SheetInUse.into(),
+            StatusCode::CONFLICT,
+            "sheet_in_use",
         ),
     ]
 }

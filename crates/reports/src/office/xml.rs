@@ -125,6 +125,20 @@ impl<'a> Tree<'a> {
         Some(escape::unescape(raw).ok()?.into_owned())
     }
 
+    /// Every attribute of `element`, by its name with its prefix.
+    pub fn attributes(&self, element: &Element) -> Vec<(String, String)> {
+        let mut reader = Reader::from_str(self.start_tag(element));
+        let (Ok(Event::Start(tag)) | Ok(Event::Empty(tag))) = reader.read_event() else {
+            return Vec::new();
+        };
+        let read = |attribute: quick_xml::events::attributes::Attribute| {
+            let name = std::str::from_utf8(attribute.key.as_ref()).ok()?;
+            let raw = std::str::from_utf8(&attribute.value).ok()?;
+            Some((name.to_string(), escape::unescape(raw).ok()?.into_owned()))
+        };
+        tag.attributes().flatten().filter_map(read).collect()
+    }
+
     /// The `w:val` of the child `name`.
     pub fn value_of(&self, element: &Element, name: &str) -> Option<String> {
         self.attribute(self.child(element, name)?, "w:val")

@@ -36,6 +36,8 @@ pub struct Workbook {
     pub styles: Styles,
     pub from_1904: bool,
     pub read_only: Option<ReadOnly>,
+    /// Its author locked which sheets it has, and their names.
+    pub sheets_locked: bool,
     shared: Vec<Shared>,
 }
 
@@ -104,6 +106,8 @@ impl Workbook {
         }
         let properties = tree.child(&tree.root, "workbookPr");
         let from_1904 = is_true(properties.and_then(|p| tree.attribute(p, "date1904")));
+        let protection = tree.child(&tree.root, "workbookProtection");
+        let sheets_locked = is_true(protection.and_then(|p| tree.attribute(p, "lockStructure")));
         let mut part = |kind| match target(kind) {
             Some(name) => package.part(&name),
             None => Ok(None),
@@ -132,6 +136,7 @@ impl Workbook {
             styles,
             from_1904,
             read_only,
+            sheets_locked,
             shared,
         })
     }
