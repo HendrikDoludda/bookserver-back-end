@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::{
     model::{
         Align, AlignChoice, BorderChange, Borders, FormatKind, Line, LineChoice, LineWidth, Look,
-        Paint, VerticalAlign,
+        NumberLook, Paint, VerticalAlign,
     },
     shown::{Format, Language},
     NAMESPACE,
@@ -40,6 +40,9 @@ const FONT_PARTS: [&str; 15] = [
     "scheme",
 ];
 
+/// Excel keeps the numbers up to it for formats of its own.
+const LAST_KNOWN_FORMAT: u32 = 163;
+
 /// The order of the lists in `styles.xml`.
 const LISTS: [&str; 11] = [
     "numFmts",
@@ -70,6 +73,62 @@ struct Font {
     size: Option<f64>,
     color: Option<String>,
     raw: String,
+}
+
+impl Font {
+    /// The font `element`, or the look of a piece of text.
+    fn read(tree: &Tree, element: &Element, theme: &[String]) -> Font {
+        Font {
+            bold: is_on(tree, element, "b"),
+            italic: is_on(tree, element, "i"),
+            underline: is_on(tree, element, "u"),
+            strikethrough: is_on(tree, element, "strike"),
+            size: tree
+                .child(element, "sz")
+                .and_then(|size| tree.attribute(size, "val")?.parse().ok())
+                .filter(|size: &f64| size.is_finite()),
+            color: color_in(tree, element, theme),
+            raw: tree.raw(element).to_string(),
+        }
+    }
+
+    /// Makes it look as `wanted`, but for `raw`; answers its parts that change, each with what
+    /// takes its place.
+    fn dress(&mut self, wanted: &Wanted) -> Vec<(&'static str, String)> {
+        let mut changed = Vec::new();
+        for (name, is, wanted) in [
+            ("b", &mut self.bold, wanted.bold),
+            ("i", &mut self.italic, wanted.italic),
+            ("u", &mut self.underline, wanted.underline),
+            ("strike", &mut self.strikethrough, wanted.strikethrough),
+        ] {
+            if let Some(on) = wanted.filter(|on| on != is) {
+                *is = on;
+                let part = if on {
+                    format!("<{name}/>")
+                } else {
+                    String::new()
+                };
+                changed.push((name, part));
+            }
+        }
+        if let Some(half_points) = wanted.half_points {
+            let size = f64::from(half_points) / 2.0;
+            if self.size != Some(size) {
+                self.size = Some(size);
+                changed.push(("sz", format!("<sz val=\"{size}\"/>")));
+            }
+        }
+        if let Some(paint) = wanted.color.filter(|paint| paint.shown() != self.color) {
+            self.color = paint.shown();
+            let part = match paint {
+                Paint::None => String::new(),
+                Paint::Rgb(rgb) => format!("<color rgb=\"FF{rgb:06X}\"/>"),
+            };
+            changed.push(("color", part));
+        }
+        changed
+    }
 }
 
 struct Fill {
@@ -129,6 +188,9 @@ pub struct Styles {
     fills: Vec<Fill>,
     borders: Vec<Border>,
     codes: HashMap<u32, String>,
+    /// Those of `codes` the file doesn't have.
+    new_codes: Vec<u32>,
+    theme: Vec<String>,
     looks: Vec<CellLook>,
     /// How many of `fonts`, `fills`, `borders` and `looks` the file has.
     known: [usize; 4],
@@ -154,6 +216,17 @@ pub struct Wanted {
     pub format: Option<u32>,
 }
 
+impl Wanted {
+    pub fn changes_font(&self) -> bool {
+        self.bold.is_some()
+            || self.italic.is_some()
+            || self.underline.is_some()
+            || self.strikethrough.is_some()
+            || self.half_points.is_some()
+            || self.color.is_some()
+    }
+}
+
 impl Styles {
     /// `theme` are the workbook's theme colours, as [`theme_colors`] reads them.
     pub fn read(xml: Option<String>, theme: &[String]) -> Result<Styles, OfficeError> {
@@ -163,6 +236,8 @@ impl Styles {
             fills: Vec::new(),
             borders: Vec::new(),
             codes: HashMap::new(),
+            new_codes: Vec::new(),
+            theme: theme.to_vec(),
             looks: Vec::new(),
             known: [0; 4],
             made: HashMap::new(),
@@ -205,18 +280,7 @@ impl Styles {
             });
         }
         for font in list("fonts", "font") {
-            styles.fonts.push(Font {
-                bold: is_on(&tree, &font, "b"),
-                italic: is_on(&tree, &font, "i"),
-                underline: is_on(&tree, &font, "u"),
-                strikethrough: is_on(&tree, &font, "strike"),
-                size: tree
-                    .child(&font, "sz")
-                    .and_then(|size| tree.attribute(size, "val")?.parse().ok())
-                    .filter(|size: &f64| size.is_finite()),
-                color: color_in(&tree, &font, theme),
-                raw: tree.raw(&font).to_string(),
-            });
+            styles.fonts.push(Font::read(&tree, &font, theme));
         }
         for fill in list("fills", "fill") {
             let pattern = tree.child(&fill, "patternFill");
@@ -308,6 +372,7 @@ impl Styles {
             } else {
                 FormatKind::Number
             },
+            number_format: self.number_look(look.format),
         }
     }
 
@@ -371,75 +436,68 @@ impl Styles {
 
     fn font_like(&mut self, font: usize, wanted: &Wanted) -> Result<usize, OfficeError> {
         let Some(old) = self.fonts.get(font) else {
-            let asks = wanted.bold.is_some()
-                || wanted.italic.is_some()
-                || wanted.underline.is_some()
-                || wanted.strikethrough.is_some()
-                || wanted.half_points.is_some()
-                || wanted.color.is_some();
-            return match asks {
+            return match wanted.changes_font() {
                 true => Err(OfficeError::Unreadable),
                 false => Ok(font),
             };
         };
         let mut new = old.clone();
-        // The parts that change, each with what takes its place.
-        let mut changed: Vec<(&str, String)> = Vec::new();
-        for (name, is, wanted) in [
-            ("b", &mut new.bold, wanted.bold),
-            ("i", &mut new.italic, wanted.italic),
-            ("u", &mut new.underline, wanted.underline),
-            ("strike", &mut new.strikethrough, wanted.strikethrough),
-        ] {
-            if let Some(on) = wanted.filter(|on| on != is) {
-                *is = on;
-                let part = if on {
-                    format!("<{name}/>")
-                } else {
-                    String::new()
-                };
-                changed.push((name, part));
-            }
-        }
-        if let Some(half_points) = wanted.half_points {
-            let size = f64::from(half_points) / 2.0;
-            if new.size != Some(size) {
-                new.size = Some(size);
-                changed.push(("sz", format!("<sz val=\"{size}\"/>")));
-            }
-        }
-        if let Some(paint) = wanted.color.filter(|paint| paint.shown() != new.color) {
-            new.color = paint.shown();
-            let part = match paint {
-                Paint::None => String::new(),
-                Paint::Rgb(rgb) => format!("<color rgb=\"FF{rgb:06X}\"/>"),
-            };
-            changed.push(("color", part));
-        }
+        let changed = new.dress(wanted);
         if changed.is_empty() {
             return Ok(font);
         }
-
-        let tree = Tree::parse(&old.raw)?;
-        let is_changed = |name: &str| changed.iter().any(|(changed, _)| *changed == name);
-        let kept = tree
-            .root
-            .children
-            .iter()
-            .map(|child| (tree.name(child), tree.raw(child)));
-        let mut parts: Vec<(&str, &str)> = kept.filter(|(name, _)| !is_changed(name)).collect();
-        parts.extend(changed.iter().map(|(name, part)| (*name, part.as_str())));
-        parts.sort_by_key(|(name, _)| {
-            let place = FONT_PARTS.iter().position(|part| part == name);
-            place.unwrap_or(FONT_PARTS.len())
-        });
-        let inner: String = parts.into_iter().map(|(_, part)| part).collect();
-        new.raw = format!("<font>{inner}</font>");
+        new.raw = with_font_parts(&old.raw, &changed)?;
         if let Some(same) = self.fonts.iter().position(|font| font.raw == new.raw) {
             return Ok(same);
         }
         self.fonts.push(new);
         Ok(self.fonts.len() - 1)
+    }
+
+    /// The `pieces` of a text, each looking as `wanted`. One that names no look has its cell's.
+    pub fn pieces_like(&self, pieces: &str, wanted: &Wanted) -> Result<String, OfficeError> {
+        let xml = format!("<is>{pieces}</is>");
+        let tree = Tree::parse(&xml)?;
+        let mut new = String::with_capacity(pieces.len());
+        let mut from = tree.root.inner.start;
+        for look in tree
+            .children(&tree.root, "r")
+            .filter_map(|piece| tree.child(piece, "rPr"))
+        {
+            let changed = Font::read(&tree, look, &self.theme).dress(wanted);
+            if !changed.is_empty() {
+                new += &xml[from..look.range.start];
+                new += &with_font_parts(tree.raw(look), &changed)?;
+                from = look.range.end;
+            }
+        }
+        Ok(new + &xml[from..tree.root.inner.end])
+    }
+
+    /// The number of the format `wanted` for a cell that looks as `base`, added when there is none.
+    pub fn format_like(&mut self, base: usize, wanted: NumberLook) -> Result<u32, OfficeError> {
+        let (code, known) = wanted.code().ok_or(OfficeError::Misfit)?;
+        let old = self.looks.get(base).map_or(0, |look| look.format);
+        if self.number_look(old) == Some(wanted) {
+            return Ok(old);
+        }
+        if let Some(known) = known.filter(|known| !self.codes.contains_key(known)) {
+            return Ok(known);
+        }
+        let same = self.codes.iter().filter(|(_, old)| **old == code);
+        if let Some(same) = same.map(|(id, _)| *id).min() {
+            return Ok(same);
+        }
+        let last = self.codes.keys().copied().max().unwrap_or(0);
+        let id = last.max(LAST_KNOWN_FORMAT).checked_add(1);
+        let id = id.ok_or(OfficeError::Unreadable)?;
+        self.codes.insert(id, code);
+        self.new_codes.push(id);
+        Ok(id)
+    }
+
+    fn number_look(&self, format: u32) -> Option<NumberLook> {
+        NumberLook::read(format, self.codes.get(&format).map(String::as_str))
     }
 
     fn fill_like(&mut self, fill: usize, paint: Paint) -> usize {
@@ -558,7 +616,13 @@ impl Styles {
         let new_borders = self.borders[borders..].iter().map(|b| b.raw.as_str());
         let new_borders: String = new_borders.collect();
         let new_looks: String = self.looks[looks..].iter().map(|l| l.raw.as_str()).collect();
-        let xml = with_items(xml, "fonts", &new_fonts, self.fonts.len())?;
+        let new_formats = self.new_codes.iter().map(|id| {
+            let code = quick_xml::escape::escape(&self.codes[id]);
+            format!("<numFmt numFmtId=\"{id}\" formatCode=\"{code}\"/>")
+        });
+        let new_formats: String = new_formats.collect();
+        let xml = with_items(xml, "numFmts", &new_formats, self.codes.len())?;
+        let xml = with_items(&xml, "fonts", &new_fonts, self.fonts.len())?;
         let xml = with_items(&xml, "fills", &new_fills, self.fills.len())?;
         let xml = with_items(&xml, "borders", &new_borders, self.borders.len())?;
         with_items(&xml, "cellXfs", &new_looks, self.looks.len()).map(Some)
@@ -638,6 +702,25 @@ fn align(look: &mut CellLook, wanted: &Wanted) -> Result<(), OfficeError> {
         .trim_end_matches('/');
     look.raw = format!("{start}>{tag}{rest}</xf>");
     Ok(())
+}
+
+/// The font `raw` with the parts `changed`.
+fn with_font_parts(raw: &str, changed: &[(&str, String)]) -> Result<String, OfficeError> {
+    let tree = Tree::parse(raw)?;
+    let is_changed = |name: &str| changed.iter().any(|(changed, _)| *changed == name);
+    let kept = tree.root.children.iter();
+    let kept = kept.map(|child| (tree.name(child), tree.raw(child)));
+    let mut parts: Vec<(&str, &str)> = kept.filter(|(name, _)| !is_changed(name)).collect();
+    parts.extend(changed.iter().map(|(name, part)| (*name, part.as_str())));
+    parts.sort_by_key(|(name, _)| {
+        // In a piece of text, a font's name has another one.
+        let name = if *name == "rFont" { "name" } else { name };
+        let place = FONT_PARTS.iter().position(|part| *part == name);
+        place.unwrap_or(FONT_PARTS.len())
+    });
+    let inner: String = parts.into_iter().map(|(_, part)| part).collect();
+    let name = tree.name(&tree.root);
+    Ok(format!("<{name}>{inner}</{name}>"))
 }
 
 /// `xml` with `items` at the end of its list `list`, made if there is none, which then holds
@@ -807,6 +890,7 @@ const INDEXED: [u32; 56] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::excel::model::NumberKind;
     use crate::excel::test_files;
 
     fn styles() -> Styles {
@@ -835,7 +919,10 @@ mod tests {
         assert_eq!(look(&styles, 3).format, FormatKind::Number);
         assert_eq!(look(&styles, 4).format, FormatKind::Text);
         assert_eq!(look(&styles, 5).format, FormatKind::Percent);
-        assert_eq!(look(&styles, 99), Look::default());
+        assert_eq!(
+            look(&styles, 99).number_format,
+            look(&styles, 0).number_format
+        );
     }
 
     #[test]
@@ -865,6 +952,53 @@ mod tests {
         }
         assert!(
             xml.contains(&format!("<cellXfs count=\"{}\">", count + 1)),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn a_new_format_is_added_once_under_a_number_of_its_own() {
+        let wanted = |decimals| NumberLook {
+            kind: NumberKind::Number,
+            decimals,
+            currency: None,
+        };
+        let mut styles = styles();
+        assert_eq!(styles.format_like(0, wanted(2)).unwrap(), 2);
+        assert_eq!(
+            styles.format_like(0, wanted(3)).unwrap(),
+            165,
+            "164 is taken"
+        );
+        assert_eq!(styles.format_like(0, wanted(3)).unwrap(), 165);
+        let format = Some(165);
+        let new = styles
+            .variant(
+                0,
+                Wanted {
+                    format,
+                    ..Wanted::default()
+                },
+            )
+            .unwrap();
+        let read = reread(&styles);
+        assert_eq!(look(&read, new).number_format, Some(wanted(3)));
+        assert_eq!(look(&read, 3), look(&styles, 3));
+
+        let bare = "<styleSheet><fonts/><cellXfs><xf/></cellXfs></styleSheet>".to_string();
+        let mut bare = Styles::read(Some(bare), &[]).unwrap();
+        assert_eq!(bare.format_like(0, wanted(5)).unwrap(), 164);
+        bare.variant(
+            0,
+            Wanted {
+                format: Some(164),
+                ..Wanted::default()
+            },
+        )
+        .unwrap();
+        let xml = bare.added_to().unwrap().unwrap();
+        assert!(
+            xml.starts_with("<styleSheet><numFmts count=\"1\">"),
             "{xml}"
         );
     }

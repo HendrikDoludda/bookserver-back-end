@@ -2,15 +2,20 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use super::model::{Currency, NumberKind, NumberLook};
 use ssfmt::{
     date_serial::{date_to_serial, serial_to_date, serial_to_time},
     format_code_from_id, DateSystem, FormatOptions, Locale, NumberFormat,
 };
 
+const TEXT: u32 = 49;
 pub const DATE: u32 = 14;
 pub const DATE_AND_TIME: u32 = 22;
 pub const TIME: u32 = 20;
 pub const TIME_WITH_SECONDS: u32 = 21;
+/// The most decimals the app offers.
+const MAX_DECIMALS: u8 = 10;
+
 pub const PERCENT: u32 = 9;
 pub const PERCENT_WITH_DECIMALS: u32 = 10;
 
@@ -100,6 +105,131 @@ impl Language {
             (Language::German, 22) => "dd.mm.yyyy hh:mm",
             _ => format_code_from_id(id).unwrap_or("General"),
         }
+    }
+}
+
+impl NumberLook {
+    fn of(kind: NumberKind, decimals: u8) -> NumberLook {
+        NumberLook {
+            kind,
+            decimals,
+            currency: None,
+        }
+    }
+
+    /// Its format's code, and its number where every workbook knows it; `None` for one no app
+    /// offers.
+    pub fn code(&self) -> Option<(String, Option<u32>)> {
+        use NumberKind::*;
+        let has_decimals = matches!(self.kind, Number | Thousands | Currency | Percent);
+        let is_fit = match has_decimals {
+            true => self.decimals <= MAX_DECIMALS,
+            false => self.decimals == 0,
+        };
+        if !is_fit || (self.kind == Currency) != self.currency.is_some() {
+            return None;
+        }
+        let zeros = match self.decimals {
+            0 => String::new(),
+            decimals => format!(".{}", "0".repeat(usize::from(decimals))),
+        };
+        let known = |whole, with_two| match self.decimals {
+            0 => Some(whole),
+            2 => Some(with_two),
+            _ => None,
+        };
+        Some(match (self.kind, self.currency) {
+            (Number, _) => (format!("0{zeros}"), known(1, 2)),
+            (Thousands, _) => (format!("#,##0{zeros}"), known(3, 4)),
+            (Percent, _) => (
+                format!("0{zeros}%"),
+                known(self::PERCENT, PERCENT_WITH_DECIMALS),
+            ),
+            (Date, _) => ("mm-dd-yy".to_string(), Some(self::DATE)),
+            (Text, _) => ("@".to_string(), Some(TEXT)),
+            (_, Some(self::Currency::Euro)) => (format!("#,##0{zeros}\\ \"€\""), None),
+            (_, Some(self::Currency::Dollar)) => (format!("\"$\"#,##0{zeros}"), None),
+            (_, Some(self::Currency::Pound)) => (format!("\"£\"#,##0{zeros}"), None),
+            (Standard | Currency, None) => ("General".to_string(), Some(0)),
+        })
+    }
+
+    /// What the format with the number `id` is, or `code` where the file spells it out.
+    pub fn read(id: u32, code: Option<&str>) -> Option<NumberLook> {
+        let Some(code) = code else {
+            return Some(match id {
+                0 => NumberLook::STANDARD,
+                1 => NumberLook::of(NumberKind::Number, 0),
+                2 => NumberLook::of(NumberKind::Number, 2),
+                3 => NumberLook::of(NumberKind::Thousands, 0),
+                4 => NumberLook::of(NumberKind::Thousands, 2),
+                PERCENT => NumberLook::of(NumberKind::Percent, 0),
+                PERCENT_WITH_DECIMALS => NumberLook::of(NumberKind::Percent, 2),
+                DATE => NumberLook::of(NumberKind::Date, 0),
+                TEXT => NumberLook::of(NumberKind::Text, 0),
+                _ => return None,
+            });
+        };
+        if code.eq_ignore_ascii_case("general") {
+            return Some(NumberLook::STANDARD);
+        }
+        if code == "@" {
+            return Some(NumberLook::of(NumberKind::Text, 0));
+        }
+        let decimals_of = |code: &str, whole: &str| -> Option<u8> {
+            let rest = code.strip_prefix(whole)?;
+            if rest.is_empty() {
+                return Some(0);
+            }
+            let zeros = rest.strip_prefix('.')?;
+            let fits = (1..=usize::from(MAX_DECIMALS)).contains(&zeros.len())
+                && zeros.bytes().all(|zero| zero == b'0');
+            fits.then_some(zeros.len() as u8)
+        };
+        if let Some(percent) = code.strip_suffix('%') {
+            let decimals = decimals_of(percent, "0")?;
+            return Some(NumberLook::of(NumberKind::Percent, decimals));
+        }
+        if let Some(decimals) = decimals_of(code, "0") {
+            return Some(NumberLook::of(NumberKind::Number, decimals));
+        }
+        if let Some(decimals) = decimals_of(code, "#,##0") {
+            return Some(NumberLook::of(NumberKind::Thousands, decimals));
+        }
+        // Programs write a currency's sign in many ways: `"€"`, `\\€`, `[$€-407]`.
+        for (sign, currency) in [
+            ('€', Currency::Euro),
+            ('$', Currency::Dollar),
+            ('£', Currency::Pound),
+        ] {
+            let number = code.find("#,##0").and_then(|at| {
+                let rest = &code[at..];
+                let length = rest.find(|c| !"#,0.".contains(c)).unwrap_or(rest.len());
+                Some((
+                    &code[..at],
+                    decimals_of(&rest[..length], "#,##0")?,
+                    &rest[length..],
+                ))
+            });
+            let (before, decimals, after) = number?;
+            let is_sign = |text: &str| {
+                let text = text.trim_matches([' ', '\\', '"']);
+                let named = text
+                    .strip_prefix("[$")
+                    .and_then(|text| text.strip_suffix(']'));
+                let named = named.map(|text| text.split_once('-').map_or(text, |(sign, _)| sign));
+                named.unwrap_or(text).chars().eq([sign])
+            };
+            let is_blank = |text: &str| text.is_empty();
+            if is_sign(before) && is_blank(after) || is_blank(before) && is_sign(after) {
+                return Some(NumberLook {
+                    kind: NumberKind::Currency,
+                    decimals,
+                    currency: Some(currency),
+                });
+            }
+        }
+        None
     }
 }
 
@@ -295,6 +425,63 @@ mod tests {
         ] {
             let expected = (english.to_string(), german.to_string());
             assert_eq!(shown(id, code, number), expected, "{id} {code:?}");
+        }
+    }
+
+    #[test]
+    fn every_format_offered_is_recognized_again_and_shows_as_it_says() {
+        use NumberKind::*;
+        let show = |kind, decimals, currency| {
+            let look = NumberLook {
+                kind,
+                decimals,
+                currency,
+            };
+            let (code, known) = look.code().unwrap();
+            assert_eq!(NumberLook::read(164, Some(&code)).is_some(), kind != Date);
+            if kind != Date {
+                assert_eq!(NumberLook::read(164, Some(&code)), Some(look), "{code}");
+            }
+            if let Some(known) = known {
+                assert_eq!(NumberLook::read(known, None), Some(look));
+                return shown(known, None, 1234.5).1;
+            }
+            shown(164, Some(&code), 1234.5).1
+        };
+        assert_eq!(show(Standard, 0, None), "1234,5");
+        assert_eq!(show(Number, 1, None), "1234,5");
+        assert_eq!(show(Number, 2, None), "1234,50");
+        assert_eq!(show(Thousands, 3, None), "1.234,500");
+        assert_eq!(show(Percent, 1, None), "123450,0%");
+        assert_eq!(show(Date, 0, None), "18.05.1903");
+        assert_eq!(show(Text, 0, None), "1234,5");
+        let euro = Some(self::Currency::Euro);
+        let dollar = Some(self::Currency::Dollar);
+        let pound = Some(self::Currency::Pound);
+        assert_eq!(show(Currency, 2, euro), "1.234,50 €");
+        assert_eq!(show(Currency, 2, dollar), "$1.234,50");
+        assert_eq!(show(Currency, 10, pound), "£1.234,5000000000");
+    }
+
+    #[test]
+    fn a_currency_is_known_however_a_program_writes_it() {
+        for (code, currency) in [
+            ("#,##0.00\\ [$€-407]", Some(Currency::Euro)),
+            ("[$€-2]\\ #,##0.00", Some(Currency::Euro)),
+            ("[$$-409]#,##0.00", Some(Currency::Dollar)),
+            ("\\$#,##0.00", Some(Currency::Dollar)),
+            ("[$£-809]#,##0.00", Some(Currency::Pound)),
+            ("#,##0.00\\ [$CHF-807]", None),
+            ("#,##0.00\\ \"€\";[Red]\\-#,##0.00\\ \"€\"", None),
+            ("\"€\"#,##0.00\"€\"", None),
+            ("€", None),
+            ("#,##0.0#\\ €", None),
+            ("dd.mm.yyyy", None),
+            ("", None),
+        ] {
+            let read = NumberLook::read(164, Some(code));
+            assert_eq!(read.and_then(|look| look.currency), currency, "{code}");
+            assert_eq!(read.is_some(), currency.is_some(), "{code}");
         }
     }
 

@@ -56,32 +56,94 @@ pub struct Change {
     pub vertical: Option<VerticalAlign>,
     pub wrap: Option<bool>,
     pub borders: Option<BorderChange>,
+    pub number_format: Option<NumberLook>,
 }
 
-impl Change {
-    pub fn is_only_borders(&self) -> bool {
-        // Named one by one, so that a new field can't be forgotten here.
-        let Change {
-            sheet: _,
-            cell: _,
-            value: None,
-            bold: None,
-            italic: None,
-            underline: None,
-            strikethrough: None,
-            size: None,
-            color: None,
-            fill: None,
-            align: None,
-            vertical: None,
-            wrap: None,
-            borders: _,
-        } = self
-        else {
-            return false;
-        };
-        true
+/// Everything a save changes in a workbook.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Edits {
+    pub changes: Vec<Change>,
+    #[serde(default)]
+    pub sizes: Vec<SizeChange>,
+    #[serde(default)]
+    pub merges: Vec<MergeChange>,
+}
+
+impl From<Vec<Change>> for Edits {
+    fn from(changes: Vec<Change>) -> Edits {
+        Edits {
+            changes,
+            ..Edits::default()
+        }
     }
+}
+
+/// A size for the rows or the columns from `first` to `last`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct SizeChange {
+    pub sheet: usize,
+    pub line: SheetLine,
+    pub first: u32,
+    pub last: u32,
+    /// A width in characters or a height in points; `None` for the default.
+    pub size: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SheetLine {
+    Rows,
+    Columns,
+}
+
+/// Areas of a sheet, such as `A1:C1`, that become one cell, and merged ones that no longer are.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MergeChange {
+    pub sheet: usize,
+    #[serde(default)]
+    pub merge: Vec<String>,
+    #[serde(default)]
+    pub split: Vec<String>,
+}
+
+/// How a cell's numbers show, of the ways the app offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NumberLook {
+    pub kind: NumberKind,
+    #[serde(default)]
+    pub decimals: u8,
+    /// Of a [`NumberKind::Currency`], and of no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<Currency>,
+}
+
+impl NumberLook {
+    pub const STANDARD: NumberLook = NumberLook {
+        kind: NumberKind::Standard,
+        decimals: 0,
+        currency: None,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberKind {
+    /// As many decimals as the number has.
+    Standard,
+    Number,
+    Thousands,
+    Currency,
+    Percent,
+    Date,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Currency {
+    Euro,
+    Dollar,
+    Pound,
 }
 
 /// The lines to give a cell's sides; what is left out stays.
@@ -169,6 +231,8 @@ pub struct SheetView {
     /// Areas shown as the one cell at their top left, such as `A1:C1`.
     pub merged: Vec<String>,
     pub locked: Vec<Locked>,
+    /// Tables, whose cells can't be merged.
+    pub tables: Vec<String>,
     pub looks: Vec<Look>,
     pub cells: Vec<Cell>,
 }
@@ -209,7 +273,7 @@ pub enum Lock {
     Pivot,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Look {
     pub bold: bool,
     pub italic: bool,
@@ -228,6 +292,29 @@ pub struct Look {
     #[serde(skip_serializing_if = "Borders::is_none")]
     pub borders: Borders,
     pub format: FormatKind,
+    /// `None` for one the app doesn't offer.
+    pub number_format: Option<NumberLook>,
+}
+
+/// That of a cell nobody formatted.
+impl Default for Look {
+    fn default() -> Look {
+        Look {
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            size: None,
+            color: None,
+            fill: None,
+            align: None,
+            vertical: VerticalAlign::default(),
+            wrap: false,
+            borders: Borders::default(),
+            format: FormatKind::default(),
+            number_format: Some(NumberLook::STANDARD),
+        }
+    }
 }
 
 /// The lines at a cell's own sides; the cell beside it may have one at the same place.

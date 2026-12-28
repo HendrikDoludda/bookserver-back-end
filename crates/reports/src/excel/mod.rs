@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod formula;
+pub mod frame;
 pub mod model;
 pub mod outdated;
 pub mod patch;

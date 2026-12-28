@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     io::{Read, Seek},
+    sync::Arc,
 };
 
 use super::{
@@ -10,7 +11,7 @@ use super::{
     formula::Names,
     model::{Cell, Columns, Lock, Locked, Look, Row, SheetName, SheetView, Value},
     shown::{date_of, Format, Language},
-    source::{self, is_true, rich_text, Grid, Spread, Stored},
+    source::{self, is_true, pieces, rich_text, Grid, Spread, Stored},
     styles::{theme_colors, Styles},
     NAMESPACE,
 };
@@ -32,7 +33,13 @@ pub struct Workbook {
     pub styles: Styles,
     pub from_1904: bool,
     pub read_only: Option<ReadOnly>,
-    shared: Vec<String>,
+    shared: Vec<Shared>,
+}
+
+/// A text cells refer to by its number.
+struct Shared {
+    text: String,
+    pieces: Option<Arc<str>>,
 }
 
 pub struct Sheet {
@@ -105,8 +112,13 @@ impl Workbook {
                 let tree = Tree::parse(&texts)?;
                 let texts = tree.children(&tree.root, "si");
                 texts
-                    .map(|text| rich_text(&tree, text))
-                    .collect::<Result<_, _>>()?
+                    .map(|text| {
+                        Ok(Shared {
+                            text: rich_text(&tree, text)?,
+                            pieces: pieces(&tree, text),
+                        })
+                    })
+                    .collect::<Result<_, OfficeError>>()?
             }
             None => Vec::new(),
         };
@@ -158,10 +170,19 @@ impl Workbook {
         Ok(match stored {
             Stored::Shared(number) => {
                 let text = self.shared.get(*number);
-                Stored::Text(text.ok_or(OfficeError::Unreadable)?.clone())
+                Stored::Text(text.ok_or(OfficeError::Unreadable)?.text.clone())
             }
             other => other.clone(),
         })
+    }
+
+    /// What `cell` holds, as [`pieces`] of different looks.
+    pub fn pieces(&self, tree: &Tree, cell: &source::Cell) -> Option<Arc<str>> {
+        match cell.stored {
+            Stored::Shared(number) => self.shared.get(number)?.pieces.clone(),
+            Stored::Text(_) => pieces(tree, tree.child(cell.element, "is")?),
+            _ => None,
+        }
     }
 
     /// The sheet with the number `sheet`; `None` when the app shows none of that number.
@@ -177,7 +198,7 @@ impl Workbook {
         let xml = package.part(part)?.ok_or(OfficeError::Unreadable)?;
         let tree = Tree::parse(&xml)?;
         let grid = Grid::read(&tree)?;
-        let locked = locked(package, part, &grid)?;
+        let Locks { locked, tables } = locked(package, part, &grid)?;
         let mut view = SheetView {
             sheet,
             protected: is_protected(&tree),
@@ -190,6 +211,7 @@ impl Workbook {
                     why,
                 })
                 .collect(),
+            tables: tables.iter().map(Area::to_string).collect(),
             ..SheetView::default()
         };
         read_frame(&tree, &mut view);
@@ -341,12 +363,19 @@ pub fn merged(tree: &Tree) -> Vec<Area> {
         .collect()
 }
 
-/// The areas of the sheet in `part` that aren't edited.
+pub struct Locks {
+    /// What isn't edited.
+    pub locked: Vec<(Area, Lock)>,
+    pub tables: Vec<Area>,
+}
+
+/// The areas of the sheet in `part` that can't be changed in every way.
 pub fn locked<R: Read + Seek>(
     package: &mut Package<R>,
     part: &str,
     grid: &Grid,
-) -> Result<Vec<(Area, Lock)>, OfficeError> {
+) -> Result<Locks, OfficeError> {
+    let mut tables = Vec::new();
     let mut locked: Vec<(Area, Lock)> = grid
         .cells()
         .filter_map(|cell| match cell.formula.as_ref()?.spread {
@@ -370,6 +399,7 @@ pub fn locked<R: Read + Seek>(
         let Some(area) = area_of(&tree.root) else {
             continue;
         };
+        tables.push(area);
         let rows = |name, usual| -> u32 {
             let count = tree.attribute(&tree.root, name);
             count.and_then(|count| count.parse().ok()).unwrap_or(usual)
@@ -390,7 +420,7 @@ pub fn locked<R: Read + Seek>(
             locked.push((totals_area, Lock::Table));
         }
     }
-    Ok(locked)
+    Ok(Locks { locked, tables })
 }
 
 /// The widths of the columns, and what stays in place as the sheet scrolls.
@@ -427,7 +457,7 @@ fn read_frame(tree: &Tree, view: &mut SheetView) {
         .collect();
 }
 
-fn read_row(tree: &Tree, row: &source::Row) -> Option<Row> {
+pub fn read_row(tree: &Tree, row: &source::Row) -> Option<Row> {
     let hidden = is_true(tree.attribute(row.element, "hidden"));
     let height = tree
         .attribute(row.element, "ht")

@@ -1,6 +1,6 @@
 //! A sheet's XML read into its cells, each with where it stands in the original.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use super::{
     address::{Area, Place, MAX_COLUMN, MAX_ROW},
@@ -284,6 +284,12 @@ pub fn rich_text(tree: &Tree, element: &Element) -> Result<String, OfficeError> 
         }
     }
     Ok(unescaped(&text))
+}
+
+/// What stands in a string whose text has pieces of different looks; `None` for one in one piece.
+pub fn pieces(tree: &Tree, element: &Element) -> Option<Arc<str>> {
+    tree.child(element, "r")?;
+    Some(tree.source[element.inner.clone()].into())
 }
 
 /// Excel writes a character XML can't hold as `_x000D_`.

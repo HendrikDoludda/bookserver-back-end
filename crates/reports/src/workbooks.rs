@@ -45,7 +45,7 @@ pub async fn save(
 ) -> Result<WithId<ReportWorkbook>, AppErrors> {
     let EditedWorkbook {
         based_on,
-        changes,
+        edits,
         sheet,
         language,
     } = edited;
@@ -61,7 +61,7 @@ pub async fn save(
             }
             // A sheet that isn't there is refused before anything is written.
             shown_sheet(&workbook, &query)?;
-            let patch = patch::patch(&mut package, &mut workbook, changes)?;
+            let patch = patch::patch(&mut package, &mut workbook, edits)?;
             if !patch.changes.is_empty() {
                 let write = |file: &mut File| package.write(&patch.changes, file);
                 let says = |package: &mut _| patch::says(package, &patch);
@@ -171,7 +171,7 @@ mod tests {
     ) -> Result<ReportWorkbook, AppErrors> {
         let edited = EditedWorkbook {
             based_on,
-            changes: vec![change],
+            edits: vec![change].into(),
             sheet: None,
             language: None,
         };
@@ -371,6 +371,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sizes_merges_and_formats_are_saved_and_an_older_app_strips_none() {
+        let (files, _, id) = costs();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let book = format!("/{id}/workbook");
+        let format = json!({ "kind": "currency", "decimals": 1, "currency": "pound" });
+        let edited = json!({ "based_on": 0,
+            "changes": [{ "sheet": 0, "cell": "A1", "number_format": format }],
+            "sizes": [
+                { "sheet": 0, "line": "columns", "first": 2, "last": 3, "size": 20 },
+                { "sheet": 0, "line": "rows", "first": 4, "last": 4, "size": 30.5 },
+                { "sheet": 0, "line": "rows", "first": 5, "last": 5, "size": null },
+            ],
+            "merges": [{ "sheet": 0, "merge": ["D1:E2"] }] });
+        let (status, saved) = send(&app, &token, "PUT", &book, Some(edited)).await;
+        assert_eq!(status, 200, "{saved}");
+        let expect = |sheet: &Json| {
+            assert_eq!(sheet["merged"], json!(["D1:E2"]));
+            assert_eq!(sheet["tables"], json!([]));
+            assert_eq!(sheet["columns"][0]["width"], 20.0);
+            assert_eq!(
+                sheet["rows"],
+                json!([{ "row": 4, "height": 30.5, "hidden": false }])
+            );
+            let look = sheet["cells"][0]["look"].as_u64().unwrap() as usize;
+            assert_eq!(sheet["looks"][look]["number_format"], format);
+        };
+        expect(&saved["sheet"]);
+        assert_eq!(saved["sheet"]["cells"][0]["shown"], "£1.5");
+
+        let old = json!({ "based_on": saved["revision"], "changes": [
+            { "sheet": 0, "cell": "A1", "value": { "type": "number", "number": 2 } }] });
+        let (_, saved) = send(&app, &token, "PUT", &book, Some(old)).await;
+        expect(&saved["sheet"]);
+
+        for bad in [
+            json!({ "changes": [], "sizes": [{ "sheet": 0, "line": "rows", "first": 1, "last": 1, "size": 500 }] }),
+            json!({ "changes": [], "sizes": [{ "sheet": 9, "line": "rows", "first": 1, "last": 1, "size": 5 }] }),
+            json!({ "changes": [], "merges": [{ "sheet": 0, "merge": ["E2:F2"] }] }),
+            json!({ "changes": [{ "sheet": 0, "cell": "A1", "number_format": { "kind": "odd" } }] }),
+        ] {
+            let mut bad = bad;
+            bad["based_on"] = saved["revision"].clone();
+            let (status, answer) = send(&app, &token, "PUT", &book, Some(bad.clone())).await;
+            assert_eq!(status, 400, "{bad} {answer}");
+        }
+    }
+
+    #[tokio::test]
     async fn looks_are_sent_and_saved_and_an_older_app_strips_none() {
         let (files, _, id) = costs();
         let token = logged_in(&files.temp, "maker", "member");
@@ -398,6 +447,7 @@ mod tests {
         let expected = json!({ "bold": false, "italic": false, "underline": true,
             "strikethrough": true, "size": 14.5, "color": "#0000ff", "fill": "#ffff00",
             "align": "right", "vertical": "center", "wrap": true, "format": "number",
+            "number_format": { "kind": "standard", "decimals": 0 },
             "borders": { "left": { "width": "thin", "color": null },
                 "bottom": { "width": "thick", "color": null } } });
         assert_eq!(look_in(&saved), expected);

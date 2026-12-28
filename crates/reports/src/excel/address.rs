@@ -67,7 +67,7 @@ pub fn column_name(mut column: u32) -> String {
     letters.iter().rev().collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Area {
     pub first: Place,
     pub last: Place,
@@ -96,6 +96,19 @@ impl Area {
     pub fn contains(&self, place: Place) -> bool {
         (self.first.row..=self.last.row).contains(&place.row)
             && (self.first.column..=self.last.column).contains(&place.column)
+    }
+
+    /// Whether all of `other` lies in it.
+    pub fn holds(&self, other: &Area) -> bool {
+        self.contains(other.first) && self.contains(other.last)
+    }
+
+    /// Whether they have a cell in common.
+    pub fn meets(&self, other: &Area) -> bool {
+        self.first.row <= other.last.row
+            && other.first.row <= self.last.row
+            && self.first.column <= other.last.column
+            && other.first.column <= self.last.column
     }
 }
 

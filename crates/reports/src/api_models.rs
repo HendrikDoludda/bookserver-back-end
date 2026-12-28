@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    excel::model::{Change, SheetName, SheetView},
+    excel::model::{Edits, SheetName, SheetView},
     office::ReadOnly,
     powerpoint::model::{Shape, Slide, TextChange},
     report_models::{LogEntry, Op, Report, ReportKind},
@@ -111,7 +111,8 @@ pub struct SheetQuery {
 #[derive(Debug, Deserialize)]
 pub struct EditedWorkbook {
     pub based_on: i64,
-    pub changes: Vec<Change>,
+    #[serde(flatten)]
+    pub edits: Edits,
     pub sheet: Option<usize>,
     pub language: Option<String>,
 }

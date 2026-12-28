@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek},
+    sync::Arc,
 };
 
 use quick_xml::escape::partial_escape;
@@ -11,12 +12,13 @@ use quick_xml::escape::partial_escape;
 use super::{
     address::{Area, Place},
     formula::{self, Names},
-    model::{Change, FormatKind, Lock, Look, Value},
+    frame::{check_sizes, default_width, merged_after, widths, with_merged, with_widths},
+    model::{Change, Edits, FormatKind, Lock, Look, MergeChange, SheetLine, SizeChange, Value},
     outdated::{outdated, Cells, Node},
     shown::{self, serial_of, Language},
-    source::{escaped, Cell, Grid, Spread, Stored},
+    source::{escaped, is_true, Cell, Grid, Spread, Stored},
     styles::Wanted,
-    workbook::{is_protected, locked, merged, Workbook},
+    workbook::{is_protected, locked, merged, read_row, Locks, Workbook},
     STYLES,
 };
 use crate::office::{
@@ -34,20 +36,44 @@ const MAX_CHANGES: usize = 10_000;
 /// What the sheets read to follow the formulas may take together.
 const MAX_READ: usize = 64 * 1024 * 1024;
 
+/// What the texts with pieces of different looks may take together: each cell gets its own copy.
+const MAX_PIECES: usize = 32 * 1024 * 1024;
+
 /// What a cell holds, to compare a file written with what it was meant to say.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Fact {
     formula: Option<String>,
     stored: Stored,
+    /// Its text with the looks of its pieces, as the file has them.
+    pieces: Option<Arc<str>>,
     look: usize,
 }
 
 type Facts = BTreeMap<Place, Fact>;
 
+/// What a sheet says, as far as a save can change it.
+#[derive(Debug, PartialEq)]
+struct Said {
+    cells: Facts,
+    /// By column, and whether it is hidden.
+    widths: Vec<(f64, bool)>,
+    /// Of the rows that aren't like the others.
+    heights: BTreeMap<u32, (Option<f64>, bool)>,
+    merged: HashSet<Area>,
+}
+
+/// What changes around the cells of a sheet.
+#[derive(Default)]
+struct FrameEdit {
+    sizes: Vec<SizeChange>,
+    /// All areas merged from now on; `None` when they stay.
+    merged: Option<Vec<Area>>,
+}
+
 /// The parts that make a workbook hold the changes sent, and what its changed sheets then say.
 pub struct Patch {
     pub changes: Changes,
-    expected: HashMap<usize, Facts>,
+    expected: HashMap<usize, Said>,
     /// How the changed cells look.
     looks: Vec<(usize, Place, Look)>,
 }
@@ -56,7 +82,11 @@ pub struct Patch {
 struct Edit {
     /// `None` to leave what it holds.
     content: Option<Content>,
+    /// The text it keeps, its pieces in their new looks.
+    pieces: Option<String>,
     look: usize,
+    /// Whether its row may need another height.
+    fits: bool,
 }
 
 enum Content {
@@ -64,31 +94,46 @@ enum Content {
     Stored(Stored),
 }
 
+/// The changes sent for one sheet.
+#[derive(Default)]
+struct SheetEdits {
+    cells: BTreeMap<Place, Change>,
+    sizes: Vec<SizeChange>,
+    merges: Vec<MergeChange>,
+}
+
 /// The changes `sent`, made on `workbook`; no parts at all when it is so already.
 pub fn patch<R: Read + Seek>(
     package: &mut Package<R>,
     workbook: &mut Workbook,
-    sent: Vec<Change>,
+    sent: impl Into<Edits>,
 ) -> Result<Patch, OfficeError> {
+    let sent = sent.into();
     let mut patch = Patch {
         changes: Changes::new(),
         expected: HashMap::new(),
         looks: Vec::new(),
     };
-    if sent.len() > MAX_CHANGES {
+    if sent.changes.len() > MAX_CHANGES {
         return Err(OfficeError::Misfit);
     }
-    let mut by_sheet: BTreeMap<usize, BTreeMap<Place, Change>> = BTreeMap::new();
-    for change in sent {
+    let mut by_sheet: BTreeMap<usize, SheetEdits> = BTreeMap::new();
+    for size in sent.sizes {
+        by_sheet.entry(size.sheet).or_default().sizes.push(size);
+    }
+    for merge in sent.merges {
+        by_sheet.entry(merge.sheet).or_default().merges.push(merge);
+    }
+    for change in sent.changes {
         let place = Place::parse(&change.cell).ok_or(OfficeError::Misfit)?;
         let sheet = by_sheet.entry(change.sheet).or_default();
-        if sheet.insert(place, change).is_some() {
+        if sheet.cells.insert(place, change).is_some() {
             return Err(OfficeError::Misfit);
         }
     }
     let types_formula = by_sheet
         .values()
-        .flat_map(BTreeMap::values)
+        .flat_map(|sheet| sheet.cells.values())
         .any(|change| matches!(change.value, Some(Value::Formula { .. })));
     let names = match types_formula {
         true => workbook.names(package)?,
@@ -99,28 +144,53 @@ pub fn patch<R: Read + Seek>(
     };
 
     let mut edits: HashMap<usize, BTreeMap<Place, Edit>> = HashMap::new();
+    let mut frames: HashMap<usize, FrameEdit> = HashMap::new();
     let mut formulas_changed = false;
-    for (number, changes) in by_sheet {
+    let mut pieces_length = 0;
+    for (number, sent) in by_sheet {
         let part = workbook.sheets.get(number).and_then(|sheet| sheet.shown());
         let part = part.ok_or(OfficeError::Misfit)?.to_string();
         let xml = package.part(&part)?.ok_or(OfficeError::Unreadable)?;
         let tree = Tree::parse(&xml)?;
         let grid = Grid::read(&tree)?;
-        let locked = locked(package, &part, &grid)?;
-        let covered = merged(&tree);
+        if is_protected(&tree) {
+            return Err(OfficeError::Misfit);
+        }
+        let Locks { locked, tables } = locked(package, &part, &grid)?;
+        let mut changes = sent.cells;
+        let mut areas = merged(&tree);
+        let mut frame = FrameEdit::default();
+        if !sent.merges.is_empty() {
+            let blocked: Vec<Area> = locked.iter().map(|(area, _)| *area).chain(tables).collect();
+            let (all, new) = merged_after(&areas, &sent.merges, &blocked)?;
+            // What a merged area covers would be lost from sight, yet still count in formulas.
+            for cell in grid.cells() {
+                let holds = cell.formula.is_some() || cell.stored != Stored::Nothing;
+                let is_covered =
+                    |area: &Area| area.contains(cell.place) && area.first != cell.place;
+                if holds && new.iter().any(is_covered) {
+                    let change = changes.entry(cell.place).or_default();
+                    change.value.get_or_insert(Value::Empty);
+                }
+            }
+            areas = all;
+            frame.merged = Some(areas.clone());
+        }
+        check_sizes(&sent.sizes)?;
+        frame.sizes = sent.sizes;
+        if frame.merged.is_some() || !frame.sizes.is_empty() {
+            frames.insert(number, frame);
+        }
         // A locked cell may still look different, but a pivot table is drawn anew by Excel. The
         // cells under a merged one hold the lines at its right and bottom.
         let is_locked = |place, change: &Change| {
             locked.iter().any(|(area, why)| {
                 area.contains(place) && (change.value.is_some() || *why == Lock::Pivot)
-            }) || !change.is_only_borders()
-                && covered
+            }) || !matches!(change.value, None | Some(Value::Empty))
+                && areas
                     .iter()
                     .any(|area| area.contains(place) && area.first != place)
         };
-        if is_protected(&tree) {
-            return Err(OfficeError::Misfit);
-        }
         let columns = column_looks(&tree);
         for (place, change) in changes {
             if is_locked(place, &change) {
@@ -128,9 +198,13 @@ pub fn patch<R: Read + Seek>(
             }
             let old = grid.cell(place);
             let base = look_at(&grid, &columns, place);
-            let edit = edit_of(workbook, &names, old, base, &change)?;
+            let edit = edit_of(workbook, (&tree, &names), old, base, &change)?;
+            pieces_length += edit.pieces.as_ref().map_or(0, String::len);
+            if pieces_length > MAX_PIECES {
+                return Err(OfficeError::TooLarge);
+            }
             let is_same = edit.look == old.map_or(base, |old| old.look.unwrap_or(0));
-            if edit.content.is_none() && is_same {
+            if edit.content.is_none() && edit.pieces.is_none() && is_same {
                 continue;
             }
             formulas_changed |= edit.content.as_ref().is_some_and(|content| {
@@ -142,24 +216,26 @@ pub fn patch<R: Read + Seek>(
             edits.entry(number).or_default().insert(place, edit);
         }
     }
-    if edits.is_empty() {
+    if edits.is_empty() && frames.is_empty() {
         return Ok(patch);
     }
 
     let stale = follow(package, workbook, &edits)?;
-    let touched: HashSet<usize> = edits.keys().chain(stale.keys()).copied().collect();
-    let none = (BTreeMap::new(), Cells::default());
+    let touched = edits.keys().chain(stale.keys()).chain(frames.keys());
+    let touched: HashSet<usize> = touched.copied().collect();
+    let none = (BTreeMap::new(), Cells::default(), FrameEdit::default());
     for number in touched {
         let part = workbook.sheets[number].part.clone();
         let part = part.ok_or(OfficeError::Unreadable)?;
         let xml = package.part(&part)?.ok_or(OfficeError::Unreadable)?;
         let edits = edits.get(&number).unwrap_or(&none.0);
         let stale = stale.get(&number).unwrap_or(&none.1);
-        let (xml, facts) = patch_sheet(workbook, xml, edits, stale)?;
+        let frame = frames.get(&number).unwrap_or(&none.2);
+        let (xml, said) = patch_sheet(workbook, xml, edits, stale, frame)?;
         if let Some(xml) = xml {
             patch.changes.insert(part, xml);
         }
-        patch.expected.insert(number, facts);
+        patch.expected.insert(number, said);
     }
     if let Some(xml) = workbook.styles.added_to()? {
         match package.name_of(STYLES)? {
@@ -191,10 +267,10 @@ pub fn says<R: Read + Seek>(package: &mut Package<R>, patch: &Patch) -> Result<b
         let xml = package.part(&part.ok_or(OfficeError::Unreadable)?)?;
         let xml = xml.ok_or(OfficeError::Unreadable)?;
         let tree = Tree::parse(&xml)?;
-        read.insert(*number, facts(&workbook, &Grid::read(&tree)?)?);
+        read.insert(*number, said(&workbook, &tree, &Grid::read(&tree)?)?);
     }
     let looks_right = patch.looks.iter().all(|(sheet, place, look)| {
-        let fact = read.get(sheet).and_then(|facts| facts.get(place));
+        let fact = read.get(sheet).and_then(|said| said.cells.get(place));
         fact.is_none_or(|fact| look_of(&workbook, fact.look) == *look)
     });
     Ok(looks_right && read == patch.expected)
@@ -208,13 +284,51 @@ fn look_of(workbook: &Workbook, look: usize) -> Look {
     )
 }
 
+fn said(workbook: &Workbook, tree: &Tree, grid: &Grid) -> Result<Said, OfficeError> {
+    let heights = grid.rows.iter().filter_map(|row| read_row(tree, row));
+    Ok(Said {
+        cells: facts(workbook, tree, grid)?,
+        widths: widths(tree),
+        heights: heights
+            .map(|row| (row.row, (row.height, row.hidden)))
+            .collect(),
+        merged: merged(tree).into_iter().collect(),
+    })
+}
+
+impl Said {
+    /// Takes on what `frame` changes.
+    fn change(&mut self, frame: &FrameEdit, usual_width: f64) {
+        for change in &frame.sizes {
+            for number in change.first..=change.last {
+                match change.line {
+                    SheetLine::Columns => {
+                        let width = &mut self.widths[number as usize - 1].0;
+                        *width = change.size.unwrap_or(usual_width);
+                    }
+                    SheetLine::Rows => {
+                        let hidden = self.heights.get(&number).is_some_and(|row| row.1);
+                        self.heights.insert(number, (change.size, hidden));
+                    }
+                }
+            }
+        }
+        self.heights
+            .retain(|_, (height, hidden)| height.is_some() || *hidden);
+        if let Some(merged) = &frame.merged {
+            self.merged = merged.iter().copied().collect();
+        }
+    }
+}
+
 /// What the cells of `grid` hold; those that hold nothing and look plain are left out.
-fn facts(workbook: &Workbook, grid: &Grid) -> Result<Facts, OfficeError> {
+fn facts(workbook: &Workbook, tree: &Tree, grid: &Grid) -> Result<Facts, OfficeError> {
     let mut facts = Facts::new();
     for cell in grid.cells() {
         let fact = Fact {
             formula: cell.formula.as_ref().map(|formula| formula.text.clone()),
             stored: workbook.resolved(&cell.stored)?,
+            pieces: workbook.pieces(tree, cell),
             look: cell.look.unwrap_or(0),
         };
         if !fact.is_nothing() {
@@ -258,12 +372,13 @@ fn look_at(grid: &Grid, columns: &[(u32, u32, usize)], place: Place) -> usize {
 
 fn edit_of(
     workbook: &mut Workbook,
-    names: &Names,
+    (tree, names): (&Tree, &Names),
     old: Option<&Cell>,
     base: usize,
     change: &Change,
 ) -> Result<Edit, OfficeError> {
-    let kind = look_of(workbook, base).format;
+    let old_look = look_of(workbook, base);
+    let kind = old_look.format;
     let half_points = match change.size.map(|size| size * 2.0) {
         // Excel's own limits.
         Some(halves) if !(2.0..=818.0).contains(&halves) || halves.fract() != 0.0 => {
@@ -346,9 +461,28 @@ fn edit_of(
         (Some(Content::Stored(Stored::Nothing)), None) => None,
         (content, _) => content,
     };
+    if let Some(format) = change.number_format {
+        wanted.format = Some(workbook.styles.format_like(base, format)?);
+    }
+    let pieces = match old.filter(|_| content.is_none() && wanted.changes_font()) {
+        Some(old) => workbook.pieces(tree, old),
+        None => None,
+    };
+    let pieces = match pieces {
+        Some(pieces) => {
+            let new = workbook.styles.pieces_like(&pieces, &wanted)?;
+            Some(new).filter(|new| **new != *pieces)
+        }
+        None => None,
+    };
+    let look = workbook.styles.variant(base, wanted)?;
+    let new_look = look_of(workbook, look);
     Ok(Edit {
+        fits: (new_look.size, new_look.wrap) != (old_look.size, old_look.wrap)
+            || new_look.wrap && (content.is_some() || pieces.is_some()),
         content,
-        look: workbook.styles.variant(base, wanted)?,
+        pieces,
+        look,
     })
 }
 
@@ -407,18 +541,36 @@ fn follow<R: Read + Seek>(
     Ok(outdated(&names, &nodes, changed))
 }
 
-/// The sheet `xml` with `edits` and without the results in `stale`, `None` when it stays as it is,
+/// What becomes of a row: its cells, by column, each `None` for one that goes, and its height.
+#[derive(Default)]
+struct RowEdit {
+    cells: BTreeMap<u32, Option<String>>,
+    height: Option<Height>,
+}
+
+enum Height {
+    Points(f64),
+    Usual,
+    /// Worked out anew by Excel, unless a user set it.
+    Fitting,
+}
+
+/// The sheet `xml` with `edits` and `frame`, and without the results in `stale`, `None` when it stays as it is,
 /// and what it then says.
 fn patch_sheet(
     workbook: &Workbook,
     xml: String,
     edits: &BTreeMap<Place, Edit>,
     stale: &Cells,
-) -> Result<(Option<String>, Facts), OfficeError> {
-    let xml = with_addresses(xml)?;
+    frame: &FrameEdit,
+) -> Result<(Option<String>, Said), OfficeError> {
+    let original = xml;
+    let xml = with_addresses(original.clone())?;
     let tree = Tree::parse(&xml)?;
     let grid = Grid::read(&tree)?;
-    let mut facts = facts(workbook, &grid)?;
+    let mut said = said(workbook, &tree, &grid)?;
+    said.change(frame, default_width(&tree));
+    let facts = &mut said.cells;
 
     // Groups whose first cell gets something else: the others then need the formula themselves.
     let broken: HashSet<usize> = grid
@@ -432,11 +584,20 @@ fn patch_sheet(
         })
         .collect();
     let mut arrays: Vec<Area> = Vec::new();
-    // By row, then by column: the new cell, or `None` for one that goes.
-    let mut rows: BTreeMap<u32, BTreeMap<u32, Option<String>>> = BTreeMap::new();
+    let mut rows: BTreeMap<u32, RowEdit> = BTreeMap::new();
+    for (place, _) in edits.iter().filter(|(_, edit)| edit.fits) {
+        rows.entry(place.row).or_default().height = Some(Height::Fitting);
+    }
+    for change in frame.sizes.iter().filter(|c| c.line == SheetLine::Rows) {
+        for row in change.first..=change.last {
+            let height = change.size.map_or(Height::Usual, Height::Points);
+            rows.entry(row).or_default().height = Some(height);
+        }
+    }
     let mut put = |place: Place, cell: Option<String>| {
         rows.entry(place.row)
             .or_default()
+            .cells
             .insert(place.column, cell);
     };
     for cell in grid.cells() {
@@ -445,6 +606,7 @@ fn patch_sheet(
             continue;
         }
         let look = edit.map(|edit| edit.look);
+        let pieces = edit.and_then(|edit| edit.pieces.as_deref());
         let spread = cell.formula.as_ref().map(|formula| formula.spread);
         if let Some(Spread::Over(area)) = spread {
             arrays.push(area);
@@ -458,13 +620,21 @@ fn patch_sheet(
         }
         put(
             cell.place,
-            Some(rewritten(&tree, cell, (is_stale, loses_group), look)?),
+            Some(rewritten(
+                &tree,
+                cell,
+                (is_stale, loses_group),
+                (look, pieces),
+            )?),
         );
         if let Some(mut fact) = facts.remove(&cell.place) {
             if is_stale {
                 fact.stored = Stored::Nothing;
             }
             fact.look = look.unwrap_or(fact.look);
+            if let Some(pieces) = pieces {
+                fact.pieces = Some(pieces.into());
+            }
             if !fact.is_nothing() {
                 facts.insert(cell.place, fact);
             }
@@ -495,20 +665,24 @@ fn patch_sheet(
             facts.insert(*place, fact);
         }
     }
-    if rows.is_empty() {
-        return Ok((None, facts));
+    let mut patched = match rows.is_empty() {
+        true => original.clone(),
+        false => with_dimension(with_rows(&tree, &grid, &rows)?, edits)?,
+    };
+    patched = with_widths(patched, &frame.sizes)?;
+    if let Some(merged) = &frame.merged {
+        patched = with_merged(&patched, merged)?;
     }
-    let patched = with_rows(&tree, &grid, &rows)?;
-    let patched = with_dimension(patched, edits)?;
-    Ok((Some(patched), facts))
+    Ok((Some(patched).filter(|new| *new != original), said))
 }
 
-/// `cell` without its result, or with the formula it shared written out, and with another look.
+/// `cell` without its result, or with the formula it shared written out, and with another look,
+/// also of the pieces of its text.
 fn rewritten(
     tree: &Tree,
     cell: &Cell,
     (is_stale, loses_group): (bool, bool),
-    look: Option<usize>,
+    (look, pieces): (Option<usize>, Option<&str>),
 ) -> Result<String, OfficeError> {
     let mut start = tree.start_tag(cell.element).to_string();
     if is_stale {
@@ -518,10 +692,16 @@ fn rewritten(
     if let Some(look) = look {
         start = with_attribute(&start, "s", Some(&look.to_string()))?;
     }
+    if pieces.is_some() {
+        start = with_attribute(&start, "t", Some("inlineStr"))?;
+    }
     let mut written = start;
     for child in &cell.element.children {
         match (tree.name(child), &cell.formula) {
             ("v" | "is", _) if is_stale => {}
+            ("v" | "is", _) if pieces.is_some() => {
+                written += &format!("<is>{}</is>", pieces.unwrap_or_default());
+            }
             ("f", Some(formula)) if loses_group => {
                 written += &format!("<f>{}</f>", partial_escape(formula.text.as_str()));
             }
@@ -572,13 +752,13 @@ fn number_text(number: f64) -> String {
 fn with_rows(
     tree: &Tree,
     grid: &Grid,
-    rows: &BTreeMap<u32, BTreeMap<u32, Option<String>>>,
+    rows: &BTreeMap<u32, RowEdit>,
 ) -> Result<String, OfficeError> {
     let source = tree.source;
     let mut data = String::with_capacity(grid.data.inner.len() + 1024);
     let mut from = grid.data.inner.start;
     let mut old_rows = grid.rows.iter().peekable();
-    for (number, cells) in rows {
+    for (number, RowEdit { cells, height }) in rows {
         while old_rows.next_if(|row| row.number < *number).is_some() {}
         match old_rows.next_if(|row| row.number == *number) {
             Some(row) => {
@@ -589,6 +769,17 @@ fn with_rows(
                 if cells.keys().any(is_new) {
                     // How far the row reaches: a hint, and wrong once a cell is added.
                     start = with_attribute(&start, "spans", None)?;
+                }
+                let is_set = is_true(tree.attribute(row.element, "customHeight"));
+                let own = match height {
+                    Some(Height::Points(points)) => Some((Some(points.to_string()), Some("1"))),
+                    Some(Height::Usual) => Some((None, None)),
+                    Some(Height::Fitting) if !is_set => Some((None, None)),
+                    _ => None,
+                };
+                if let Some((points, custom)) = own {
+                    start = with_attribute(&start, "ht", points.as_deref())?;
+                    start = with_attribute(&start, "customHeight", custom)?;
                 }
                 data += start.trim_end_matches("/>").trim_end_matches('>');
                 data.push('>');
@@ -614,14 +805,20 @@ fn with_rows(
             }
             None => {
                 let cells: String = cells.values().filter_map(|cell| cell.as_deref()).collect();
-                if cells.is_empty() {
+                let height = match height {
+                    Some(Height::Points(points)) => {
+                        format!(" ht=\"{points}\" customHeight=\"1\"")
+                    }
+                    _ => String::new(),
+                };
+                if cells.is_empty() && height.is_empty() {
                     continue;
                 }
                 let next = old_rows.peek();
                 let at = next.map_or(grid.data.inner.end, |row| row.element.range.start);
                 data += &source[from..at.max(from)];
                 from = at.max(from);
-                data += &format!("<row r=\"{number}\">{cells}</row>");
+                data += &format!("<row r=\"{number}\"{height}>{cells}</row>");
             }
         }
     }
@@ -723,8 +920,8 @@ mod tests {
     use super::*;
     use crate::excel::{
         model::{
-            Align, AlignChoice, BorderChange, Borders, LineChoice, LineWidth, Paint, SheetView,
-            VerticalAlign,
+            Align, AlignChoice, BorderChange, Borders, Currency, LineChoice, LineWidth, NumberKind,
+            NumberLook, Paint, SheetView, VerticalAlign,
         },
         test_files::{
             cleared, date, formula as typed, number, opened, part, sheet_xml, text, view, workbook,
@@ -950,6 +1147,10 @@ mod tests {
                 align: Some(Align::Center),
                 vertical: VerticalAlign::Top,
                 wrap: true,
+                number_format: match name {
+                    "A2" | "F1" => Some(euros(2)),
+                    _ => Look::default().number_format,
+                },
                 ..Look::default()
             };
             assert_eq!(*look, expected, "{name}");
@@ -986,7 +1187,7 @@ mod tests {
             assert_eq!(refused(&file, number(name, 7.0)), misfit, "{name}");
             assert_eq!(refused(&file, cleared(name)), misfit, "{name}");
         }
-        for name in ["A9", "B10", "F1"] {
+        for name in ["A9", "B10"] {
             assert_eq!(refused(&file, dressed(name, None)), misfit, "{name}");
         }
         let names = ["A1", "A3", "C5", "C6", "E1"];
@@ -1088,20 +1289,17 @@ mod tests {
         let line = || lined("E2", "r", LineChoice::Thin);
         for more in [
             number("E2", 1.0),
-            cleared("E2"),
+            text("D2", "x"),
+            typed("E1", "A1"),
             Change {
-                bold: Some(true),
+                value: Some(Value::Bool { bool: true }),
                 ..line()
             },
-            Change {
-                fill: Some(Paint::None),
-                ..line()
-            },
-            dressed("E2", None),
         ] {
             let shown = format!("{more:?}");
             assert_eq!(refused(&file, more), Some(OfficeError::Misfit), "{shown}");
         }
+        assert!(written(&file, vec![cleared("E2"), dressed("D2", None)]).is_ok());
         let locked = sheet_xml("", ONE, "<sheetProtection sheet=\"1\"/>");
         let locked = workbook_with(&[(SHEET, &locked)]);
         assert_eq!(refused(&locked, line()), Some(OfficeError::Misfit));
@@ -1454,13 +1652,420 @@ mod tests {
                             top: None,
                             bottom: lines[random(4) as usize],
                         });
+                        change.number_format = match random(4) {
+                            0 => Some(NumberLook {
+                                kind: NumberKind::Percent,
+                                decimals: random(4) as u8,
+                                currency: None,
+                            }),
+                            1 => Some(euros(random(4) as u8)),
+                            _ => None,
+                        };
                         (format!("{} {name}", change.sheet), change)
                     })
                     .collect();
+                let mut edits: Edits = changes.into_values().collect::<Vec<_>>().into();
+                let lines = [SheetLine::Rows, SheetLine::Columns];
+                let first = random(8) as u32 + 1;
+                edits.sizes.push(SizeChange {
+                    sheet: 0,
+                    line: lines[random(2) as usize],
+                    first,
+                    last: first + random(3) as u32,
+                    size: [None, Some(33.25)][random(2) as usize],
+                });
+                let had = &view(&file, 3, Language::English).merged;
+                edits.merges.push(match had.is_empty() {
+                    true => merge(3, &["B2:C4"], &[]),
+                    false => merge(3, &[], &["B2:C4"]),
+                });
+                let is_covered = |change: &Change| {
+                    let area = Area::parse("B2:C4").unwrap();
+                    let place = Place::parse(&change.cell).unwrap();
+                    change.sheet == 3 && area.contains(place) && change.cell != "B2"
+                };
+                if had.is_empty() {
+                    edits.changes.retain(|change| !is_covered(change));
+                }
                 // `written` compares.
-                file = written(&file, changes.into_values().collect()).unwrap();
+                file = written(&file, edits).unwrap();
             }
         }
+    }
+
+    const PIECES: &str = "<si><t>Größe</t></si><si><r><t xml:space=\"preserve\">Total </t></r><r><rPr>\
+        <b/><sz val=\"9\"/><color theme=\"4\"/><rFont val=\"Arial\"/><family val=\"2\"/></rPr><t>now</t></r></si>";
+
+    /// A1 and B1 with the same text in two pieces, C1 with one of its own.
+    fn in_pieces() -> Vec<u8> {
+        let rows = "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\" t=\"s\"><v>1</v></c>\
+            <c r=\"C1\" t=\"inlineStr\"><is><r><rPr><i/></rPr><t>in</t></r><r><t>line</t></r></is></c></row>";
+        workbook_with(&[
+            (SHEET, &sheet_xml("", rows, "")),
+            ("xl/sharedStrings.xml", &format!("<sst>{PIECES}</sst>")),
+        ])
+    }
+
+    #[test]
+    fn a_new_look_reaches_the_pieces_of_a_text_but_not_other_cells() {
+        let before = in_pieces();
+        let look = Change {
+            value: None,
+            bold: Some(false),
+            underline: Some(true),
+            color: Some(Paint::Rgb(0xff0000)),
+            ..number("A1", 0.0)
+        };
+        let file = written(&before, vec![look]).unwrap();
+        let rows = rows_of(&file);
+        assert!(
+            rows.contains(
+                "t=\"inlineStr\" s=\"6\"><is><r><t xml:space=\"preserve\">Total </t></r><r><rPr><u/>\
+                 <sz val=\"9\"/><color rgb=\"FFFF0000\"/><rFont val=\"Arial\"/><family val=\"2\"/></rPr>\
+                 <t>now</t></r></is></c>"
+            ),
+            "{rows}"
+        );
+        assert!(rows.contains("<c r=\"B1\" t=\"s\"><v>1</v></c>"));
+        let shared = "xl/sharedStrings.xml";
+        assert_eq!(part(&file, shared), part(&before, shared));
+        let view = view(&file, 0, Language::German);
+        let total = Value::Text {
+            text: "Total now".to_string(),
+        };
+        assert_eq!(cell(&view, "A1").value, total);
+
+        let bold = Change {
+            value: None,
+            bold: Some(true),
+            ..number("C1", 0.0)
+        };
+        let rows = rows_of(&written(&before, vec![bold]).unwrap());
+        assert!(
+            rows.contains("<is><r><rPr><b/><i/></rPr><t>in</t></r><r><t>line</t></r></is>"),
+            "{rows}"
+        );
+    }
+
+    #[test]
+    fn pieces_stay_with_a_look_they_dont_have_and_go_with_a_new_text() {
+        let filled = Change {
+            value: None,
+            fill: Some(Paint::Rgb(0xffff00)),
+            wrap: Some(true),
+            ..number("A1", 0.0)
+        };
+        let rows = rows_of(&written(&in_pieces(), vec![filled]).unwrap());
+        assert!(rows.contains("t=\"s\" s=\"6\"><v>1</v>"), "{rows}");
+        let typed = Change {
+            bold: Some(true),
+            ..text("A1", "New")
+        };
+        let rows = rows_of(&written(&in_pieces(), vec![typed]).unwrap());
+        assert!(rows.contains("<is><t xml:space=\"preserve\">New</t></is>"));
+        // Only its pieces differ: the cell itself is not bold already.
+        let plain = Change {
+            value: None,
+            bold: Some(false),
+            ..number("A1", 0.0)
+        };
+        let rows = rows_of(&written(&in_pieces(), vec![plain]).unwrap());
+        assert!(rows.contains("<rPr><sz val=\"9\"/>"), "{rows}");
+    }
+
+    #[test]
+    fn pieces_that_look_wrong_are_noticed_and_too_many_are_refused() {
+        let red = |rgb| Change {
+            value: None,
+            color: Some(Paint::Rgb(rgb)),
+            ..number("A1", 0.0)
+        };
+        let before = in_pieces();
+        let (mut package, mut book) = opened(&before).unwrap();
+        let patch = patch(&mut package, &mut book, vec![red(0xff0000)]).unwrap();
+        let mut file = String::from_utf8(patch.changes[SHEET].clone().into()).unwrap();
+        file = file.replacen("FFFF0000", "FFFE0000", 1);
+        let wrong = workbook_with(&[
+            (SHEET, &file),
+            (
+                "xl/styles.xml",
+                std::str::from_utf8(&part(
+                    &written(&before, vec![red(0xff0000)]).unwrap(),
+                    "xl/styles.xml",
+                ))
+                .unwrap(),
+            ),
+            ("xl/sharedStrings.xml", &format!("<sst>{PIECES}</sst>")),
+        ]);
+        assert!(!says(&mut opened(&wrong).unwrap().0, &patch).unwrap());
+
+        let long = format!(
+            "<sst><si><r><rPr><i/></rPr><t>{}</t></r></si></sst>",
+            "x".repeat(20_000)
+        );
+        let cells: String = (1..=2_000)
+            .map(|row| format!("<row r=\"{row}\"><c r=\"A{row}\" t=\"s\"><v>0</v></c></row>"))
+            .collect();
+        let file = workbook_with(&[
+            (SHEET, &sheet_xml("", &cells, "")),
+            ("xl/sharedStrings.xml", &long),
+        ]);
+        let all = (1..=2_000).map(|row| Change {
+            cell: format!("A{row}"),
+            ..red(0)
+        });
+        let refused = written(&file, all.collect::<Vec<_>>()).err();
+        assert_eq!(refused, Some(OfficeError::TooLarge));
+    }
+
+    fn euros(decimals: u8) -> NumberLook {
+        NumberLook {
+            kind: NumberKind::Currency,
+            decimals,
+            currency: Some(Currency::Euro),
+        }
+    }
+
+    #[test]
+    fn number_formats_are_set_and_win_over_what_is_typed() {
+        let formatted = |change: Change, kind, decimals| Change {
+            number_format: Some(NumberLook {
+                kind,
+                decimals,
+                currency: None,
+            }),
+            ..change
+        };
+        let kept = |name| Change {
+            value: None,
+            ..number(name, 0.0)
+        };
+        let rows = "<row r=\"1\"><c r=\"A1\"><v>1234.5</v></c><c r=\"B1\" s=\"2\"><v>46380</v></c>\
+            <c r=\"C1\" s=\"3\"><v>2</v></c><c r=\"D1\" s=\"3\"><v>2</v></c><c r=\"E1\"><v>0.5</v></c></row>";
+        let changes = vec![
+            formatted(kept("A1"), NumberKind::Thousands, 3),
+            formatted(kept("B1"), NumberKind::Standard, 0),
+            Change {
+                number_format: Some(euros(0)),
+                ..kept("C1")
+            },
+            Change {
+                number_format: Some(euros(2)),
+                ..kept("D1")
+            },
+            formatted(kept("E1"), NumberKind::Percent, 0),
+            formatted(date("F1", "2026-12-24"), NumberKind::Number, 0),
+            formatted(number("G1", 46_380.0), NumberKind::Date, 0),
+        ];
+        let file = written(&workbook(rows), changes).unwrap();
+        let view = view(&file, 0, Language::German);
+        let shown = ["A1", "B1", "C1", "D1", "E1", "F1", "G1"]
+            .map(|name| cell(&view, name).shown.clone().unwrap());
+        assert_eq!(
+            shown,
+            [
+                "1.234,500",
+                "46380",
+                "2 €",
+                "2,00 €",
+                "50%",
+                "46380",
+                "24.12.2026"
+            ]
+        );
+        assert!(
+            rows_of(&file).contains("<c r=\"D1\" s=\"3\">"),
+            "as wanted already"
+        );
+        for unfit in [
+            formatted(kept("A1"), NumberKind::Number, 11),
+            formatted(kept("A1"), NumberKind::Date, 1),
+            formatted(kept("A1"), NumberKind::Currency, 2),
+            Change {
+                number_format: Some(NumberLook {
+                    kind: NumberKind::Number,
+                    ..euros(1)
+                }),
+                ..kept("A1")
+            },
+        ] {
+            assert_eq!(refused(&workbook(rows), unfit), Some(OfficeError::Misfit));
+        }
+    }
+
+    fn size(line: SheetLine, first: u32, last: u32, size: Option<f64>) -> SizeChange {
+        SizeChange {
+            sheet: 0,
+            line,
+            first,
+            last,
+            size,
+        }
+    }
+
+    fn sized(sizes: &[SizeChange]) -> Edits {
+        Edits {
+            sizes: sizes.to_vec(),
+            ..Edits::default()
+        }
+    }
+
+    #[test]
+    fn rows_and_columns_get_sizes_and_lose_them() {
+        let file = workbook(
+            "<row r=\"2\" ht=\"20\" customHeight=\"1\" hidden=\"1\"><c r=\"A2\"><v>1</v></c></row>",
+        );
+        let edits = sized(&[
+            size(SheetLine::Rows, 2, 3, Some(30.5)),
+            size(SheetLine::Columns, 2, 3, Some(12.25)),
+        ]);
+        let file = written(&file, edits).unwrap();
+        assert_eq!(
+            rows_of(&file),
+            "<row r=\"2\" ht=\"30.5\" customHeight=\"1\" hidden=\"1\"><c r=\"A2\"><v>1</v></c></row>\
+             <row r=\"3\" ht=\"30.5\" customHeight=\"1\"></row>"
+        );
+        let shown = view(&file, 0, Language::German);
+        let heights: Vec<_> = shown.rows.iter().map(|row| (row.row, row.height)).collect();
+        assert_eq!(heights, [(2, Some(30.5)), (3, Some(30.5))]);
+        assert_eq!((shown.columns[0].first, shown.columns[0].last), (2, 3));
+        assert_eq!(shown.columns[0].width, Some(12.25));
+        assert!(
+            part(&file, "xl/calcChain.xml").len() > 1,
+            "no formula changed"
+        );
+
+        let edits = sized(&[
+            size(SheetLine::Rows, 1, 9, None),
+            size(SheetLine::Columns, 1, 9, None),
+        ]);
+        let file = written(&file, edits).unwrap();
+        assert!(!sheet_of(&file, SHEET).contains("cols"));
+        let shown = view(&file, 0, Language::German);
+        let heights: Vec<_> = shown.rows.iter().map(|row| (row.row, row.height)).collect();
+        assert_eq!(heights, [(2, None)], "still hidden");
+        let zero = sized(&[size(SheetLine::Rows, 1, 1, Some(0.0))]);
+        assert_eq!(written(&file, zero).err(), Some(OfficeError::Misfit));
+        let locked = sheet_xml("", ONE, "<sheetProtection sheet=\"1\"/>");
+        let wide = sized(&[size(SheetLine::Columns, 1, 1, Some(9.0))]);
+        let refused = written(&workbook_with(&[(SHEET, &locked)]), wide.clone()).err();
+        assert_eq!(refused, Some(OfficeError::Misfit));
+
+        let (mut package, mut book) = opened(&file).unwrap();
+        let patch = patch(&mut package, &mut book, wide.clone()).unwrap();
+        assert!(!says(&mut opened(&file).unwrap().0, &patch).unwrap());
+        let right = written(&file, wide).unwrap();
+        assert!(says(&mut opened(&right).unwrap().0, &patch).unwrap());
+    }
+
+    #[test]
+    fn a_row_fits_a_larger_or_wrapped_text_again_unless_its_height_was_set() {
+        let rows = |more: &str| {
+            format!("<row r=\"1\" ht=\"15\"{more}><c r=\"A1\" t=\"s\"><v>0</v></c></row>")
+        };
+        let plain = |change: Change| Change {
+            value: None,
+            ..change
+        };
+        let base = number("A1", 0.0);
+        let larger = Change {
+            size: Some(20.0),
+            ..plain(base.clone())
+        };
+        let wrapped = Change {
+            wrap: Some(true),
+            ..text("A1", "long")
+        };
+        for change in [larger.clone(), wrapped] {
+            assert!(!after(&rows(""), vec![change.clone()]).contains("ht="));
+            let set = after(&rows(" customHeight=\"1\""), vec![change]);
+            assert!(set.contains("ht=\"15\" customHeight=\"1\""), "{set}");
+        }
+        let bold = Change {
+            bold: Some(true),
+            ..plain(base)
+        };
+        for change in [bold, text("A1", "long")] {
+            assert!(after(&rows(""), vec![change]).contains("ht=\"15\""));
+        }
+        let mut both = sized(&[size(SheetLine::Rows, 1, 1, Some(40.0))]);
+        both.changes.push(larger);
+        let file = written(&workbook(&rows("")), both).unwrap();
+        assert!(rows_of(&file).contains("ht=\"40\" customHeight=\"1\""));
+    }
+
+    fn merge(sheet: usize, merge: &[&str], split: &[&str]) -> MergeChange {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        MergeChange {
+            sheet,
+            merge: names(merge),
+            split: names(split),
+        }
+    }
+
+    fn merging(areas: &[&str], split: &[&str]) -> Edits {
+        Edits {
+            merges: vec![merge(0, areas, split)],
+            ..Edits::default()
+        }
+    }
+
+    #[test]
+    fn a_merged_area_keeps_its_first_cell_alone() {
+        let rows = "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\" s=\"3\"><v>2</v></c></row>\
+            <row r=\"2\"><c r=\"B2\"><f>A1</f><v>1</v></c><c r=\"D2\"><f>B1</f><v>2</v></c><c r=\"E2\"><f>A1</f><v>1</v></c></row>";
+        let file = written(&workbook(rows), merging(&["A1:B2"], &[])).unwrap();
+        assert_eq!(
+            rows_of(&file),
+            "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\" s=\"3\"></c></row>\
+             <row r=\"2\"><c r=\"D2\"><f>B1</f></c><c r=\"E2\"><f>A1</f><v>1</v></c></row>"
+        );
+        assert!(part(&file, "xl/calcChain.xml").is_empty(), "a formula went");
+        assert_eq!(view(&file, 0, Language::German).merged, ["A1:B2"]);
+
+        let split = written(&file, merging(&[], &["A1:B2"])).unwrap();
+        assert!(!sheet_of(&split, SHEET).contains("mergeCell"));
+        assert_eq!(rows_of(&split), rows_of(&file), "the looks are still there");
+
+        let mut typed = merging(&["A1:B2"], &[]);
+        typed.changes = vec![number("A1", 5.0), cleared("B1"), number("C1", 7.0)];
+        assert!(written(&workbook(rows), typed.clone()).is_ok());
+        typed.changes.push(number("A2", 5.0));
+        let refused = written(&workbook(rows), typed).err();
+        assert_eq!(refused, Some(OfficeError::Misfit));
+        let mut free = merging(&[], &["A1:B2"]);
+        free.changes = vec![number("B2", 5.0)];
+        assert!(written(&file, free).is_ok(), "no longer covered");
+    }
+
+    #[test]
+    fn what_cant_be_merged_is_refused() {
+        let relations = "<Relationships><Relationship Id=\"a\" Type=\"x/table\" \
+            Target=\"../tables/table1.xml\"/></Relationships>";
+        let rows =
+            "<row r=\"9\"><c r=\"A9\"><f t=\"array\" ref=\"A9:A10\">B1:B2</f><v>1</v></c></row>";
+        let file = workbook_with(&[
+            (SHEET, &sheet_xml("", rows, "")),
+            ("xl/worksheets/_rels/sheet1.xml.rels", relations),
+            ("xl/tables/table1.xml", "<table ref=\"A1:B5\"/>"),
+        ]);
+        assert_eq!(view(&file, 0, Language::German).tables, ["A1:B5"]);
+        for area in ["B3:C3", "A10:B10", "D1", "D0:E1"] {
+            let refused = written(&file, merging(&[area], &[])).err();
+            assert_eq!(refused, Some(OfficeError::Misfit), "{area}");
+        }
+        assert!(written(&file, merging(&["C1:D9"], &[])).is_ok());
+        let locked = sheet_xml("", ONE, "<sheetProtection sheet=\"1\"/>");
+        let refused = written(
+            &workbook_with(&[(SHEET, &locked)]),
+            merging(&["C1:D9"], &[]),
+        );
+        assert_eq!(refused.err(), Some(OfficeError::Misfit));
+
+        let (mut package, mut book) = opened(&file).unwrap();
+        let patch = patch(&mut package, &mut book, merging(&["C1:D9"], &[])).unwrap();
+        let other = written(&file, merging(&["C1:D8"], &[])).unwrap();
+        assert!(!says(&mut opened(&other).unwrap().0, &patch).unwrap());
     }
 
     #[test]

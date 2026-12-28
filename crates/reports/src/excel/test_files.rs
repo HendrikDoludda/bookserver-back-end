@@ -5,7 +5,7 @@ use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
 use super::{
-    model::{Change, SheetView, Value},
+    model::{Change, Edits, SheetView, Value},
     patch,
     shown::Language,
     workbook::Workbook,
@@ -148,7 +148,7 @@ pub fn view(file: &[u8], sheet: usize, language: Language) -> SheetView {
 }
 
 /// `file` with `changes`, which it was checked to say.
-pub fn written(file: &[u8], changes: Vec<Change>) -> Result<Vec<u8>, OfficeError> {
+pub fn written(file: &[u8], changes: impl Into<Edits>) -> Result<Vec<u8>, OfficeError> {
     let (mut package, mut workbook) = opened(file)?;
     let patch = patch::patch(&mut package, &mut workbook, changes)?;
     let mut target = Cursor::new(Vec::new());
