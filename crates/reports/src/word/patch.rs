@@ -10,9 +10,10 @@ use quick_xml::escape::partial_escape;
 use similar::DiffOp;
 
 use super::{
-    blocks::{renumbered, Block, List, Paragraph, Span, MAX_LEVEL},
+    blocks::{renumbered, Alignment, Block, List, Paragraph, Span, TextLook, MAX_LEVEL},
     document::{Document, Mark, Piece, Source, SourceBlock, SourceParagraph},
-    styles::Looks,
+    runs::{self, dressed},
+    styles::{alignment, Looks},
     NUMBERING, STYLES,
 };
 use crate::office::{
@@ -22,19 +23,62 @@ use crate::office::{
     OfficeError,
 };
 
-/// The parts that make `document` say `blocks`; none when it does already.
+/// The order in which Word reads a paragraph's properties.
+const ORDER: [&str; 36] = [
+    "w:pStyle",
+    "w:keepNext",
+    "w:keepLines",
+    "w:pageBreakBefore",
+    "w:framePr",
+    "w:widowControl",
+    "w:numPr",
+    "w:suppressLineNumbers",
+    "w:pBdr",
+    "w:shd",
+    "w:tabs",
+    "w:suppressAutoHyphens",
+    "w:kinsoku",
+    "w:wordWrap",
+    "w:overflowPunct",
+    "w:topLinePunct",
+    "w:autoSpaceDE",
+    "w:autoSpaceDN",
+    "w:bidi",
+    "w:adjustRightInd",
+    "w:snapToGrid",
+    "w:spacing",
+    "w:ind",
+    "w:contextualSpacing",
+    "w:mirrorIndents",
+    "w:suppressOverlap",
+    "w:jc",
+    "w:textDirection",
+    "w:textAlignment",
+    "w:textboxTightWrap",
+    "w:outlineLvl",
+    "w:divId",
+    "w:cnfStyle",
+    "w:rPr",
+    "w:sectPr",
+    "w:pPrChange",
+];
+
+/// The parts that make `document` say `blocks`; none when it does already. Unless `is_whole`, those
+/// come from an app that knows bold, italic, headings and lists alone, and every other look stays.
 pub fn patch<R: Read + Seek>(
     package: &mut Package<R>,
     document: Document,
     blocks: Vec<Block>,
+    is_whole: bool,
 ) -> Result<Changes, OfficeError> {
     let Document { xml, mut looks, .. } = document;
     let tree = Tree::parse(&xml)?;
     let source = Source::read(&tree, &looks)?;
-    let blocks: Vec<Block> = blocks.into_iter().map(Block::tidied).collect();
-    check(&blocks, &source)?;
+    let blocks = comparable(blocks, &looks, is_whole);
+    check(&blocks, &source, is_whole.then_some(&looks))?;
 
-    let regions = regions(&source.blocks, &blocks);
+    let old = source.blocks.iter().map(|block| block.block.clone());
+    let regions = regions(&comparable(old.collect(), &looks, is_whole), &blocks);
     let mut changes = Changes::new();
     if regions.is_empty() {
         return Ok(changes);
@@ -44,6 +88,7 @@ pub fn patch<R: Read + Seek>(
         tree: &tree,
         source: &source,
         blocks: &blocks,
+        is_whole,
         numbers: vec![None; blocks.len()],
         looks: &mut looks,
     }
@@ -70,13 +115,38 @@ pub fn patch<R: Read + Seek>(
 pub fn says<R: Read + Seek>(
     package: &mut Package<R>,
     blocks: Vec<Block>,
+    is_whole: bool,
 ) -> Result<bool, OfficeError> {
-    let blocks = blocks.into_iter().map(Block::tidied).collect();
-    Ok(Document::read(package)?.blocks()? == renumbered(blocks))
+    let document = Document::read(package)?;
+    let now = comparable(document.blocks()?, &document.looks, is_whole);
+    Ok(now == renumbered(comparable(blocks, &document.looks, is_whole)))
 }
 
-/// Refuses blocks no edit of the document leads to.
-fn check(blocks: &[Block], source: &Source) -> Result<(), OfficeError> {
+/// `blocks` in the one form that tells whether two say the same, as far as the app that sent them
+/// knows.
+fn comparable(blocks: Vec<Block>, looks: &Looks, is_whole: bool) -> Vec<Block> {
+    let one = |block: Block| {
+        let mut block = match is_whole {
+            true => block,
+            false => block.plain(),
+        };
+        if let Block::Paragraph(paragraph) = &mut block {
+            paragraph.style.take_if(|style| looks.is_default(style));
+        }
+        block.tidied()
+    };
+    blocks.into_iter().map(one).collect()
+}
+
+fn is_writable(look: &TextLook) -> bool {
+    look.font.as_deref().is_none_or(runs::is_font_name)
+        && look
+            .half_points
+            .is_none_or(|size| runs::SIZES.contains(&size))
+}
+
+/// Refuses blocks no edit of the document leads to; their styles too, given its `looks`.
+fn check(blocks: &[Block], source: &Source, looks: Option<&Looks>) -> Result<(), OfficeError> {
     let mut next = 0;
     let mut kept = |number: usize, inline: bool| {
         let fits = number >= next
@@ -94,9 +164,13 @@ fn check(blocks: &[Block], source: &Source) -> Result<(), OfficeError> {
                 .heading
                 .is_none_or(|level| (1..=6).contains(&level))
                 && paragraph.list.is_none_or(|list| list.level <= MAX_LEVEL)
+                && looks
+                    .is_none_or(|looks| looks.takes(paragraph.style.as_deref(), paragraph.heading))
                 && paragraph.spans.iter().all(|span| match span {
                     Span::Kept(span) => kept(span.kept, true),
-                    Span::Text(span) => span.text.chars().all(is_allowed),
+                    Span::Text(span) => {
+                        span.text.chars().all(is_allowed) && is_writable(&span.look)
+                    }
                 })
         }
     });
@@ -112,14 +186,14 @@ struct Region {
     new: std::ops::Range<usize>,
 }
 
-fn regions(old: &[SourceBlock], new: &[Block]) -> Vec<Region> {
+fn regions(old: &[Block], new: &[Block]) -> Vec<Region> {
     // Compared by number: a block is long, and compared often.
     let mut known: HashMap<String, usize> = HashMap::new();
     let mut number = |block: &Block| {
         let next = known.len();
         *known.entry(key_of(block)).or_insert(next)
     };
-    let old: Vec<usize> = old.iter().map(|block| number(&block.block)).collect();
+    let old: Vec<usize> = old.iter().map(&mut number).collect();
     let new: Vec<usize> = new.iter().map(number).collect();
     let mut regions: Vec<Region> = Vec::new();
     for step in compare(&old, &new) {
@@ -143,11 +217,14 @@ fn key_of(block: &Block) -> String {
         Block::Kept(kept) => return format!("kept {}", kept.kept),
         Block::Paragraph(paragraph) => paragraph,
     };
-    let mut key = format!("{:?} {:?}", paragraph.heading, paragraph.list);
+    let mut key = format!(
+        "{:?} {:?} {:?} {:?}",
+        paragraph.heading, paragraph.list, paragraph.style, paragraph.alignment
+    );
     for span in &paragraph.spans {
         key.push_str(&match span {
             Span::Kept(kept) => format!(" kept {}", kept.kept),
-            Span::Text(text) => format!(" {:?} {} {}", text.text, text.bold, text.italic),
+            Span::Text(text) => format!(" {:?} {:?}", text.text, text.look),
         });
     }
     key
@@ -210,40 +287,39 @@ impl<'a> Old<'a> {
     }
 }
 
-struct Letter {
+struct Letter<'p> {
     key: Key,
-    bold: bool,
-    italic: bool,
+    /// How it is to look; `None` for what isn't text.
+    look: Option<&'p TextLook>,
     /// Its place among the old ones, if it was there.
     was: Option<usize>,
 }
 
-fn letters_of(paragraph: &Paragraph) -> Vec<Letter> {
-    let letter = |key, bold, italic| Letter {
+fn letters_of(paragraph: &Paragraph) -> Vec<Letter<'_>> {
+    let letter = |key, look| Letter {
         key,
-        bold,
-        italic,
+        look,
         was: None,
     };
     let mut letters = Vec::new();
     for span in &paragraph.spans {
         match span {
-            Span::Kept(kept) => letters.push(letter(Key::Kept(kept.kept), false, false)),
+            Span::Kept(kept) => letters.push(letter(Key::Kept(kept.kept), None)),
             Span::Text(text) => letters.extend(
                 text.text
                     .chars()
-                    .map(|c| letter(Key::Letter(c), text.bold, text.italic)),
+                    .map(|c| letter(Key::Letter(c), Some(&text.look))),
             ),
         }
     }
-    letters.push(letter(Key::End, false, false));
+    letters.push(letter(Key::End, None));
     letters
 }
 
 /// A block to write.
-struct Draft {
+struct Draft<'p> {
     index: usize,
-    letters: Vec<Letter>,
+    letters: Vec<Letter<'p>>,
     /// The old paragraph whose properties it takes.
     like: Option<usize>,
     /// Whether it is that paragraph, not one split off it.
@@ -254,12 +330,14 @@ struct Patching<'p, 'a> {
     tree: &'p Tree<'a>,
     source: &'p Source<'a>,
     blocks: &'p [Block],
+    /// Whether they say all their looks: see [`patch`].
+    is_whole: bool,
     /// The list each new block is in, as far as it is known.
     numbers: Vec<Option<String>>,
     looks: &'p mut Looks,
 }
 
-impl<'a> Patching<'_, 'a> {
+impl<'p, 'a> Patching<'p, 'a> {
     /// The document's XML with every region written anew.
     fn run(mut self, regions: &[Region]) -> Result<String, OfficeError> {
         self.number_unchanged(regions);
@@ -340,7 +418,7 @@ impl<'a> Patching<'_, 'a> {
         }
     }
 
-    fn drafts(&self, region: &Region, old: &Old) -> Vec<Draft> {
+    fn drafts(&self, region: &Region, old: &Old) -> Vec<Draft<'p>> {
         let mut drafts: Vec<Draft> = region
             .new
             .clone()
@@ -350,8 +428,7 @@ impl<'a> Patching<'_, 'a> {
                     Block::Paragraph(paragraph) => letters_of(paragraph),
                     Block::Kept(kept) => vec![Letter {
                         key: Key::Kept(kept.kept),
-                        bold: false,
-                        italic: false,
+                        look: None,
                         was: None,
                     }],
                 },
@@ -388,6 +465,9 @@ impl<'a> Patching<'_, 'a> {
         else {
             return false;
         };
+        if self.is_whole {
+            return self.looks.of_paragraph(old.style.as_deref()) == new.style;
+        }
         let changes_style = old
             .style
             .as_ref()
@@ -424,6 +504,7 @@ impl<'a> Patching<'_, 'a> {
             xml.push_str(&properties);
 
             let looks = self.letter_looks(old, draft);
+            let plain = TextLook::default();
             let mut run = Run::default();
             for (letter, look) in draft.letters.iter().zip(looks) {
                 while let Some((_, mark)) = marks.next_if(|(at, _)| Some(*at) <= letter.was) {
@@ -431,7 +512,11 @@ impl<'a> Patching<'_, 'a> {
                     xml.push_str(&mark.xml);
                 }
                 match letter.key {
-                    Key::Letter(c) => run.push(c, (look, letter.bold, letter.italic), xml)?,
+                    Key::Letter(c) => {
+                        let wanted = letter.look.unwrap_or(&plain);
+                        let dress = || dressed(look, wanted, self.is_whole, self.looks);
+                        run.push(c, (look, wanted), dress, xml)?;
+                    }
                     Key::Kept(number) => {
                         run.end(xml);
                         xml.push_str(&self.source.kept[number].xml);
@@ -492,28 +577,56 @@ impl<'a> Patching<'_, 'a> {
             }
         }
         let mut style = old.and_then(|old| old.style.clone());
+        let old_alignment = old
+            .and_then(|old| old.properties.as_ref())
+            .and_then(|properties| alignment(self.tree, properties));
         let old_heading = self.old_heading(draft.like);
         let old_list = self.old_list(draft.like);
         let mut remove = |names: &[&str]| parts.retain(|(name, _)| !names.contains(&&**name));
 
-        if paragraph.heading != old_heading {
-            remove(&["w:pStyle", "w:outlineLvl", "w:numPr"]);
-            style = match paragraph.heading {
-                Some(level) => Some(self.looks.heading_style(level)?),
-                None => None,
+        let old_style = self.looks.of_paragraph(style.as_deref());
+        let changes_style = match self.is_whole {
+            true => paragraph.style != old_style,
+            false => paragraph.heading != old_heading,
+        };
+        if changes_style {
+            remove(&["w:pStyle", "w:outlineLvl"]);
+            if paragraph.heading.is_some() || old_heading.is_some() {
+                remove(&["w:numPr"]);
+            }
+            style = match (self.is_whole, paragraph.heading) {
+                (false, Some(level)) => Some(self.looks.heading_style(level)?),
+                (false, None) => None,
+                (true, _) => paragraph.style.clone(),
             };
+            if let Some(style) = &style {
+                self.looks.ensure(style)?;
+            }
         }
-        let list_changed = paragraph.list != old_list.as_ref().map(|(_, list)| *list);
+        // The list it is in as it stands now.
+        let has_number = parts.iter().any(|(name, _)| name == "w:numPr");
+        let list = match (changes_style, paragraph.heading) {
+            (true, Some(_)) => None,
+            (true, None) if !has_number => {
+                style.as_ref().and_then(|id| self.looks.list_of_style(id))
+            }
+            _ => old_list.as_ref().map(|(_, list)| *list),
+        };
+        let mut remove = |names: &[&str]| parts.retain(|(name, _)| !names.contains(&&**name));
         let mut number = None;
-        if list_changed {
+        if paragraph.list.is_none() && old_list.is_some() {
+            remove(&["w:numPr", "w:ind"]);
+        }
+        if paragraph.list != list {
             remove(&["w:numPr", "w:ind"]);
             if let Some(list) = paragraph.list {
                 let id = self.list_number(draft.index, list, old_list)?;
                 number = Some((id.clone(), list.level));
                 self.numbers[draft.index] = Some(id);
-            } else if style
-                .as_ref()
-                .is_some_and(|style| self.looks.is_named(style, "list paragraph"))
+            } else if !self.is_whole
+                && style
+                    .as_ref()
+                    .is_some_and(|style| self.looks.is_named(style, "list paragraph"))
             {
                 style = None;
             } else if paragraph.heading.is_none()
@@ -526,30 +639,35 @@ impl<'a> Patching<'_, 'a> {
             }
         }
         parts.retain(|(name, _)| name != "w:pStyle");
+        let mut put = |name: &str, xml: String| {
+            let place = ORDER.iter().position(|known| *known == name);
+            let before = &ORDER[..place.unwrap_or(ORDER.len())];
+            insert_after(&mut parts, before, (name.to_string(), xml));
+        };
         if let Some(style) = style {
-            let xml = format!(
-                "<w:pStyle w:val=\"{}\"/>",
-                quick_xml::escape::escape(style.as_str())
-            );
-            parts.insert(0, ("w:pStyle".to_string(), xml));
+            let style = quick_xml::escape::escape(style.as_str());
+            put("w:pStyle", format!("<w:pStyle w:val=\"{style}\"/>"));
         }
         if let Some((id, level)) = number {
-            let xml = format!(
-                "<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{}\"/></w:numPr>",
-                quick_xml::escape::escape(id.as_str())
+            let id = quick_xml::escape::escape(id.as_str());
+            put(
+                "w:numPr",
+                format!("<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{id}\"/></w:numPr>"),
             );
-            insert_after(
-                &mut parts,
-                &[
-                    "w:pStyle",
-                    "w:keepNext",
-                    "w:keepLines",
-                    "w:pageBreakBefore",
-                    "w:framePr",
-                    "w:widowControl",
-                ],
-                ("w:numPr".to_string(), xml),
-            );
+        }
+        if self.is_whole && paragraph.alignment != old_alignment {
+            parts.retain(|(name, _)| name != "w:jc");
+            if let Some(alignment) = paragraph.alignment {
+                let value = match alignment {
+                    Alignment::Left => "left",
+                    Alignment::Center => "center",
+                    Alignment::Right => "right",
+                    Alignment::Justify => "both",
+                };
+                let before = &ORDER[..ORDER.iter().position(|name| *name == "w:jc").unwrap_or(0)];
+                let xml = format!("<w:jc w:val=\"{value}\"/>");
+                insert_after(&mut parts, before, ("w:jc".to_string(), xml));
+            }
         }
         if parts.is_empty() {
             return Ok(String::new());
@@ -591,7 +709,8 @@ fn push_between(mark: &Mark, xml: &mut String) {
     }
 }
 
-type LetterLook<'a> = (Option<&'a str>, bool, bool);
+/// The one it had, and the one it is to have.
+type LetterLook<'a> = (Option<&'a str>, &'a TextLook);
 
 /// The run being written: letters of one look.
 #[derive(Default)]
@@ -603,10 +722,15 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    fn push(&mut self, c: char, look: LetterLook<'a>, xml: &mut String) -> Result<(), OfficeError> {
+    fn push(
+        &mut self,
+        c: char,
+        look: LetterLook<'a>,
+        dress: impl FnOnce() -> Result<String, OfficeError>,
+        xml: &mut String,
+    ) -> Result<(), OfficeError> {
         if self.look != Some(look) {
-            let (old, bold, italic) = look;
-            let properties = with_emphasis(old, bold, italic)?;
+            let properties = dress()?;
             // Two old looks can come to the same, as a word no longer bold beside others.
             if self.look.is_none() || properties != self.properties {
                 self.end(xml);
@@ -642,39 +766,6 @@ impl<'a> Run<'a> {
     }
 }
 
-/// The run properties `look` made `bold` and `italic`, or not.
-fn with_emphasis(look: Option<&str>, bold: bool, italic: bool) -> Result<String, OfficeError> {
-    let look = look.unwrap_or("<w:rPr></w:rPr>");
-    let tree = Tree::parse(look)?;
-    let is = (tree.is_on(&tree.root, "w:b"), tree.is_on(&tree.root, "w:i"));
-    let mut parts: Vec<(String, String)> = tree
-        .root
-        .children
-        .iter()
-        .map(|child| (tree.name(child).to_string(), tree.raw(child).to_string()))
-        .collect();
-    let mut set = |name: &str, complex: &str, on: bool, before: &[&str]| {
-        parts.retain(|(part, _)| part != name && part != complex);
-        if on {
-            let at = |name: &str| (name.to_string(), format!("<{name}/>"));
-            insert_after(&mut parts, before, at(complex));
-            insert_after(&mut parts, before, at(name));
-        }
-    };
-    if bold != is.0 {
-        set("w:b", "w:bCs", bold, &["w:rStyle", "w:rFonts"]);
-    }
-    if italic != is.1 {
-        let before = ["w:rStyle", "w:rFonts", "w:b", "w:bCs"];
-        set("w:i", "w:iCs", italic, &before);
-    }
-    if parts.is_empty() {
-        return Ok(String::new());
-    }
-    let inner: String = parts.into_iter().map(|(_, xml)| xml).collect();
-    Ok(format!("<w:rPr>{inner}</w:rPr>"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -682,6 +773,7 @@ mod tests {
     use zip::ZipArchive;
 
     use super::*;
+    use crate::office::text::Paint;
     use crate::word::{
         blocks::{
             ListKind::{Bullet, Number},
@@ -689,8 +781,8 @@ mod tests {
         },
         template,
         test_files::{
-            blocks, body, heading, item, kept, paragraph, part, plain, saved, styled, text, word,
-            word_with,
+            blocks, body, dressed, heading, item, kept, opened, paragraph, part, plain, saved,
+            styled, text, word, word_with,
         },
     };
 
@@ -709,7 +801,7 @@ mod tests {
         let file = word("<w:p w:rsidR=\"1\"><w:r><w:t>a</w:t></w:r></w:p><w:tbl/>");
         let mut package = Package::open(Cursor::new(file.clone())).unwrap();
         let document = Document::read(&mut package).unwrap();
-        let changes = patch(&mut package, document, blocks(&file)).unwrap();
+        let changes = patch(&mut package, document, blocks(&file), false).unwrap();
         assert!(changes.is_empty());
     }
 
@@ -984,13 +1076,298 @@ mod tests {
             item(Bullet, 1, "straw\thut 🎩"),
         ];
         let new = saved(&file, blocks.clone()).unwrap();
-        assert_eq!(super::super::test_files::blocks(&new), blocks);
+        let read = super::super::test_files::blocks(&new);
+        let known = |blocks: Vec<Block>| blocks.into_iter().map(Block::plain).collect::<Vec<_>>();
+        assert_eq!(known(read), known(blocks));
         assert!(body(&saved(&new, vec![]).unwrap()).is_empty());
+    }
+
+    fn looking(words: &str, look: TextLook) -> Span {
+        Span::Text(TextSpan {
+            text: words.to_string(),
+            look,
+        })
+    }
+
+    fn run(properties: &str, words: &str) -> String {
+        format!(
+            "<w:p><w:r><w:rPr>{properties}</w:rPr>\
+             <w:t xml:space=\"preserve\">{words}</w:t></w:r></w:p>"
+        )
+    }
+
+    /// The look of the only text of `file`.
+    fn look_in(file: &[u8]) -> TextLook {
+        match blocks(file).remove(0) {
+            Block::Paragraph(mut paragraph) => match paragraph.spans.remove(0) {
+                Span::Text(text) => text.look,
+                span => panic!("{span:?} is no text"),
+            },
+            block => panic!("{block:?} is no paragraph"),
+        }
+    }
+
+    #[test]
+    fn each_look_is_written_in_the_order_word_wants_and_taken_again() {
+        let around = "<w:caps/><w:kern w:val=\"2\"/><w:lang w:val=\"de\"/>";
+        let file = word(&run(around, "a"));
+        let look = TextLook {
+            bold: Some(true),
+            italic: Some(false),
+            underline: Some(true),
+            strikethrough: Some(true),
+            color: Some(Paint::Rgb(0xff0000)),
+            highlight: Some(Paint::Rgb(0xffff00)),
+            font: Some("A & B".to_string()),
+            half_points: Some(23),
+        };
+        let new = dressed(&file, vec![paragraph(vec![looking("a", look)])]).unwrap();
+        assert_eq!(
+            body(&new),
+            run(
+                "<w:rFonts w:ascii=\"A &amp; B\" w:hAnsi=\"A &amp; B\" w:cs=\"A &amp; B\"/>\
+                 <w:b/><w:bCs/><w:i w:val=\"0\"/><w:iCs w:val=\"0\"/><w:caps/><w:strike/>\
+                 <w:color w:val=\"FF0000\"/><w:kern w:val=\"2\"/><w:sz w:val=\"23\"/>\
+                 <w:szCs w:val=\"23\"/><w:highlight w:val=\"yellow\"/><w:u w:val=\"single\"/>\
+                 <w:lang w:val=\"de\"/>",
+                "a"
+            )
+        );
+        let back = dressed(&new, vec![plain("a")]).unwrap();
+        assert_eq!(body(&back), body(&file));
+    }
+
+    #[test]
+    fn looks_of_the_theme_a_double_line_and_a_shading_are_read_and_give_way() {
+        let theme = "<a:theme><a:themeElements><a:fontScheme><a:majorFont>\
+             <a:latin typeface=\"Big\"/></a:majorFont><a:minorFont><a:latin typeface=\"Small\"/>\
+             </a:minorFont></a:fontScheme></a:themeElements></a:theme>";
+        let relations = "<Relationships><Relationship Id=\"rId1\" \
+             Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" \
+             Target=\"theme/theme1.xml\"/></Relationships>";
+        let properties = "<w:rFonts w:asciiTheme=\"majorHAnsi\" w:eastAsia=\"E\"/>\
+             <w:color w:val=\"4472c4\" w:themeColor=\"accent1\"/>\
+             <w:u w:val=\"double\"/><w:shd w:val=\"clear\" w:fill=\"ABCDEF\"/>";
+        let parts = [
+            ("word/theme/theme1.xml", theme),
+            ("word/_rels/document.xml.rels", relations),
+        ];
+        let file = word_with(&run(properties, "a"), &parts);
+        let read = look_in(&file);
+        let expected = TextLook {
+            underline: Some(true),
+            color: Some(Paint::Rgb(0x4472c4)),
+            highlight: Some(Paint::Rgb(0xabcdef)),
+            font: Some("Big".to_string()),
+            ..TextLook::default()
+        };
+        assert_eq!(read, expected);
+
+        let bold = TextLook {
+            bold: Some(true),
+            ..read.clone()
+        };
+        let new = dressed(&file, vec![paragraph(vec![looking("a", bold)])]).unwrap();
+        let bold = properties.replace("<w:color", "<w:b/><w:bCs/><w:color");
+        assert_eq!(body(&new), run(&bold, "a"), "the rest as it was");
+
+        let other = TextLook {
+            color: Some(Paint::Rgb(0)),
+            highlight: Some(Paint::Rgb(0xff0000)),
+            font: Some("Arial".to_string()),
+            ..read
+        };
+        let new = dressed(&file, vec![paragraph(vec![looking("a", other)])]).unwrap();
+        assert_eq!(
+            body(&new),
+            run(
+                "<w:rFonts w:eastAsia=\"E\" w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>\
+                 <w:color w:val=\"000000\"/><w:highlight w:val=\"red\"/><w:u w:val=\"double\"/>",
+                "a"
+            )
+        );
+    }
+
+    #[test]
+    fn a_look_is_taken_out_of_a_character_style_whose_others_stay() {
+        let strong = "<w:style w:type=\"character\" w:styleId=\"Fett\"><w:name w:val=\"Strong\"/>\
+             <w:rPr><w:b/><w:color w:val=\"00FF00\"/></w:rPr></w:style></w:styles>";
+        let styles = super::super::test_files::styles().replace("</w:styles>", strong);
+        let file = word_with(
+            &run("<w:rStyle w:val=\"Fett\"/>", "a"),
+            &[("word/styles.xml", &styles)],
+        );
+        let look = look_in(&file);
+        assert_eq!(look.bold, Some(true));
+        assert_eq!(look.color, Some(Paint::Rgb(0x00ff00)));
+
+        let green = TextLook { bold: None, ..look };
+        let new = dressed(&file, vec![paragraph(vec![looking("a", green)])]).unwrap();
+        assert_eq!(body(&new), run("<w:color w:val=\"00FF00\"/>", "a"));
+
+        let older = saved(&file, vec![plain("a")]).unwrap();
+        assert_eq!(
+            body(&older),
+            run(
+                "<w:rStyle w:val=\"Fett\"/><w:b w:val=\"0\"/><w:bCs w:val=\"0\"/>",
+                "a"
+            )
+        );
+    }
+
+    #[test]
+    fn an_older_app_strips_no_look_it_doesnt_know() {
+        let red = "<w:color w:val=\"FF0000\"/><w:u w:val=\"single\"/>";
+        let centred = "<w:pPr><w:pStyle w:val=\"Titel\"/><w:jc w:val=\"center\"/></w:pPr>";
+        let titled = |words| run(red, words).replace("<w:p>", &format!("<w:p>{centred}"));
+        let file = word(&titled("a"));
+        assert_eq!(body(&saved(&file, vec![plain("a")]).unwrap()), titled("a"));
+        assert_eq!(
+            body(&saved(&file, vec![plain("ab")]).unwrap()),
+            titled("ab")
+        );
+        let blocks = blocks(&file);
+        assert_eq!(body(&dressed(&file, blocks).unwrap()), titled("a"));
+    }
+
+    #[test]
+    fn a_style_is_given_taken_and_added_when_the_document_lacks_it() {
+        let file = word(&format!("<w:p>{}</w:p>", black("a")));
+        let with = |style: &str| {
+            Block::Paragraph(Paragraph {
+                style: Some(style.to_string()),
+                spans: vec![text("a")],
+                ..Paragraph::default()
+            })
+        };
+        let new = dressed(&file, vec![with("Titel")]).unwrap();
+        assert!(body(&new).contains("<w:pStyle w:val=\"Titel\"/>"));
+        assert_eq!(
+            part(&new, "word/styles.xml"),
+            part(&file, "word/styles.xml")
+        );
+        assert_eq!(body(&dressed(&new, vec![plain("a")]).unwrap()), body(&file));
+
+        let new = dressed(&file, vec![with("Quote"), with("Quote")]).unwrap();
+        let styles = part(&new, "word/styles.xml");
+        assert_eq!(styles.matches("w:styleId=\"Quote\"").count(), 1);
+
+        let Block::Paragraph(titled) = with("Heading2") else {
+            unreachable!()
+        };
+        let headless = Block::Paragraph(titled);
+        for refused in [with("Nothing"), headless, heading(1, "a")] {
+            assert_eq!(
+                dressed(&file, vec![refused]).err(),
+                Some(OfficeError::Misfit)
+            );
+        }
+    }
+
+    #[test]
+    fn a_style_that_lists_needs_no_number_and_one_that_doesnt_gets_it() {
+        let file = word(&format!("<w:p>{}</w:p>", black("a")));
+        let styled = |style: Option<&str>, listed: bool| {
+            Block::Paragraph(Paragraph {
+                style: style.map(str::to_string),
+                list: listed.then_some(List {
+                    kind: Bullet,
+                    level: 0,
+                }),
+                spans: vec![text("a")],
+                ..Paragraph::default()
+            })
+        };
+        let item = dressed(&file, vec![styled(Some("Aufzhlung"), true)]).unwrap();
+        assert!(!body(&item).contains("numPr"));
+        let out = dressed(&item, vec![styled(Some("Aufzhlung"), false)]).unwrap();
+        assert!(body(&out).contains("<w:numId w:val=\"0\"/>"));
+        let own = dressed(&item, vec![styled(None, true)]).unwrap();
+        assert!(body(&own).contains("<w:numPr>") && !body(&own).contains("pStyle"));
+    }
+
+    #[test]
+    fn an_alignment_stands_where_word_looks_for_it() {
+        let file = word(&format!(
+            "<w:p><w:pPr><w:ind w:left=\"5\"/><w:outlineLvl w:val=\"3\"/></w:pPr>{}</w:p>",
+            black("a")
+        ));
+        let with = |alignment| {
+            Block::Paragraph(Paragraph {
+                alignment,
+                spans: vec![text("a")],
+                ..Paragraph::default()
+            })
+        };
+        for (alignment, value) in [
+            (Alignment::Left, "left"),
+            (Alignment::Center, "center"),
+            (Alignment::Right, "right"),
+            (Alignment::Justify, "both"),
+        ] {
+            let new = dressed(&file, vec![with(Some(alignment))]).unwrap();
+            assert!(body(&new).contains(&format!(
+                "<w:ind w:left=\"5\"/><w:jc w:val=\"{value}\"/><w:outlineLvl w:val=\"3\"/>"
+            )));
+            let back = dressed(&new, vec![with(None)]).unwrap();
+            assert_eq!(body(&back), body(&file));
+        }
+    }
+
+    #[test]
+    fn a_size_or_font_word_wouldnt_take_is_refused() {
+        let file = word(&format!("<w:p>{}</w:p>", black("a")));
+        let sized = |half_points| TextLook {
+            half_points: Some(half_points),
+            ..TextLook::default()
+        };
+        let named = |font: String| TextLook {
+            font: Some(font),
+            ..TextLook::default()
+        };
+        for look in [
+            sized(0),
+            sized(1),
+            sized(3277),
+            named(String::new()),
+            named("a\u{0}".to_string()),
+            named("a".repeat(256)),
+        ] {
+            let blocks = vec![paragraph(vec![looking("a", look.clone())])];
+            let refused = dressed(&file, blocks).err();
+            assert_eq!(refused, Some(OfficeError::Misfit), "{look:?}");
+        }
     }
 
     /// Edits made up at random, from a fixed start: each is saved, read back and saved again.
     #[test]
     fn any_edit_is_read_back_as_it_was_sent() {
+        for is_whole in [false, true] {
+            edit_at_random(is_whole);
+        }
+    }
+
+    fn random_look(random: &mut impl FnMut(usize) -> usize) -> TextLook {
+        let mut switch = || [None, Some(false), Some(true)][random(3)];
+        let (bold, italic) = (switch(), switch());
+        let (underline, strikethrough) = (switch(), switch());
+        let mut paint = || {
+            let paints = [Paint::None, Paint::Rgb(0xff0000), Paint::Rgb(0x123456)];
+            paints.get(random(4)).copied()
+        };
+        TextLook {
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            color: paint(),
+            highlight: paint(),
+            font: [None, Some("Arial & <Co>".to_string())][random(2)].clone(),
+            half_points: [None, Some(2), Some(23)][random(3)],
+        }
+    }
+
+    fn edit_at_random(is_whole: bool) {
         let mut state = 7_u64;
         let mut random = move |below: usize| {
             state = state
@@ -1019,14 +1396,22 @@ mod tests {
                             continue;
                         };
                         match random(4) {
+                            0 if is_whole => {
+                                let styles = opened(&file).unwrap().styles(&[]);
+                                let style = &styles[random(styles.len())];
+                                paragraph.style = Some(style.id.clone());
+                                paragraph.heading = style.heading;
+                                paragraph.alignment =
+                                    [None, Some(Alignment::Left), Some(Alignment::Justify)]
+                                        [random(3)];
+                            }
                             0 => paragraph.heading = [None, Some(1), Some(4)][random(3)],
                             1 => paragraph.list = None,
                             2 => paragraph.spans.insert(
                                 random(paragraph.spans.len() + 1),
                                 Span::Text(TextSpan {
                                     text: ["é", "a\tb", " ", "<&>"][random(4)].to_string(),
-                                    bold: random(2) == 0,
-                                    italic: random(2) == 0,
+                                    look: random_look(&mut random),
                                 }),
                             ),
                             _ => paragraph.spans.truncate(random(4)),
@@ -1034,7 +1419,8 @@ mod tests {
                     }
                 }
             }
-            file = saved(&file, now).unwrap();
+            let save = if is_whole { dressed } else { saved };
+            file = save(&file, now).unwrap();
         }
     }
 }

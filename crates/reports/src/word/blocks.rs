@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::office::text::tidied;
-pub use crate::office::text::{Kept, KeptKind, Span, TextSpan};
+use crate::office::text::{emphasis_only, tidied};
+pub use crate::office::text::{Kept, KeptKind, Span, TextLook, TextSpan};
 
 pub const MAX_LEVEL: u8 = 8;
 
@@ -20,7 +20,40 @@ pub struct Paragraph {
     pub heading: Option<u8>,
     /// Always `None` for a heading, numbered or not.
     pub list: Option<List>,
+    /// Its style's id; `None` for the document's default one.
+    #[serde(default)]
+    pub style: Option<String>,
+    /// `None` where that is left to its style.
+    #[serde(default)]
+    pub alignment: Option<Alignment>,
     pub spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alignment {
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+/// A style paragraphs can have, with all it makes of them, what it builds on included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParagraphStyle {
+    pub id: String,
+    /// As the file has it: Word shows those it brings along in the user's language.
+    pub name: String,
+    /// Whether paragraphs that name no style have this one.
+    pub is_default: bool,
+    /// 1 to 6.
+    pub heading: Option<u8>,
+    pub list: Option<List>,
+    /// The style of the paragraph Enter begins after one of this; `None` for the same again.
+    pub next: Option<String>,
+    pub alignment: Option<Alignment>,
+    #[serde(flatten)]
+    pub look: TextLook,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +77,17 @@ impl Paragraph {
             heading: self.heading,
             list: self.list.filter(|_| self.heading.is_none()),
             spans: tidied(self.spans),
+            ..self
+        }
+    }
+
+    /// It with no more than apps before API version 27 know of a paragraph.
+    fn plain(self) -> Paragraph {
+        Paragraph {
+            style: None,
+            alignment: None,
+            spans: emphasis_only(self.spans),
+            ..self
         }
     }
 }
@@ -52,6 +96,13 @@ impl Block {
     pub fn tidied(self) -> Block {
         match self {
             Block::Paragraph(paragraph) => Block::Paragraph(paragraph.tidied()),
+            kept => kept,
+        }
+    }
+
+    pub fn plain(self) -> Block {
+        match self {
+            Block::Paragraph(paragraph) => Block::Paragraph(paragraph.plain()),
             kept => kept,
         }
     }

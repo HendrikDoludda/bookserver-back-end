@@ -2,7 +2,7 @@
 
 use std::io;
 
-use super::styles::{heading_xml, NAMESPACE};
+use super::styles::{built_in_styles, NAMESPACE};
 use crate::office::package::packed;
 
 pub fn empty() -> io::Result<Vec<u8>> {
@@ -26,16 +26,14 @@ pub fn with_body(body: &str) -> io::Result<Vec<u8>> {
              2006/relationships/{kind}\" Target=\"{target}\"/></Relationships>"
         )
     };
-    let headings: String = (1..=6)
-        .map(|level| heading_xml(&format!("Heading{level}"), level))
-        .collect();
+    let built_in = built_in_styles("Normal");
     let styles = format!(
         "<w:styles xmlns:w=\"{NAMESPACE}\"><w:docDefaults><w:rPrDefault><w:rPr>\
          <w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/>\
          <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>\
          <w:spacing w:after=\"160\" w:line=\"259\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault>\
          </w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
-         <w:name w:val=\"Normal\"/><w:qFormat/></w:style>{headings}</w:styles>"
+         <w:name w:val=\"Normal\"/><w:qFormat/></w:style>{built_in}</w:styles>"
     );
     let document = format!(
         "<w:document xmlns:w=\"{NAMESPACE}\"><w:body>{body}<w:sectPr>\

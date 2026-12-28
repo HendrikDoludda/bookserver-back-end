@@ -9,7 +9,7 @@ use super::{
 };
 use crate::office::{
     package::Package,
-    text::{Kept, Span, TextSpan},
+    text::{Kept, Span, TextLook, TextSpan},
     OfficeError,
 };
 pub use crate::word::test_files::{part, zip_of};
@@ -252,8 +252,11 @@ pub fn change(text: usize, paragraphs: Vec<Paragraph>) -> TextChange {
 pub fn styled(text: &str, bold: bool, italic: bool) -> Span {
     Span::Text(TextSpan {
         text: text.to_string(),
-        bold,
-        italic,
+        look: TextLook {
+            bold: Some(bold),
+            italic: Some(italic),
+            ..TextLook::default()
+        },
     })
 }
 

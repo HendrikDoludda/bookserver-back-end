@@ -1,4 +1,4 @@
-Restart the server and rebuild the app first: both are API version 26 now.
+Restart the server first: it is API version 27 now. The app is still 26 and works with it.
 
 ## Download
 
@@ -8,6 +8,11 @@ Restart the server and rebuild the app first: both are API version 26 now.
 - [ ] Change something, Download, "Download without them": the file lacks it, and the app still says "Not saved yet"
 - [ ] A signed or protected document can be downloaded
 - [ ] A large presentation over a mobile connection arrives whole
+
+## Word
+
+- [ ] `target/word-sample-looks.docx` opens in Word without a repair message, and each piece looks as its text says; "this part not bold" is thin
+- [ ] With the app as it is now: change a word in a copy of a document of your own that has colours, fonts and centred text; in Word all of them are still there
 
 ## Excel
 

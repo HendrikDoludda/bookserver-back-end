@@ -3,6 +3,7 @@
 pub mod blocks;
 pub mod document;
 pub mod patch;
+mod runs;
 pub mod styles;
 pub mod template;
 
@@ -14,6 +15,10 @@ use crate::office::package::Part;
 const STYLES: Part = Part {
     kind: "styles",
     content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+};
+const THEME: Part = Part {
+    kind: "theme",
+    content_type: "application/vnd.openxmlformats-officedocument.theme+xml",
 };
 const NUMBERING: Part = Part {
     kind: "numbering",

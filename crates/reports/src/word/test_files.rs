@@ -5,7 +5,7 @@ use std::io::{Cursor, Read, Write};
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 use super::{
-    blocks::{Block, Kept, List, ListKind, Paragraph, Span, TextSpan},
+    blocks::{Block, Kept, List, ListKind, Paragraph, Span, TextLook, TextSpan},
     document::Document,
     patch,
     styles::NAMESPACE,
@@ -121,16 +121,30 @@ pub fn blocks(file: &[u8]) -> Vec<Block> {
     opened(file).unwrap().blocks().unwrap()
 }
 
-/// `file` with `blocks` saved into it, read back as a save does.
+/// `file` with `blocks` saved into it by an app that knows no looks but bold and italic.
 pub fn saved(file: &[u8], blocks: Vec<Block>) -> Result<Vec<u8>, OfficeError> {
+    saved_with(file, blocks, false)
+}
+
+/// `file` with `blocks` saved into it, all their looks meant.
+pub fn dressed(file: &[u8], blocks: Vec<Block>) -> Result<Vec<u8>, OfficeError> {
+    saved_with(file, blocks, true)
+}
+
+/// Saved and read back as a save does.
+fn saved_with(file: &[u8], blocks: Vec<Block>, looks: bool) -> Result<Vec<u8>, OfficeError> {
     let mut package = Package::open(Cursor::new(file.to_vec()))?;
     let document = Document::read(&mut package)?;
-    let changes = patch::patch(&mut package, document, blocks.clone())?;
+    let changes = patch::patch(&mut package, document, blocks.clone(), looks)?;
     let mut new = Cursor::new(Vec::new());
     package.write(&changes, &mut new).unwrap();
     let new = new.into_inner();
     let mut written = Package::open(Cursor::new(new.clone())).unwrap();
-    assert!(patch::says(&mut written, blocks).unwrap(), "{}", body(&new));
+    assert!(
+        patch::says(&mut written, blocks, looks).unwrap(),
+        "{}",
+        body(&new)
+    );
     Ok(new)
 }
 
@@ -163,8 +177,11 @@ pub fn text(text: &str) -> Span {
 pub fn styled(text: &str, bold: bool, italic: bool) -> Span {
     Span::Text(TextSpan {
         text: text.to_string(),
-        bold,
-        italic,
+        look: TextLook {
+            bold: bold.then_some(true),
+            italic: italic.then_some(true),
+            ..TextLook::default()
+        },
     })
 }
 
@@ -191,6 +208,8 @@ pub fn heading(level: u8, words: &str) -> Block {
     Block::Paragraph(Paragraph {
         heading: Some(level),
         list: None,
+        style: None,
+        alignment: None,
         spans: vec![text(words)],
     })
 }
@@ -199,6 +218,8 @@ pub fn item(kind: ListKind, level: u8, words: &str) -> Block {
     Block::Paragraph(Paragraph {
         heading: None,
         list: Some(List { kind, level }),
+        style: None,
+        alignment: None,
         spans: vec![text(words)],
     })
 }

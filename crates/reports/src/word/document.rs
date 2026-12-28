@@ -6,12 +6,14 @@ use std::{
 };
 
 use super::{
-    blocks::{Block, Kept, KeptKind, Paragraph, Span, TextSpan},
-    styles::{Listed, Looks, NAMESPACE},
-    NUMBERING, SETTINGS, STYLES,
+    blocks::{Block, Kept, KeptKind, Paragraph, ParagraphStyle, Span, TextSpan},
+    runs,
+    styles::{alignment, Listed, Looks, NAMESPACE},
+    NUMBERING, SETTINGS, STYLES, THEME,
 };
 use crate::office::{
     package::{Package, Part},
+    theme::ThemeFonts,
     xml::{Element, Tree},
     OfficeError, ReadOnly,
 };
@@ -35,6 +37,9 @@ impl Document {
         let styles = read_part(package, STYLES)?;
         let numbering = read_part(package, NUMBERING)?;
         let settings = read_part(package, SETTINGS)?;
+        // A document can be read without its theme, so a broken one doesn't refuse it.
+        let theme = read_part(package, THEME)?;
+        let fonts = theme.and_then(|xml| Some(ThemeFonts::read(&Tree::parse(&xml).ok()?)));
         let read_only = if package.is_signed() {
             Some(ReadOnly::Signed)
         } else if settings.as_deref().map(is_protected).transpose()? == Some(true) {
@@ -45,7 +50,7 @@ impl Document {
             None
         };
         Ok(Document {
-            looks: Looks::read(styles, numbering)?,
+            looks: Looks::read(styles, numbering, fonts.unwrap_or_default())?,
             xml,
             read_only,
         })
@@ -55,6 +60,11 @@ impl Document {
         let tree = Tree::parse(&self.xml)?;
         let source = Source::read(&tree, &self.looks)?;
         Ok(source.blocks.into_iter().map(|block| block.block).collect())
+    }
+
+    /// The styles to choose from, `blocks` being what the document holds.
+    pub fn styles(&self, blocks: &[Block]) -> Vec<ParagraphStyle> {
+        self.looks.offered(blocks)
     }
 }
 
@@ -215,6 +225,7 @@ impl<'a> Source<'a> {
             .and_then(|properties| looks.list(tree, properties));
         let mut reading = Reading {
             tree,
+            looks,
             source: self,
             spans: Vec::new(),
             pieces: Vec::new(),
@@ -231,6 +242,10 @@ impl<'a> Source<'a> {
         let paragraph = Paragraph {
             heading: style.as_ref().and_then(|style| looks.heading(style)),
             list: list.as_ref().map(|(_, list)| *list),
+            alignment: properties
+                .as_ref()
+                .and_then(|properties| alignment(tree, properties)),
+            style: looks.of_paragraph(style.as_deref()),
             spans,
         };
         let source = SourceParagraph {
@@ -254,6 +269,7 @@ struct Field {
 
 struct Reading<'s, 'a> {
     tree: &'s Tree<'a>,
+    looks: &'s Looks,
     source: &'s mut Source<'a>,
     spans: Vec<Span>,
     pieces: Vec<Piece<'a>>,
@@ -265,9 +281,11 @@ impl<'a> Reading<'_, 'a> {
         let tree = self.tree;
         let properties = tree.child(run, "w:rPr");
         let look = properties.map(|properties| tree.raw(properties));
-        let (bold, italic) = properties.map_or((false, false), |properties| {
-            (tree.is_on(properties, "w:b"), tree.is_on(properties, "w:i"))
+        let shown = properties.map(|properties| {
+            runs::read(tree, properties, &self.looks.fonts)
+                .over(&self.looks.of_characters(tree, properties))
         });
+        let shown = shown.unwrap_or_default();
         for child in &run.children {
             let name = tree.name(child);
             if name == "w:rPr" || name == "w:lastRenderedPageBreak" {
@@ -294,8 +312,7 @@ impl<'a> Reading<'_, 'a> {
             if let Some(text) = text {
                 self.spans.push(Span::Text(TextSpan {
                     text: text.clone(),
-                    bold,
-                    italic,
+                    look: shown.clone(),
                 }));
                 self.pieces.push(Piece::Text { text, look });
                 continue;
@@ -485,6 +502,7 @@ mod tests {
     use crate::office::package::MAX_PART_BYTES;
     use crate::word::{
         blocks::ListKind::{Bullet, Number},
+        blocks::TextLook,
         styles::NAMESPACE,
         template,
         test_files::{
@@ -514,7 +532,14 @@ mod tests {
         let first = vec![
             text("a & "),
             styled("b", true, false),
-            styled("\tc", false, true),
+            Span::Text(TextSpan {
+                text: "\tc".to_string(),
+                look: TextLook {
+                    bold: Some(false),
+                    italic: Some(true),
+                    ..TextLook::default()
+                },
+            }),
         ];
         assert_eq!(
             blocks(&file),
@@ -544,17 +569,24 @@ mod tests {
             styled("Aufzhlung", &number(0, 0)),
             styled("Unbekannt", &number(77, 0)),
         ];
+        let of = |style: &str, block: Block| match block {
+            Block::Paragraph(paragraph) => Block::Paragraph(Paragraph {
+                style: Some(style.to_string()),
+                ..paragraph
+            }),
+            kept => kept,
+        };
         assert_eq!(
             blocks(&word(&body.concat())),
             [
-                heading(1, "x"),
-                heading(1, "x"),
-                plain("x"),
-                item(Bullet, 2, "x"),
-                item(Number, 0, "x"),
-                item(Bullet, 0, "x"),
-                item(Bullet, 0, "x"),
-                plain("x"),
+                of("berschrift1", heading(1, "x")),
+                of("berschrift1", heading(1, "x")),
+                of("Titel", plain("x")),
+                of("Listenabsatz", item(Bullet, 2, "x")),
+                of("Listenabsatz", item(Number, 0, "x")),
+                of("Aufzhlung", item(Bullet, 0, "x")),
+                of("Eigene", item(Bullet, 0, "x")),
+                of("Aufzhlung", plain("x")),
                 plain("x"),
             ]
         );

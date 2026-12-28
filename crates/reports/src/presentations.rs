@@ -193,7 +193,7 @@ mod tests {
     ) -> Result<ReportPresentation, AppErrors> {
         let mut paragraph = plain(text);
         if let crate::office::text::Span::Text(text) = &mut paragraph.spans[0] {
-            text.bold = true;
+            text.look.bold = Some(true);
         }
         let changes = vec![change(0, vec![paragraph])];
         let edited = EditedPresentation { based_on, changes };

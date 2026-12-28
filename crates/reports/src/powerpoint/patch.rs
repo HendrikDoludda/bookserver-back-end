@@ -148,7 +148,10 @@ fn key_of(paragraph: &Paragraph) -> String {
     for span in &paragraph.spans {
         key.push_str(&match span {
             Span::Kept(kept) => format!(" kept {}", kept.kept),
-            Span::Text(text) => format!(" {:?} {} {}", text.text, text.bold, text.italic),
+            Span::Text(text) => format!(
+                " {:?} {:?} {:?}",
+                text.text, text.look.bold, text.look.italic
+            ),
         });
     }
     key
@@ -182,8 +185,8 @@ fn letters_of(paragraph: &Paragraph) -> Vec<Letter> {
             }),
             Span::Text(text) => letters.extend(text.text.chars().map(|letter| Letter {
                 key: Key::Letter(letter),
-                bold: text.bold,
-                italic: text.italic,
+                bold: text.look.is_bold(),
+                italic: text.look.is_italic(),
             })),
         }
     }
@@ -756,7 +759,7 @@ mod tests {
                     _ => {
                         for span in &mut edited[index].spans {
                             if let Span::Text(text) = span {
-                                text.bold = !text.bold;
+                                text.look.bold = Some(!text.look.is_bold());
                                 text.text = text.text.chars().skip(below(3)).collect();
                             }
                         }

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::model::{Paragraph, MAX_LEVEL};
 use crate::office::{
-    text::{Kept, KeptKind, Span, TextSpan},
+    text::{Kept, KeptKind, Span, TextLook, TextSpan},
     xml::{Element, Tree},
 };
 
@@ -72,8 +72,11 @@ pub fn paragraphs<'e, 'a>(
                     let says = |name| super::looks::switch(tree, look?, name);
                     Span::Text(TextSpan {
                         text,
-                        bold: says("b").unwrap_or(bold),
-                        italic: says("i").unwrap_or(italic),
+                        look: TextLook {
+                            bold: Some(says("b").unwrap_or(bold)),
+                            italic: Some(says("i").unwrap_or(italic)),
+                            ..TextLook::default()
+                        },
                     })
                 }
                 None => {

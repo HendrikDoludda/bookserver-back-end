@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::office::xml::{Element, Tree};
+use crate::office::{
+    theme::ThemeFonts,
+    xml::{Element, Tree},
+};
 
 /// What the colour names of a slide stand for.
 #[derive(Debug, Clone, Default)]
@@ -11,8 +14,7 @@ pub struct Palette {
     scheme: HashMap<String, u32>,
     /// The theme's name for each of the slide's, where they differ.
     names: HashMap<String, String>,
-    /// The fonts of headings and of text.
-    pub fonts: (Option<String>, Option<String>),
+    pub fonts: ThemeFonts,
 }
 
 pub const BLACK: u32 = 0xff00_0000;
@@ -31,13 +33,7 @@ impl Palette {
                 palette.scheme.insert(name.to_string(), argb);
             }
         }
-        let font = |name| {
-            let fonts = tree.child(elements, "a:fontScheme")?;
-            let latin = tree.child(tree.child(fonts, name)?, "a:latin")?;
-            tree.attribute(latin, "typeface")
-                .filter(|font| !font.is_empty())
-        };
-        palette.fonts = (font("a:majorFont"), font("a:minorFont"));
+        palette.fonts = ThemeFonts::read(tree);
         palette
     }
 
@@ -215,7 +211,7 @@ mod tests {
     fn colours_come_from_the_theme_and_are_changed_as_office_does() {
         let theme = theme();
         let palette = Palette::of_theme(&Tree::parse(&theme).unwrap());
-        assert_eq!(palette.fonts.0.as_deref(), Some("Calibri Light"));
+        assert_eq!(palette.fonts.headings.as_deref(), Some("Calibri Light"));
         for (xml, expected) in [
             ("<a:srgbClr val=\"12aBeF\"/>", "FF12ABEF"),
             ("<a:schemeClr val=\"tx1\"/>", "FF000000"),

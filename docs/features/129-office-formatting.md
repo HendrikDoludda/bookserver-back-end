@@ -14,19 +14,19 @@ other colour a file has is shown and kept.
 ## Build
 
 ### Word
-- [ ] 0.4 h · Underline, strikethrough, text colour and highlight of a piece of text, read and written; `TextSpan` is shared with PowerPoint, which stays at bold and italic; a look a save leaves out stays as it is, so an older app strips none [BE]
-- [ ] 0.2 h · A paragraph's alignment, that of its style included, read and written [BE]
-- [ ] 0.3 h · Both in the Word editor and its toolbar; colours that stay readable in dark mode, as in a sheet [FE]
-- [ ] 0.3 h · Changed copies of `fleather` 1.28.0 and `parchment` 1.27.0 in the app's repository, their MIT licences kept, with formats for font, font size and paragraph style; every change to them listed beside them for the next update [FE]
-- [ ] 0.3 h · Font and font size of a piece of text, those its style gives it included, read and written [BE]
-- [ ] 0.3 h · A paragraph's style: Title, Subtitle, Quote and the document's own by name, one the document lacks added as headings are [BE]
+- [x] 0.4 h · Bold, italic, underline, strikethrough, text colour and highlight of a piece of text, read and written, each on, off or left to the style; `TextSpan` is shared with PowerPoint, which stays at bold and italic; a save that doesn't say it knows the looks (`looks`) leaves them as they are, so an older app strips none [BE]
+- [x] 0.2 h · A paragraph's alignment read and written, its style's sent with the styles [BE]
+- [x] 0.3 h · Font and font size of a piece of text read and written, its style's sent with the styles, theme fonts included [BE]
+- [x] 0.3 h · A paragraph's style: Title, Subtitle, Quote and the document's own, sent as a list with their looks; one the document lacks added as headings are [BE]
+- [ ] 0.3 h · Changed copies of `fleather` 1.28.0 and `parchment` 1.27.0 in the app's repository, their MIT licences kept, with formats for font, font size and paragraph style, and the app deciding how a line and a piece are drawn; every change to them listed beside them for the next update [FE]
+- [ ] 0.3 h · Text looks and alignment in the Word editor and its toolbar; colours that stay readable in dark mode, as in a sheet [FE]
 - [ ] 0.4 h · Font, size and style in the Word editor and its toolbar: the document's fonts and a few common ones offered, one the device lacks drawn in the app's own [FE]
-- [ ] 0.5 h · A table read as rows of cells, each with its paragraphs, fill and merged area; it stays a kept block for an older app; one inside another table, or with tracked changes, stays kept as a whole [BE]
+- [ ] 0.5 h · A table read as rows of cells, each with its paragraphs, fill and merged area; it stays a kept block for an older app; one inside another table stays kept in its cell, one with tracked changes, irregular rows or more than 2,000 cells as a whole [BE]
 - [ ] 0.5 h · Changed cell texts and fills patched into the table, every other cell copied as it is, and read back before it counts [BE]
-- [ ] 0.4 h · Rows and columns added and deleted, refused where they cut through a merged area; a new table with borders [BE]
-- [ ] 0.5 h · Tables drawn in the document; a tapped cell edited in a panel, as a slide's text is [FE]
-- [ ] 0.3 h · Inserting a table, adding and deleting rows and columns, a cell's fill, with undo [FE]
+- [ ] 0.4 h · Rows and columns added and deleted, a table that is no full rectangle refused; a new table with borders [BE]
 - [ ] 0.4 h · Table cells merged, their texts joined as Word does, and split again [BE]
+- [ ] 0.5 h · Tables drawn in the document; a tapped cell edited in a panel, as a slide's text is [FE]
+- [ ] 0.3 h · Inserting a table, adding and deleting rows and columns, not where they cut through a merged area, a cell's fill, with undo [FE]
 - [ ] 0.2 h · Selecting several cells of a table, merging and splitting them [FE]
 - [ ] 0.5 h · Word formatting and tables checked by hand
 

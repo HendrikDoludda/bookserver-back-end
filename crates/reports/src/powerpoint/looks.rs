@@ -57,8 +57,8 @@ impl RunLook {
             .child(properties, "a:latin")
             .and_then(|latin| tree.attribute(latin, "typeface"))
             .and_then(|font| match font.as_str() {
-                "+mj-lt" => palette.fonts.0.clone(),
-                "+mn-lt" => palette.fonts.1.clone(),
+                "+mj-lt" => palette.fonts.headings.clone(),
+                "+mn-lt" => palette.fonts.text.clone(),
                 _ => Some(font),
             });
         RunLook {

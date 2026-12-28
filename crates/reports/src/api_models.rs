@@ -9,7 +9,7 @@ use crate::{
     office::ReadOnly,
     powerpoint::model::{Shape, Slide, TextChange},
     report_models::{LogEntry, Op, Report, ReportKind},
-    word::blocks::Block,
+    word::blocks::{Block, ParagraphStyle},
 };
 use bookserver_core::data_models::scan_model::relative_path;
 
@@ -86,6 +86,8 @@ pub struct ReportDocument {
     /// Why it can't be saved into; `None` when it can.
     pub read_only: Option<ReadOnly>,
     pub blocks: Vec<Block>,
+    /// The styles its paragraphs can have.
+    pub styles: Vec<ParagraphStyle>,
 }
 
 /// An Excel file opened, as it is at `revision`, with one of its sheets.
@@ -158,6 +160,10 @@ pub struct PictureQuery {
 pub struct EditedDocument {
     pub based_on: i64,
     pub blocks: Vec<Block>,
+    /// Whether `blocks` say how all of the text looks. Without it they come from an app that knows
+    /// bold, italic, headings and lists alone, and every other look stays as it is.
+    #[serde(default)]
+    pub looks: bool,
 }
 
 /// A device's edits, made on the report as it was at `based_on`.

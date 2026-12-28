@@ -84,7 +84,7 @@ pub async fn get_document(
     Ok(Json(documents::read(db, session.0.user_id, id).await?))
 }
 
-/// `PUT /api/v1/reports/{id}/document` with `{"based_on", "blocks"}`: the document with those
+/// `PUT /api/v1/reports/{id}/document` with `{"based_on", "blocks", "looks"}`: the document with those
 /// blocks in its file, answered as [`get_document`] does. 409 `report_changed` when the file is no
 /// longer as it was at the revision `based_on`, `document_read_only`, or `document_not_saved` when
 /// the new file didn't read back as it was sent; 400 `invalid_request` for blocks that can't come

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::office::text::{tidied, Span};
+use crate::office::text::{emphasis_only, tidied, Span};
 
 /// The deepest a paragraph goes, the outermost level being 0.
 pub const MAX_LEVEL: u8 = 8;
@@ -19,7 +19,7 @@ impl Paragraph {
     pub fn tidied(self) -> Paragraph {
         Paragraph {
             level: self.level,
-            spans: tidied(self.spans),
+            spans: tidied(emphasis_only(self.spans)),
         }
     }
 }

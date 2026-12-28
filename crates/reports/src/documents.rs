@@ -61,7 +61,11 @@ pub async fn save(
     id: i64,
     edited: EditedDocument,
 ) -> Result<WithId<ReportDocument>, AppErrors> {
-    let EditedDocument { based_on, blocks } = edited;
+    let EditedDocument {
+        based_on,
+        blocks,
+        looks,
+    } = edited;
     files::on_disk(move || {
         with_file(&db, user_id, id, ReportKind::Word, |report, path| {
             if report.revision != based_on {
@@ -71,10 +75,10 @@ pub async fn save(
             if document.read_only.is_some() {
                 return Err(ReportError::DocumentReadOnly.into());
             }
-            let changes = patch::patch(&mut package, document, blocks.clone())?;
+            let changes = patch::patch(&mut package, document, blocks.clone(), looks)?;
             if !changes.is_empty() {
                 let write = |file: &mut File| package.write(&changes, file);
-                let says = |package: &mut _| patch::says(package, blocks);
+                let says = |package: &mut _| patch::says(package, blocks, looks);
                 replace(&db, id, &report, path, write, says)?;
             }
             let (_, document) = open(path)?;
@@ -244,6 +248,7 @@ fn answer(
             revision,
             entry,
             read_only: document.read_only,
+            styles: document.styles(&blocks),
             blocks,
         },
     })
@@ -311,7 +316,11 @@ mod tests {
         text: &str,
     ) -> Result<ReportDocument, AppErrors> {
         let blocks = vec![plain(text)];
-        let edited = EditedDocument { based_on, blocks };
+        let edited = EditedDocument {
+            based_on,
+            blocks,
+            looks: false,
+        };
         let saved = save(Arc::clone(&files.temp.db), files.user, id, edited).await?;
         Ok(saved.data)
     }
@@ -381,7 +390,7 @@ mod tests {
             &files.report(id),
             &path,
             |file| io::Write::write_all(file, &wrong),
-            |package| patch::says(package, vec![plain("Rome!")]),
+            |package| patch::says(package, vec![plain("Rome!")], false),
         );
         assert_eq!(
             refused.unwrap_err().module::<ReportError>(),
@@ -483,6 +492,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn looks_are_saved_stay_when_an_older_app_saves_and_are_checked() {
+        let files = ReportFolder::new();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let new = json!({ "title": "Trip", "kind": "word" });
+        let (_, made) = send(&app, &token, "POST", "/libraries/1/items", Some(new)).await;
+        let document = format!("/{}/document", made["id"]);
+        let (_, opened) = send(&app, &token, "GET", &document, None).await;
+        let styles = opened["styles"].as_array().unwrap();
+        assert_eq!(styles[0]["id"], "Normal");
+        assert_eq!(styles[1]["name"], "Title");
+        assert_eq!(
+            (&styles[1]["half_points"], &styles[1]["font"]),
+            (&json!(56), &json!("Calibri"))
+        );
+
+        let edited = |based_on: &Value, looks: bool, span: Value| {
+            json!({ "based_on": based_on, "looks": looks, "blocks": [
+                { "type": "paragraph", "heading": null, "list": null, "style": "Title",
+                  "alignment": "center", "spans": [span] }] })
+        };
+        let span = json!({ "type": "text", "text": "Rome", "bold": false, "italic": null,
+            "underline": true, "color": "#ff0000", "highlight": "none", "font": "Arial",
+            "half_points": 23 });
+        let body = edited(&opened["revision"], true, span.clone());
+        let (status, saved) = send(&app, &token, "PUT", &document, Some(body)).await;
+        assert_eq!(status, 200, "{saved}");
+        let block = &saved["blocks"][0];
+        assert_eq!(block["spans"][0], span);
+        assert_eq!(
+            (&block["style"], &block["alignment"]),
+            (&json!("Title"), &json!("center"))
+        );
+
+        let older = json!({ "based_on": saved["revision"], "blocks": [
+            { "type": "paragraph", "heading": null, "list": null,
+              "spans": [{ "type": "text", "text": "Rome!", "bold": false, "italic": false }] }] });
+        let (status, kept) = send(&app, &token, "PUT", &document, Some(older)).await;
+        assert_eq!(status, 200, "{kept}");
+        let mut longer = block.clone();
+        longer["spans"][0]["text"] = json!("Rome!");
+        assert_eq!(kept["blocks"][0], longer);
+
+        for (name, value) in [
+            ("color", json!("red")),
+            ("color", json!("#ff00\"/>")),
+            ("highlight", json!("#12345")),
+            ("half_points", json!(1)),
+            ("font", json!("")),
+        ] {
+            let mut span = span.clone();
+            span[name] = value;
+            let body = edited(&kept["revision"], true, span);
+            let (status, _) = send(&app, &token, "PUT", &document, Some(body)).await;
+            assert_eq!(status, 400, "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_routes_make_open_save_rename_and_delete_a_document() {
         let files = ReportFolder::new();
         let token = logged_in(&files.temp, "maker", "member");
@@ -497,7 +565,8 @@ mod tests {
 
         let (status, opened) = send(&app, &token, "GET", &document, None).await;
         assert_eq!(status, 200);
-        let empty = json!([{ "type": "paragraph", "heading": null, "list": null, "spans": [] }]);
+        let empty = json!([{ "type": "paragraph", "heading": null, "list": null, "style": null,
+            "alignment": null, "spans": [] }]);
         assert_eq!(opened["blocks"], empty);
         assert_eq!(opened["read_only"], Value::Null);
 

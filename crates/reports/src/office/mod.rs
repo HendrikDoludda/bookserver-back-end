@@ -2,6 +2,7 @@
 
 pub mod package;
 pub mod text;
+pub mod theme;
 pub mod xml;
 
 use serde::Serialize;
