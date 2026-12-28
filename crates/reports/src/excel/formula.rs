@@ -1,5 +1,5 @@
 //! Formulas as Excel files hold them: English function names, commas between arguments, no `=` in
-//! front. Nothing is calculated; what one refers to is found, moved, and checked.
+//! front. What one refers to is found, moved, and checked; `calculate.rs` works it out.
 
 use std::ops::Range;
 
@@ -44,7 +44,7 @@ const ERRORS: [&str; 10] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Number,
     Text,
     Error,
@@ -236,15 +236,26 @@ impl End {
 }
 
 /// A reference in a formula, in one or two tokens around a colon.
-struct Reference {
+pub(super) struct Reference {
     /// The tokens it takes up.
-    tokens: Range<usize>,
+    pub tokens: Range<usize>,
     first: End,
     last: End,
 }
 
 impl Reference {
-    fn area(&self) -> Area {
+    /// Whether it names the same cells wherever the formula stands.
+    pub fn is_held(&self) -> bool {
+        let of = [
+            self.first.column,
+            self.first.row,
+            self.last.column,
+            self.last.row,
+        ];
+        of.iter().flatten().all(|(_, held)| *held)
+    }
+
+    pub fn area(&self) -> Area {
         let corner = |end: &End, row: u32, column: u32| Place {
             row: end.row.map_or(row, |(row, _)| row),
             column: end.column.map_or(column, |(column, _)| column),
@@ -256,29 +267,34 @@ impl Reference {
     }
 }
 
-struct Formula<'a> {
+pub(super) struct Formula<'a> {
     text: &'a str,
     tokens: Vec<Token>,
 }
 
 impl<'a> Formula<'a> {
-    fn read(text: &'a str) -> Option<Formula<'a>> {
+    pub fn read(text: &'a str) -> Option<Formula<'a>> {
         Some(Formula {
             text,
             tokens: tokens(text)?,
         })
     }
 
-    fn kind(&self, at: usize) -> Option<Kind> {
+    /// How many tokens it has.
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+
+    pub fn kind(&self, at: usize) -> Option<Kind> {
         self.tokens.get(at).map(|token| token.kind)
     }
 
-    fn word(&self, at: usize) -> &'a str {
+    pub fn word(&self, at: usize) -> &'a str {
         &self.text[self.tokens[at].range.clone()]
     }
 
     /// The reference that starts with the token `at`.
-    fn reference(&self, at: usize) -> Option<Reference> {
+    pub fn reference(&self, at: usize) -> Option<Reference> {
         let end = |at: usize| match self.kind(at)? {
             // `LOG10(` is a function, and `A1!` a sheet.
             Kind::Word if matches!(self.kind(at + 1), Some(Kind::Open | Kind::Bang)) => None,
@@ -307,7 +323,7 @@ impl<'a> Formula<'a> {
     }
 
     /// The sheet the token `at` names in front of its `!`.
-    fn sheet(&self, at: usize) -> Option<String> {
+    pub fn sheet(&self, at: usize) -> Option<String> {
         if self.kind(at + 1) != Some(Kind::Bang) {
             return None;
         }

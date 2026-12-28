@@ -1,4 +1,4 @@
-Restart the server and the app first: both are API version 30 now. Use copies of your own files.
+Restart the server and the app first: the server is API version 31 now, the app 30. Use copies of your own files.
 
 ## Sheets
 
@@ -9,3 +9,13 @@ Restart the server and the app first: both are API version 30 now. Use copies of
 - [ ] Delete a sheet a formula uses: refused, and it says why; delete one nothing uses: gone in Excel too, without a repair message
 - [ ] On a phone: long press a tab for its menu; the + stays in view with many tabs, and the name's dialog fits above the keyboard
 - [ ] In German: the new sheet is suggested as `Tabelle2`, and the menu and messages are German
+
+## Results
+
+They come with a save for now, not yet while editing.
+
+- [ ] Type `=SUM(A1:A3)` and an `=IF(…)` over numbers and save: the results show without the waiting icon, and change after the next save when a number does
+- [ ] The same file in Excel: no repair message, and the same results
+- [ ] A file of yours with many formulas: change a number they use, save, and note some results; Excel shows the same ones
+- [ ] `=TODAY()` in a cell shown as a date is today's, the next day as well
+- [ ] `=RAND()` and `=A1/3&" €"` keep the waiting icon; Excel shows them

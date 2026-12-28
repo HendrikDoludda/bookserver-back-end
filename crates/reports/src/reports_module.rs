@@ -20,9 +20,9 @@ use crate::{
     routes::{
         api_caller::{
             create_report, delete_report, get_document, get_file, get_library_reports, get_picture,
-            get_presentation, get_report, get_version, get_versions, get_workbook, rename_report,
-            report_events, restore_version, save_document, save_presentation, save_workbook,
-            send_ops,
+            get_presentation, get_report, get_version, get_versions, get_workbook,
+            get_workbook_results, rename_report, report_events, restore_version, save_document,
+            save_presentation, save_workbook, send_ops,
         },
         live::OpenReports,
     },
@@ -119,6 +119,10 @@ fn report_routes() -> Router<ReportsState> {
             get(get_workbook)
                 .put(save_workbook)
                 .layer(DefaultBodyLimit::max(MAX_PART_BYTES as usize)),
+        )
+        .route(
+            "/{id}/workbook/results",
+            post(get_workbook_results).layer(DefaultBodyLimit::max(MAX_PART_BYTES as usize)),
         )
         .route(
             "/{id}/presentation",

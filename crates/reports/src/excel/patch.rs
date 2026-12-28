@@ -2,7 +2,7 @@
 //! and results that no longer hold are taken out.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, HashMap, HashSet},
     io::{Read, Seek},
     sync::Arc,
 };
@@ -11,6 +11,7 @@ use quick_xml::escape::partial_escape;
 
 use super::{
     address::{Area, Place},
+    calculate::Values,
     conditions::{self, with_rules, Planned},
     formula::{self, Names},
     frame::{check_sizes, default_width, merged_after, widths, with_merged, with_widths},
@@ -80,6 +81,8 @@ pub(super) struct FrameEdit {
 pub struct Patch {
     pub changes: Changes,
     expected: HashMap<usize, Said>,
+    /// Whether a cell holds something else, so that results may be missing.
+    pub changes_content: bool,
     /// How the changed cells look.
     looks: Vec<(usize, Place, Look)>,
     rules: Vec<(usize, Vec<Planned>)>,
@@ -120,6 +123,7 @@ pub fn patch<R: Read + Seek>(
     let mut patch = Patch {
         changes: Changes::new(),
         expected: HashMap::new(),
+        changes_content: false,
         looks: Vec::new(),
         rules: Vec::new(),
     };
@@ -270,7 +274,8 @@ pub fn patch<R: Read + Seek>(
         }
     }
     let holds_content = |edit: &Edit| edit.content.is_some();
-    if edits.values().flat_map(BTreeMap::values).any(holds_content) {
+    patch.changes_content = edits.values().flat_map(BTreeMap::values).any(holds_content);
+    if patch.changes_content {
         let xml = recalculated(&workbook.xml)?;
         patch.changes.insert(package.document.clone(), xml);
     }
@@ -279,6 +284,63 @@ pub fn patch<R: Read + Seek>(
         package.remove_part("calcChain", &mut patch.changes)?;
     }
     Ok(patch)
+}
+
+impl Patch {
+    /// Writes the results `found` into their cells, on top of the changes.
+    pub fn take_in<R: Read + Seek>(
+        &mut self,
+        package: &mut Package<R>,
+        workbook: &Workbook,
+        found: &Values,
+    ) -> Result<(), OfficeError> {
+        for (number, results) in found {
+            let part = workbook.sheets.get(*number);
+            let part = part.and_then(|sheet| sheet.part.as_ref());
+            let part = part.ok_or(OfficeError::Unreadable)?;
+            let xml = package.changed(part, &self.changes)?;
+            let xml = with_addresses(xml.ok_or(OfficeError::Unreadable)?)?;
+            let tree = Tree::parse(&xml)?;
+            let grid = Grid::read(&tree)?;
+            let expected = match self.expected.entry(*number) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(said(workbook, &tree, &grid)?),
+            };
+            let mut rows: BTreeMap<u32, RowEdit> = BTreeMap::new();
+            for (place, result) in results {
+                let cell = grid.cell(*place).ok_or(OfficeError::Unreadable)?;
+                let fact = expected.cells.get_mut(place);
+                fact.ok_or(OfficeError::Unreadable)?.stored = result.clone();
+                let row = rows.entry(place.row).or_default();
+                let cell = with_result(&tree, cell, result)?;
+                row.cells.insert(place.column, Some(cell));
+            }
+            let xml = with_rows(&tree, &grid, &rows)?;
+            self.changes.insert(part.clone(), xml);
+        }
+        Ok(())
+    }
+}
+
+/// `cell`, which holds a formula, with `result`.
+fn with_result(tree: &Tree, cell: &Cell, result: &Stored) -> Result<String, OfficeError> {
+    let (kind, value) = match result {
+        Stored::Number(number) => (None, number_text(*number)),
+        Stored::Bool(value) => (Some("b"), u8::from(*value).to_string()),
+        Stored::Text(text) => (Some("str"), partial_escape(escaped(text)).into_owned()),
+        Stored::Error(error) => (Some("e"), error.clone()),
+        Stored::Nothing | Stored::Shared(_) => return Err(OfficeError::Misfit),
+    };
+    let mut written = with_attribute(tree.start_tag(cell.element), "t", kind)?;
+    for child in &cell.element.children {
+        if !matches!(tree.name(child), "v" | "is") {
+            written += tree.raw(child);
+            if tree.name(child) == "f" {
+                written += &format!("<v>{value}</v>");
+            }
+        }
+    }
+    Ok(written + "</c>")
 }
 
 /// Whether `package`, just written, says what `patch` was to make it say.
@@ -957,8 +1019,8 @@ mod tests {
             VerticalAlign,
         },
         test_files::{
-            cleared, date, formula as typed, number, opened, part, sheet_xml, text, view, workbook,
-            workbook_with, written, SECOND, SHEET,
+            cleared, date, formula as typed, number, opened, part, saved, sheet_xml, text, view,
+            workbook, workbook_with, written, SECOND, SHEET,
         },
     };
 
@@ -1751,8 +1813,8 @@ mod tests {
                     }),
                 });
                 edits.rules.push(RulesChange { sheet: 0, rules });
-                // `written` compares.
-                file = written(&file, edits).unwrap();
+                // `saved` compares.
+                file = saved(&file, edits).unwrap();
             }
         }
     }

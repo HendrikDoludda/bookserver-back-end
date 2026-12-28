@@ -7,11 +7,15 @@ use zip::ZipArchive;
 use super::{
     model::{Change, Edits, SheetView, Value},
     patch,
+    results::{self, Results},
     shown::Language,
     workbook::Workbook,
     NAMESPACE,
 };
-use crate::office::{package::Package, OfficeError};
+use crate::office::{
+    package::{Changes, Package},
+    OfficeError,
+};
 pub use crate::word::test_files::zip_of;
 
 pub const SHEET: &str = "xl/worksheets/sheet1.xml";
@@ -143,18 +147,54 @@ pub fn opened(file: &[u8]) -> Result<Opened, OfficeError> {
 
 pub fn view(file: &[u8], sheet: usize, language: Language) -> SheetView {
     let (mut package, workbook) = opened(file).unwrap();
-    let view = workbook.view(&mut package, sheet, language).unwrap();
-    view.unwrap()
+    let no_changes = Changes::new();
+    let none = Results::default();
+    let view = workbook.view(&mut package, (sheet, language), &no_changes, &none);
+    view.unwrap().unwrap()
+}
+
+/// A sheet as [`view`] has it, or why not.
+pub fn seen(
+    workbook: &Workbook,
+    package: &mut Package<Cursor<Vec<u8>>>,
+    sheet: usize,
+) -> Result<Option<SheetView>, OfficeError> {
+    let none = Results::default();
+    workbook.view(package, (sheet, Language::German), &Changes::new(), &none)
+}
+
+/// [`view`] with the results that are missing in the file.
+pub fn calculated_view(file: &[u8], sheet: usize, language: Language) -> SheetView {
+    let (mut package, workbook) = opened(file).unwrap();
+    let none = Changes::new();
+    let found = results::missing(&mut package, &workbook, &none, Some(sheet), language);
+    let view = workbook.view(&mut package, (sheet, language), &none, &found);
+    view.unwrap().unwrap()
 }
 
 /// `file` with `changes`, which it was checked to say.
 pub fn written(file: &[u8], changes: impl Into<Edits>) -> Result<Vec<u8>, OfficeError> {
     let (mut package, mut workbook) = opened(file)?;
     let patch = patch::patch(&mut package, &mut workbook, changes)?;
+    checked(package, &patch)
+}
+
+/// [`written`] with the results the changes lead to, as a save does it.
+pub fn saved(file: &[u8], changes: impl Into<Edits>) -> Result<Vec<u8>, OfficeError> {
+    let (mut package, mut workbook) = opened(file)?;
+    let whole = (None, Language::German);
+    let (patch, _) = results::patched(&mut package, &mut workbook, changes, whole)?;
+    checked(package, &patch)
+}
+
+fn checked(
+    mut package: Package<Cursor<Vec<u8>>>,
+    patch: &patch::Patch,
+) -> Result<Vec<u8>, OfficeError> {
     let mut target = Cursor::new(Vec::new());
     package.write(&patch.changes, &mut target).unwrap();
     let written = target.into_inner();
-    assert!(patch::says(&mut opened(&written)?.0, &patch)?);
+    assert!(patch::says(&mut opened(&written)?.0, patch)?);
     Ok(written)
 }
 

@@ -14,8 +14,8 @@ use futures::StreamExt;
 use crate::{
     api_models::{
         BatchAnswer, EditBatch, EditedDocument, EditedPresentation, EditedWorkbook, EventsQuery,
-        NewReport, PictureQuery, ReportDocument, ReportEntry, ReportPresentation, ReportText,
-        ReportTitle, ReportWorkbook, Restoration, SheetQuery, Version, VersionText,
+        NewReport, PictureQuery, ReportDocument, ReportEntry, ReportPresentation, ReportResults,
+        ReportText, ReportTitle, ReportWorkbook, Restoration, SheetQuery, Version, VersionText,
     },
     documents::{self, Download},
     presentations,
@@ -129,6 +129,20 @@ pub async fn save_workbook(
 ) -> Result<Json<WithId<ReportWorkbook>>, AppErrors> {
     Ok(Json(
         workbooks::save(db, session.0.user_id, id, edited).await?,
+    ))
+}
+
+/// `POST /api/v1/reports/{id}/workbook/results` with what [`save_workbook`] takes: what the formulas
+/// of the sheet asked for come to with those changes, `{"sheet", "results": [{"cell", "shown",
+/// "numeric", "outdated"}]}`; nothing is written. Refused as [`save_workbook`].
+pub async fn get_workbook_results(
+    session: AuthSession,
+    State(db): State<Arc<Database>>,
+    PathParams(id): PathParams<i64>,
+    JsonBody(edited): JsonBody<EditedWorkbook>,
+) -> Result<Json<ReportResults>, AppErrors> {
+    Ok(Json(
+        workbooks::results(db, session.0.user_id, id, edited).await?,
     ))
 }
 

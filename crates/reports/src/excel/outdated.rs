@@ -42,7 +42,7 @@ impl Cells {
             || self.areas.iter().any(|area| area.contains(place))
     }
 
-    fn meets(&self, area: &Area) -> bool {
+    pub fn meets(&self, area: &Area) -> bool {
         let rows = area.first.row..=area.last.row;
         self.columns
             .range(area.first.column..=area.last.column)

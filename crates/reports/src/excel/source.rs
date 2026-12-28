@@ -1,10 +1,15 @@
 //! A sheet's XML read into its cells, each with where it stands in the original.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use super::{
     address::{Area, Place, MAX_COLUMN, MAX_ROW},
     formula,
+    outdated::Cells,
 };
 use crate::office::{
     xml::{Element, Tree},
@@ -138,6 +143,20 @@ impl<'t> Grid<'t> {
         match grid.cells().filter(fills_several).count() > MAX_ARRAYS {
             true => Err(OfficeError::TooLarge),
             false => Ok(grid),
+        }
+    }
+
+    /// Gives cells the results `found` for them, and takes those `lost` away.
+    pub fn take_in(&mut self, found: Option<&BTreeMap<Place, Stored>>, lost: Option<&Cells>) {
+        if found.is_none() && lost.is_none() {
+            return;
+        }
+        for cell in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            if let Some(result) = found.and_then(|found| found.get(&cell.place)) {
+                (cell.stored, cell.has_result) = (result.clone(), true);
+            } else if cell.formula.is_some() && lost.is_some_and(|lost| lost.contains(cell.place)) {
+                (cell.stored, cell.has_result) = (Stored::Nothing, false);
+            }
         }
     }
 

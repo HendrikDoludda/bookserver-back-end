@@ -13,13 +13,14 @@ use super::{
     model::{
         Cell, Columns, FormatKind, Lock, Locked, Look, Row, SheetName, SheetView, Test, Value,
     },
+    results::Results,
     shown::{date_of, Format, Language},
     source::{self, is_true, pieces, rich_text, Grid, Spread, Stored},
     styles::{theme_colors, Styles},
     NAMESPACE,
 };
 use crate::office::{
-    package::Package,
+    package::{Changes, Package},
     xml::{Element, Tree},
     OfficeError, ReadOnly,
 };
@@ -193,19 +194,23 @@ impl Workbook {
         }
     }
 
-    /// The sheet with the number `sheet`; `None` when the app shows none of that number.
+    /// The sheet with the number `sheet`, as `changes` leave it and with `results`; `None` when the
+    /// app shows none of that number.
     pub fn view<R: Read + Seek>(
         &self,
         package: &mut Package<R>,
-        sheet: usize,
-        language: Language,
+        (sheet, language): (usize, Language),
+        changes: &Changes,
+        results: &Results,
     ) -> Result<Option<SheetView>, OfficeError> {
         let Some(part) = self.sheets.get(sheet).and_then(Sheet::shown) else {
             return Ok(None);
         };
-        let xml = package.part(part)?.ok_or(OfficeError::Unreadable)?;
+        let xml = package.changed(part, changes)?;
+        let xml = xml.ok_or(OfficeError::Unreadable)?;
         let tree = Tree::parse(&xml)?;
-        let grid = Grid::read(&tree)?;
+        let mut grid = Grid::read(&tree)?;
+        grid.take_in(results.found.get(&sheet), results.lost.get(&sheet));
         let Locks { locked, tables } = locked(package, part, &grid)?;
         let mut view = SheetView {
             sheet,
@@ -540,7 +545,7 @@ mod tests {
     use super::*;
     use crate::excel::{
         model::{FormatKind, Lock},
-        test_files::{self, opened, sheet_xml, view, workbook, workbook_with, zip_of, SHEET},
+        test_files::{self, opened, seen, sheet_xml, view, workbook, workbook_with, zip_of, SHEET},
     };
 
     fn cell<'v>(view: &'v SheetView, name: &str) -> &'v Cell {
@@ -635,7 +640,7 @@ mod tests {
             ]
         );
         for none in [1, 2, 4] {
-            let view = book.view(&mut package, none, Language::German).unwrap();
+            let view = seen(&book, &mut package, none).unwrap();
             assert!(view.is_none(), "{none}");
         }
     }
@@ -709,7 +714,7 @@ mod tests {
                 Ok(opened) => opened,
                 Err(error) => return Some(error),
             };
-            book.view(&mut package, 0, Language::German).err()
+            seen(&book, &mut package, 0).err()
         };
         assert!(opened(b"\xd0\xcf\x11\xe0").is_err(), "encrypted");
         assert!(opened(&zip_of(&[("a", b"b")])).is_err());
@@ -743,7 +748,7 @@ mod tests {
             .collect();
         let file = workbook(&rows);
         let (mut package, book) = opened(&file).unwrap();
-        let refused = book.view(&mut package, 0, Language::German).err();
+        let refused = seen(&book, &mut package, 0).err();
         assert_eq!(refused, Some(OfficeError::TooLarge));
     }
 

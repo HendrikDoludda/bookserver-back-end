@@ -63,6 +63,8 @@ percent-encoding = "2.3.2"
 tower-http = {version = "0.7.1", features = ["full"]}
 tower = "0.5.3"
 uuid = {version="1.26.0", features=["v4",]}
+# Pinned: a young crate, tried against Excel's results in this version (`excel/functions.rs`).
+ironcalc_base = "=0.9.1"
 jiff = { version = "0.2.38", features = ["serde"] }
 directories = "6.0.0"
 totp-rs = { version = "6.0.0", features = ["otpauth"] }

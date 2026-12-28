@@ -4,11 +4,11 @@
 use std::{fs::File, path::Path, sync::Arc};
 
 use crate::{
-    api_models::{EditedWorkbook, ReportWorkbook, SheetQuery},
+    api_models::{CellResult, EditedWorkbook, ReportResults, ReportWorkbook, SheetQuery},
     documents::{entry_of, replace, with_file},
-    excel::{patch, sheets, shown::Language, workbook::Workbook},
+    excel::{model::Value, patch, results, sheets, shown::Language, workbook::Workbook},
     files,
-    office::package::Package,
+    office::package::{Changes, Package},
     report_errors::ReportError,
     report_models::ReportKind,
 };
@@ -52,6 +52,7 @@ pub async fn save(
         language,
     } = edited;
     let mut query = SheetQuery { sheet, language };
+    let language = Language::of(query.language.as_deref());
     files::on_disk(move || {
         with_file(&db, user_id, id, ReportKind::Excel, |report, path| {
             if report.revision != based_on {
@@ -75,7 +76,8 @@ pub async fn save(
                 }
                 query.sheet = Some(patch.shown);
             } else {
-                let patch = patch::patch(&mut package, &mut workbook, edits)?;
+                let patch =
+                    results::patched(&mut package, &mut workbook, edits, (None, language))?.0;
                 if !patch.changes.is_empty() {
                     let write = |file: &mut File| package.write(&patch.changes, file);
                     let says = |package: &mut _| patch::says(package, &patch);
@@ -84,6 +86,59 @@ pub async fn save(
             }
             let (mut package, workbook) = open(path)?;
             answer(&db, user_id, id, (&mut package, &workbook), &query)
+        })
+    })
+    .await
+}
+
+/// The results that the changes of `edited` would lead to on the sheet it asks for, worked out
+/// without writing anything; refused as [`save`].
+pub async fn results(
+    db: Arc<Database>,
+    user_id: i64,
+    id: i64,
+    edited: EditedWorkbook,
+) -> Result<ReportResults, AppErrors> {
+    let EditedWorkbook {
+        based_on,
+        edits,
+        sheet_change,
+        sheet,
+        language,
+    } = edited;
+    if sheet_change.is_some() {
+        return Err(AppErrors::InvalidRequest);
+    }
+    let query = SheetQuery { sheet, language };
+    let language = Language::of(query.language.as_deref());
+    files::on_disk(move || {
+        with_file(&db, user_id, id, ReportKind::Excel, |report, path| {
+            if report.revision != based_on {
+                return Err(ReportError::Changed.into());
+            }
+            let (mut package, mut workbook) = open(path)?;
+            if workbook.read_only.is_some() {
+                return Err(ReportError::DocumentReadOnly.into());
+            }
+            let sheet = shown_sheet(&workbook, &query)?;
+            let for_sheet = (Some(sheet), language);
+            let (patch, results) = results::patched(&mut package, &mut workbook, edits, for_sheet)?;
+            let view = workbook.view(&mut package, (sheet, language), &patch.changes, &results)?;
+            let cells = view.ok_or(DatabaseError::EntryNotFound)?.cells;
+            let formulas = cells
+                .into_iter()
+                .filter(|cell| matches!(cell.value, Value::Formula { .. }));
+            Ok(ReportResults {
+                sheet,
+                results: formulas
+                    .map(|cell| CellResult {
+                        cell: cell.cell,
+                        shown: cell.shown.unwrap_or_default(),
+                        numeric: cell.numeric,
+                        outdated: cell.outdated,
+                    })
+                    .collect(),
+            })
         })
     })
     .await
@@ -116,7 +171,9 @@ fn answer(
 ) -> Result<WithId<ReportWorkbook>, AppErrors> {
     let sheet = shown_sheet(workbook, query)?;
     let language = Language::of(query.language.as_deref());
-    let view = workbook.view(package, sheet, language)?;
+    let no_changes = Changes::new();
+    let results = results::missing(package, workbook, &no_changes, Some(sheet), language);
+    let view = workbook.view(package, (sheet, language), &no_changes, &results)?;
     let (revision, entry) = entry_of(db, user_id, id)?;
     Ok(WithId {
         id,
@@ -210,7 +267,8 @@ mod tests {
             .unwrap();
         assert_eq!(saved.revision, opened.revision + 1);
         assert_eq!(saved.sheet.cells[0].shown.as_deref(), Some("2.00 €"));
-        assert!(saved.sheet.cells[1].outdated);
+        assert!(!saved.sheet.cells[1].outdated);
+        assert_eq!(saved.sheet.cells[1].shown.as_deref(), Some("4"));
         let on_disk = view(&fs::read(&path).unwrap(), 0, Language::English);
         assert_eq!(on_disk, saved.sheet);
         assert_eq!(files.names(), ["Costs.xlsx"], "nothing left beside it");
@@ -352,7 +410,7 @@ mod tests {
         assert_eq!(cells[1]["shown"], "50%");
         let look = cells[1]["look"].as_u64().unwrap() as usize;
         assert_eq!(saved["sheet"]["looks"][look]["bold"], true);
-        assert_eq!(cells[2]["outdated"], true);
+        assert_eq!(cells[2]["shown"], "1");
         assert_eq!(
             cells[3]["value"],
             json!({ "type": "text", "text": "=1+1" }),
@@ -360,7 +418,7 @@ mod tests {
         );
         let file = fs::read(files.root.join("Costs.xlsx")).unwrap();
         let sheet = String::from_utf8(part(&file, SHEET)).unwrap();
-        assert!(sheet.contains("<f>B1*2</f>"), "{sheet}");
+        assert!(sheet.contains("<f>B1*2</f><v>1</v>"), "{sheet}");
 
         let (status, late) = send(&app, &token, "PUT", &book, Some(edited)).await;
         assert_eq!((status, &late["error"]), (409, &json!("report_changed")));
@@ -385,6 +443,69 @@ mod tests {
         assert_eq!(renamed["file"], "Sums.xlsx");
         assert_eq!(send(&app, &token, "DELETE", &one, None).await.0, 204);
         assert!(files.names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn results_of_unsaved_changes_are_answered_and_nothing_is_written() {
+        let (files, path, id) = costs();
+        let before = fs::read(&path).unwrap();
+        let token = logged_in(&files.temp, "maker", "member");
+        let app = reports_app(&files.temp);
+        let route = format!("/{id}/workbook/results");
+        let typed = |formula: &str| {
+            json!([
+                { "sheet": 0, "cell": "A1", "value": { "type": "number", "number": 2 } },
+                { "sheet": 0, "cell": "C1", "value": { "type": "formula", "formula": formula } },
+            ])
+        };
+        let edited = json!({ "based_on": 0, "language": "de", "changes": typed("B1/8") });
+        let (status, answer) = send(&app, &token, "POST", &route, Some(edited)).await;
+        let expected = json!({ "sheet": 0, "results": [
+            { "cell": "B1", "shown": "4", "numeric": true, "outdated": false },
+            { "cell": "C1", "shown": "0,5", "numeric": true, "outdated": false },
+        ] });
+        assert_eq!((status, answer), (200, expected));
+        let edited = json!({ "based_on": 0, "changes": typed("RAND()") });
+        let (_, answer) = send(&app, &token, "POST", &route, Some(edited)).await;
+        assert_eq!(
+            answer["results"][1],
+            json!({ "cell": "C1", "shown": "", "numeric": false, "outdated": true })
+        );
+
+        let add = json!({ "type": "add", "name": "Trip" });
+        for (body, expected) in [
+            (
+                json!({ "based_on": 5, "changes": [] }),
+                (409, "report_changed"),
+            ),
+            (
+                json!({ "based_on": 0, "changes": typed("1+") }),
+                (400, "formula_invalid"),
+            ),
+            (
+                json!({ "based_on": 0, "changes": [], "sheet_change": add }),
+                (400, "invalid_request"),
+            ),
+            (
+                json!({ "based_on": 0, "changes": [], "sheet": 1 }),
+                (404, "not_found"),
+            ),
+        ] {
+            let (status, answer) = send(&app, &token, "POST", &route, Some(body.clone())).await;
+            assert_eq!(
+                (status, answer["error"].as_str().unwrap()),
+                expected,
+                "{body}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(files.report(id).revision, 0);
+
+        let stranger = logged_in(&files.temp, "stranger", "member");
+        restrict(&files.temp, "stranger", &[]);
+        let edited = json!({ "based_on": 0, "changes": [] });
+        let (status, _) = send(&app, &stranger, "POST", &route, Some(edited)).await;
+        assert_eq!(status, 404);
     }
 
     #[tokio::test]

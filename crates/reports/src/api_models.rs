@@ -106,6 +106,22 @@ pub struct ReportWorkbook {
     pub sheet: SheetView,
 }
 
+/// What the formulas of the sheet `sheet` come to with changes that aren't saved.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReportResults {
+    pub sheet: usize,
+    pub results: Vec<CellResult>,
+}
+
+/// As the cell of a [`SheetView`] has them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CellResult {
+    pub cell: String,
+    pub shown: String,
+    pub numeric: bool,
+    pub outdated: bool,
+}
+
 /// Which sheet a device asks for, the first when left out, and the language its numbers show in.
 #[derive(Debug, Default, Deserialize)]
 pub struct SheetQuery {
