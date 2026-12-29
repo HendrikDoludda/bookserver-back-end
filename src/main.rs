@@ -5,7 +5,7 @@ use bookserver_books::{
     book_module::BooksModule,
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
     routes::uploads,
-    scanner::pdfium::bind_pdfium,
+    scanner::{pdf_helper, pdf_helpers::PdfHelpers},
 };
 use bookserver_core::app_state::CoreState;
 use bookserver_core::config;
@@ -43,8 +43,20 @@ use bookserver_video::{
 };
 use std::sync::Arc;
 
+fn main() -> anyhow::Result<()> {
+    // Before anything of the server starts: a helper has no log, no settings and no data folder.
+    #[cfg(feature = "books")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == pdf_helper::ARGUMENT)
+    {
+        return pdf_helper::run().context("The PDF helper stopped");
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
     let listen_address = config::get_listen_address().context("The listen settings are invalid")?;
@@ -94,8 +106,12 @@ async fn main() -> anyhow::Result<()> {
         let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
         let metadata = MetadataProviders::new(contact.clone(), provider_keys.clone())
             .context("Failed to set up the HTTP client for the metadata providers")?;
+        let pdf_helpers =
+            PdfHelpers::of_this_binary().context("The server's own binary can't be found")?;
+        let on_trial = pdf_helpers.clone();
+        std::thread::spawn(move || on_trial.try_out());
         BooksModule::new(provider_keys, metadata, MetadataJobs::new())
-            .with_pdfium(bind_pdfium().map(Arc::new))
+            .with_pdf_helpers(pdf_helpers)
             .with_scan_threads(scan_threads)
     };
     #[cfg(feature = "music")]

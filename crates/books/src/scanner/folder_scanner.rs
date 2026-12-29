@@ -15,7 +15,6 @@ use std::{
 
 use blake3::Hasher;
 use once_cell::sync::Lazy;
-use pdfium_render::prelude::Pdfium;
 use regex::Regex;
 use rusqlite::{Connection, ToSql};
 use tracing::{info, warn};
@@ -31,6 +30,7 @@ use crate::database_related_scripts::db_books;
 use crate::database_related_scripts::db_checkpoints;
 use crate::scanner::comic_info;
 use crate::scanner::file_details::{self, FileDetails, Wanted};
+use crate::scanner::pdf_helpers::{PdfHelpers, PdfReaders};
 use bookserver_core::data_models::models::{Directory, QuerySeparator, WithId};
 use bookserver_core::data_models::scan_model::{
     ScanFailure, ScanProblem, ScanProgress, ScanReport,
@@ -91,7 +91,7 @@ static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
 /// answers what it did and where its time went, once its last book is written. `progress` hears
 /// how many books the walk found, then how far the scan got after each book. `heartbeat` hears
 /// every step; once the worker gives up on the scan, it writes nothing more. A PDF's cover and
-/// pages are read through `pdfium`. Up to `threads` threads read books at once, while this one
+/// pages are read by `pdf_helpers`, started for this scan. Up to `threads` threads read books at once, while this one
 /// stores them in the order the walk found them.
 #[allow(
     clippy::too_many_arguments,
@@ -100,7 +100,7 @@ static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
 pub fn scan(
     db: &Database,
     covers: &Covers,
-    pdfium: Option<&Pdfium>,
+    pdf_helpers: &PdfHelpers,
     targets: &[ScanTarget],
     full: bool,
     threads: usize,
@@ -133,7 +133,7 @@ pub fn scan(
     let scanning = Scanning {
         db,
         covers,
-        pdfium,
+        pdfs: &pdf_helpers.for_scan(),
         context: &context,
         heartbeat,
         measure: &measure,
@@ -480,7 +480,7 @@ fn record<R: Send>(
 struct Scanning<'a> {
     db: &'a Database,
     covers: &'a Covers,
-    pdfium: Option<&'a Pdfium>,
+    pdfs: &'a PdfReaders<'a>,
     context: &'a ScanContext,
     heartbeat: &'a Heartbeat,
     measure: &'a Measure,
@@ -913,8 +913,8 @@ impl Scanning<'_> {
 
     /// What `found`'s file states, with the `facts` of its contents if wanted; and, if `cover` is,
     /// the name of the cover file of the contents that hash to `hash`, written unless it is there.
-    /// `FileUnreadable` when the file system failed opening or reading it, so the book is read
-    /// again at the next scan.
+    /// `FileUnreadable` when the file system failed opening or reading it, and `Panicked` when a PDF
+    /// ended its helper, so the book is read again at the next scan.
     fn details(
         &self,
         found: &Found,
@@ -928,14 +928,11 @@ impl Scanning<'_> {
                 facts,
                 cover: cover && existing.is_none(),
             };
-            let mut details = file_details::read(
-                &found.path,
-                &found.format,
-                self.pdfium,
-                wanted,
-                self.heartbeat,
-            )
-            .map_err(|_| ScanProblem::FileUnreadable)?;
+            let mut details = match found.format {
+                BookFormat::Pdf => self.pdfs.read(&found.path, wanted, self.heartbeat)?,
+                _ => file_details::read(&found.path, &found.format, wanted, self.heartbeat)
+                    .map_err(|_| ScanProblem::FileUnreadable)?,
+            };
             // Taken out: read books wait for the writer, and a picture can be large.
             let picture = details.cover.take();
             let written = existing.or_else(|| self.covers.write_picture(hash, picture.as_ref()?));
@@ -1367,10 +1364,11 @@ mod tests {
         directory_id: i64,
         found: &Found,
     ) -> Result<Stored, ScanProblem> {
+        let no_helpers = PdfHelpers::none();
         let scanning = Scanning {
             db,
             covers,
-            pdfium: None,
+            pdfs: &no_helpers.for_scan(),
             context: &ScanContext::default(),
             heartbeat: &Heartbeat::default(),
             measure: &Measure::default(),
@@ -4619,10 +4617,11 @@ mod tests {
     ) -> Result<Stored, ScanProblem> {
         let found = found(path);
         let print = fingerprint(&found);
+        let no_helpers = PdfHelpers::none();
         let scanning = Scanning {
             db,
             covers,
-            pdfium: None,
+            pdfs: &no_helpers.for_scan(),
             context: &ScanContext::default(),
             heartbeat: &Heartbeat::default(),
             measure: &Measure::default(),
@@ -5395,10 +5394,11 @@ mod tests {
             fs::copy(&lost, copy).unwrap();
         }
         fs::remove_file(&lost).unwrap();
+        let no_helpers = PdfHelpers::none();
         let scanning = Scanning {
             db: &temp.db,
             covers: &covers,
-            pdfium: None,
+            pdfs: &no_helpers.for_scan(),
             context: &ScanContext::default(),
             heartbeat: &Heartbeat::default(),
             measure: &Measure::default(),
@@ -5450,5 +5450,82 @@ mod tests {
 
         assert_eq!(report.measures.threads, 3);
         assert_eq!(spots, books, "the book being stored, never one read ahead");
+    }
+
+    #[test]
+    fn pdfs_are_read_by_helpers_and_one_that_ends_its_helper_costs_itself_only() {
+        use crate::scanner::{pdf_helpers::stand_in, pdf_messages::Answer};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let pdfs: Vec<PathBuf> = (1..=12)
+            .map(|n| dir.write(&format!("Dune v{n:02}.pdf"), format!("%PDF {n}").as_bytes()))
+            .collect();
+        let crashing = std::sync::Arc::new(AtomicBool::new(true));
+        let crashes = crashing.clone();
+        let helpers = stand_in::helpers(Duration::from_secs(20), move |path, _, say| {
+            if path.ends_with("Dune v05.pdf") && crashes.load(Ordering::SeqCst) {
+                return false;
+            }
+            say(Answer::Pages(7));
+            say(Answer::Cover(bookserver_core::test_support::encoded_image(
+                image::ImageFormat::Jpeg,
+                2,
+                3,
+            )));
+            say(Answer::Done);
+            true
+        });
+        let scan = || {
+            let target = ScanTarget {
+                directory_id: directory,
+                root: dir.path().to_path_buf(),
+                folder: dir.path().to_path_buf(),
+            };
+            super::scan(
+                &temp.db,
+                &covers,
+                &helpers,
+                &[target],
+                true,
+                4,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap()
+        };
+
+        let first = scan();
+        crashing.store(false, Ordering::SeqCst);
+        let second = scan();
+
+        assert_eq!(first.added, 11);
+        assert_eq!(
+            first.failures,
+            [ScanFailure {
+                directory_id: directory,
+                relative_path: "Dune v05.pdf".to_string(),
+                error_key: ScanProblem::Panicked,
+            }]
+        );
+        assert_eq!((second.added, second.unchanged), (1, 11), "tried again");
+        for pdf in &pdfs {
+            let cover = stored_cover(&temp.db, pdf).expect("a cover");
+            assert!(covers.path_of(&cover).is_file());
+            let pages = temp.db.read_now(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT page_count FROM books WHERE file_path = ?1",
+                        [pdf.to_string_lossy()],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )
+                    .unwrap())
+            });
+            assert_eq!(pages.unwrap(), Some(7));
+        }
     }
 }

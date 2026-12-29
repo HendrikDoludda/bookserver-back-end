@@ -11,8 +11,6 @@ use std::{
     time::Duration,
 };
 
-use image::ImageFormat;
-use pdfium_render::prelude::*;
 use tracing::warn;
 use zip::{result::ZipError, ZipArchive};
 
@@ -63,12 +61,12 @@ pub struct FileDetails {
 #[derive(Debug, PartialEq)]
 pub struct Unreadable;
 
-/// What the book of `format` at `path` states and holds, as `wanted`; a PDF's through `pdfium`.
+/// What the book of `format` at `path` states and holds, as `wanted`; of a PDF nothing, which only a
+/// helper reads (`pdf_helpers.rs`).
 /// Every read beats `heartbeat`.
 pub fn read(
     path: &Path,
     format: &BookFormat,
-    pdfium: Option<&Pdfium>,
     wanted: Wanted,
     heartbeat: &Heartbeat,
 ) -> Result<FileDetails, Unreadable> {
@@ -81,7 +79,7 @@ pub fn read(
         BookFormat::Epub => epub(path, wanted, &reads),
         BookFormat::Cbz => cbz(path, wanted, &reads),
         BookFormat::ImageComic => image_folder(path, wanted, &reads),
-        BookFormat::Pdf => pdf(path, pdfium, wanted, &reads),
+        BookFormat::Pdf => Ok(FileDetails::default()),
         BookFormat::Audio => audio_file(path, wanted, &reads),
         BookFormat::AudioFolder => audio_folder(path, wanted, &reads),
         BookFormat::None => Ok(measured()),
@@ -344,63 +342,6 @@ fn folder_image(folder: &Path, reads: &Reads) -> Result<Option<Picture>, Unreada
     }
 }
 
-fn pdf(
-    path: &Path,
-    pdfium: Option<&Pdfium>,
-    wanted: Wanted,
-    reads: &Reads,
-) -> Result<FileDetails, Unreadable> {
-    // A PDF's Title, Author and Subject as often name what made the file as the book: none is read.
-    let Some(pdfium) = pdfium else {
-        return Ok(FileDetails::default());
-    };
-    let mut details = measured();
-    if !wanted.facts && !wanted.cover {
-        return Ok(details);
-    }
-    let document = match pdfium.load_pdf_from_reader(reads.open(path)?, None) {
-        Ok(document) => document,
-        Err(error) => {
-            logged::<()>(path, "document", Err(pdf_error(error)));
-            return Ok(details);
-        }
-    };
-    if wanted.facts {
-        details.page_count = Some(document.pages().len());
-    }
-    if wanted.cover {
-        details.cover = logged(path, "cover", rendered_cover(&document));
-    }
-    Ok(details)
-}
-
-/// The PDF's first page, rendered as a JPEG.
-fn rendered_cover(document: &PdfDocument) -> Result<Picture, BookFileError> {
-    let config = PdfRenderConfig::new()
-        .set_target_width(1000)
-        .set_maximum_height(2000)
-        .rotate_if_landscape(PdfPageRenderRotation::Degrees90, true);
-    let page = document.pages().get(0).map_err(pdf_error)?;
-    let image = page
-        .render_with_config(&config)
-        .map_err(pdf_error)?
-        .as_image()
-        .map_err(pdf_error)?
-        .into_rgb8();
-    let mut jpeg = Vec::new();
-    image::DynamicImage::ImageRgb8(image)
-        .write_to(&mut io::Cursor::new(&mut jpeg), ImageFormat::Jpeg)
-        .map_err(pdf_error)?;
-    Ok(Picture {
-        bytes: jpeg,
-        extension: "jpg",
-    })
-}
-
-fn pdf_error(error: impl Debug) -> BookFileError {
-    BookFileError::Pdf(format!("{error:?}"))
-}
-
 /// `bytes` as a cover picture, as [`Picture::read`] tells one.
 fn picture(bytes: Vec<u8>) -> Result<Picture, BookFileError> {
     Picture::read(bytes).ok_or(BookFileError::NoPicture)
@@ -523,6 +464,7 @@ fn mark(failed: &AtomicBool, error: &io::Error) {
 mod tests {
     use std::io::Cursor;
 
+    use image::ImageFormat;
     use lofty::{picture::PictureType, tag::ItemKey};
 
     use super::*;
@@ -541,7 +483,7 @@ mod tests {
     };
 
     fn read_as(path: &Path, format: BookFormat, wanted: Wanted) -> Result<FileDetails, Unreadable> {
-        read(path, &format, None, wanted, &Heartbeat::default())
+        read(path, &format, wanted, &Heartbeat::default())
     }
 
     fn png() -> Vec<u8> {
@@ -1091,14 +1033,7 @@ mod tests {
         );
         let heartbeat = Heartbeat::default();
 
-        read(
-            &folder,
-            &BookFormat::AudioFolder,
-            None,
-            EVERYTHING,
-            &heartbeat,
-        )
-        .unwrap();
+        read(&folder, &BookFormat::AudioFolder, EVERYTHING, &heartbeat).unwrap();
 
         assert!(heartbeat.beats() >= 3, "{} beats", heartbeat.beats());
     }
@@ -1134,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_without_pdfium_is_not_opened_and_not_measured() {
+    fn a_pdf_is_not_opened_here_and_not_measured() {
         let dir = TempDir::new();
         let gone = dir.path().join("gone.pdf");
 
@@ -1335,7 +1270,7 @@ mod tests {
         let cbz = dir.write_cbz("Big.cbz", &[("001.png", &noise)]);
         let heartbeat = Heartbeat::default();
 
-        read(&cbz, &BookFormat::Cbz, None, EVERYTHING, &heartbeat).unwrap();
+        read(&cbz, &BookFormat::Cbz, EVERYTHING, &heartbeat).unwrap();
 
         assert!(heartbeat.beats() >= 2, "{} beats", heartbeat.beats());
     }

@@ -3,9 +3,8 @@
 State: in progress
 
 Several threads read books or photos at once during a scan, so a first scan of a large library ends sooner.
-It pays off for CBZ, EPUB, image-folder and photo libraries: PDFium does one thing at a time across every
-thread (pdfium-render's `thread_safe` lock), so PDFs gain only their hashing and the JPEG encoding
-of their cover.
+It pays off for CBZ, EPUB, image-folder and photo libraries, and for PDFs through the
+[helper processes](114-pdf-helper-processes.md).
 
 ## Build
 - [x] 8 h · Worker threads hash and read the details and covers of new and changed books while one writer stores them, in the order the walk found them, so moved and duplicate files end as they do today; the stall watchdog hears every worker, and a stalled scan names the book its writer waits for [BE]

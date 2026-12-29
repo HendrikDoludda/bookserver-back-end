@@ -11,10 +11,10 @@ use axum::{
     routing::{get, patch, post, put},
     Router,
 };
-use pdfium_render::prelude::Pdfium;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
+use crate::scanner::pdf_helpers::PdfHelpers;
 use crate::{
     database_related_scripts::db_books,
     metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
@@ -218,9 +218,9 @@ pub struct BooksModule {
     provider_keys: ProviderKeyCipher,
     metadata: MetadataProviders,
     metadata_jobs: MetadataJobs,
-    /// The library a PDF's cover is rendered and its pages counted with; `None` without it: a PDF
-    /// then gets neither, but still its row.
-    pdfium: Option<Arc<Pdfium>>,
+    /// What renders a PDF's cover and counts its pages; without helpers a PDF gets neither, but
+    /// still its row.
+    pdf_helpers: PdfHelpers,
     /// How many books a scan reads at once.
     scan_threads: usize,
 }
@@ -235,14 +235,17 @@ impl BooksModule {
             provider_keys,
             metadata,
             metadata_jobs,
-            pdfium: None,
+            pdf_helpers: PdfHelpers::none(),
             scan_threads: 1,
         }
     }
 
-    /// The same module, its scanner rendering PDFs with `pdfium`.
-    pub fn with_pdfium(self, pdfium: Option<Arc<Pdfium>>) -> Self {
-        BooksModule { pdfium, ..self }
+    /// The same module, its scanner reading PDFs with `pdf_helpers`; none without this.
+    pub fn with_pdf_helpers(self, pdf_helpers: PdfHelpers) -> Self {
+        BooksModule {
+            pdf_helpers,
+            ..self
+        }
     }
 
     /// The same module, its scanner reading up to `scan_threads` books at once; one without this.
@@ -317,7 +320,7 @@ impl Scanner for BooksModule {
         folder_scanner::scan(
             db,
             covers,
-            self.pdfium.as_deref(),
+            &self.pdf_helpers,
             targets,
             full,
             self.scan_threads,

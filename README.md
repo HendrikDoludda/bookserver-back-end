@@ -18,7 +18,7 @@ system.
 
 ### From source
 
-Needs Rust 1.96 or newer. PDF covers also need the PDFium library, as step 1 of
+Needs Rust 1.96 or newer. PDF covers also need the PDFium library, as step 2 of
 [local.md](docs/run-deploy/local.md#run) describes; without it, PDFs are listed without covers.
 
 ```sh
