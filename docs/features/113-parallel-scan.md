@@ -1,6 +1,6 @@
 # Parallel scan
 
-State: in progress
+State: completed
 
 Several threads read books or photos at once during a scan, so a first scan of a large library ends sooner.
 It pays off for CBZ, EPUB, image-folder and photo libraries, and for PDFs through the
@@ -13,4 +13,4 @@ It pays off for CBZ, EPUB, image-folder and photo libraries, and for PDFs throug
 - [x] 0.5 h · `ScanMeasures` answers `threads`, and the log line at a scan's end names it, as step times summed over threads can exceed the scan's total [BE]
 - [x] 1 h · Manage → Scans shows "Read by N threads at once" below the last scan's step times, for 2 or more [FE]
 - [x] 0.25 h · Texts for the thread count, English and German [BE]
-- [ ] 0.5 h · Measure by hand: a release build scans a CBZ or EPUB library, then a photo library, each from an empty catalog with `SCAN_THREADS=1`, then with the default; the second ends sooner
+- [x] 0.5 h · Measure by hand: a release build scans a CBZ or EPUB library, then a photo library, each from an empty catalog with `SCAN_THREADS=1`, then with the default; the second ends sooner

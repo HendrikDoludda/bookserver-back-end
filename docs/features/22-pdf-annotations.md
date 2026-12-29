@@ -1,6 +1,6 @@
 # PDF annotations
 
-State: in progress
+State: completed
 
 Per-user highlights on PDFs, each with a comment or without, stored in the backend so any client can
 read them back. They are private to their owner and never written into the PDF.
