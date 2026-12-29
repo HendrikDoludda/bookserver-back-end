@@ -28,7 +28,7 @@ flowchart TD
 - [ ] ? h · Library types Movies and Shows, owned by the video module: `Module`'s scanner, migrations, cover names and removed directories [BE]
 - [ ] ? h · ffmpeg and ffprobe found at start, per the ffmpeg decision; without them the video module says so and scans nothing [BE]
 - [ ] ? h · Names read as Plex and Jellyfin read them: `Movie (2019)`, versions, `S01E02`, `S01E01-E02`, specials, episodes by date, `{tmdb-…}`, `{tvdb-…}` and `{imdb-…}` ids; samples and extras skipped [BE]
-- [ ] ? h · The scan through the core's `Scanner`: a new or changed file read with ffprobe, one that hangs given up on; a moved file keeps its row, found by a hash of its size, start and end instead of the whole file [BE]
+- [ ] ? h · The scan through the core's `Scanner` takes `.mkv`, `.mp4`, `.m4v` and `.mov`: a new or changed file read with ffprobe, one that hangs given up on; a moved file keeps its row, found by a hash of its size, start and end instead of the whole file [BE]
 - [ ] ? h · Subtitle files and local pictures beside a video taken in; its poster from the provider, else the local one [BE]
 - [ ] ? h · Uploads into a scanned Movies or Shows folder take video, subtitle and artwork files, previewed as the scan will read them [BE] [FE]
 

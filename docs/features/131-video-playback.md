@@ -23,7 +23,7 @@ flowchart TD
 ```
 
 ## Build
-- [ ] ? h · Sample files, with their sources in the app's `commands.md`: Dolby Vision profiles 5, 7, 8.1 and 8.4, HDR10, HDR10+, HLG, VC-1, TrueHD, DTS-HD, PGS, 10-bit H.264, interlaced MPEG-2 [FE]
+- [ ] ? h · Sample files in MKV, MP4 and MOV, the containers your library has, with their sources in the app's `commands.md`: Dolby Vision profiles 5, 7, 8.1 and 8.4, HDR10, HDR10+, HLG, VC-1, TrueHD, DTS-HD, PGS, 10-bit H.264, interlaced MPEG-2 [FE]
 - [ ] ? h · Spike in a scratch app outside both repos, each sample through media_kit as shipped, [`media_kit_hdr`](https://github.com/getmydia/media_kit_hdr) (macOS, iOS, Windows), [AetherEngine](https://github.com/superuser404notfound/AetherEngine) (macOS, iOS) and Media3 on a `SurfaceView` (Android): colours, what reaches the display, seeking, subtitles, Flutter's controls on top, playing from the `LoopbackProxy`, dropped frames, licence and size gained. Stops for the decisions below [FE]
 - [ ] ? h · libmpv builds with the VC-1, TrueHD and PGS decoders and libplacebo, for macOS, iOS, Android and Windows, per the licence decision; the app's licence list and `libmpv_SOURCES.txt` follow [FE]
 - [ ] ? h · Image subtitles — PGS, VobSub, DVB — drawn by libmpv: media_kit sets `sub-visibility=no` and draws text alone [FE]
@@ -43,6 +43,7 @@ flowchart TD
 - [ ] May a build ship a GPL libmpv? — blocks: the libmpv builds. `media_kit_hdr`'s Windows build is GPL 3, which would put that download under the GPL. Suggested: no — LGPL builds on every platform, made by us where nobody offers one.
 
 ## Missing information
+- [ ] The video, sound and subtitle formats inside your MKV, MP4 and MOV files; those found decide which samples and decoders come first — answered by: ffprobe over your library
 - [ ] The models of your TVs and monitors, for the formats each takes, and which computer goes on the TV — answered by: you
 - [ ] Whether a Mac puts out Dolby Vision on an external display, or HDR10 only — answered by: the spike, on your TV
 - [ ] The licence of `media_kit_hdr`'s macOS and iOS builds — answered by: their build scripts, in the spike
