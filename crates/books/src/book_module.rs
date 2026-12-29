@@ -21,17 +21,19 @@ use crate::{
     routes::{
         api_caller::{
             library::{
-                add_chapter, add_checkpoint, add_reading_sessions, add_series_to_library,
-                choose_library_cover, choose_series_cover, clear_library_reading_mode,
-                delete_chapter, delete_checkpoint, delete_series, get_cover, get_current_book,
-                get_goals, get_library_authors, get_library_tags, get_next_book, get_page,
-                get_pages, get_progress, get_series, get_series_children, get_series_in_library,
-                get_statistics, get_track, get_tracks, list_chapters, list_checkpoints,
-                list_series, merge_series, plan_series, planned_series, remove_goal,
-                remove_series_from_library, remove_series_score, request_file, reset_library_cover,
-                reset_series_cover, retrieve_metadata, save_progress, search_catalog, set_goal,
+                add_annotation, add_chapter, add_checkpoint, add_reading_sessions,
+                add_series_to_library, choose_library_cover, choose_series_cover,
+                clear_library_reading_mode, delete_annotation, delete_chapter, delete_checkpoint,
+                delete_series, get_cover, get_current_book, get_goals, get_library_authors,
+                get_library_tags, get_next_book, get_page, get_pages, get_progress, get_series,
+                get_series_children, get_series_in_library, get_statistics, get_track, get_tracks,
+                list_annotations, list_chapters, list_checkpoints, list_series, merge_series,
+                plan_series, planned_series, remove_goal, remove_series_from_library,
+                remove_series_score, request_file, reset_library_cover, reset_series_cover,
+                retrieve_metadata, save_progress, search_catalog, set_goal,
                 set_library_reading_mode, set_reading_mode, set_series_score, started_books,
-                unplan_series, update_book, update_chapter, update_checkpoint, update_series,
+                unplan_series, update_annotation, update_book, update_chapter, update_checkpoint,
+                update_series,
             },
             metadata::{
                 choose_metadata_source, get_metadata_candidates, list_metadata_providers,
@@ -199,6 +201,14 @@ fn books_routes() -> Router<BooksState> {
         .route(
             "/checkpoints/{id}",
             patch(update_checkpoint).delete(delete_checkpoint),
+        )
+        .route(
+            "/books/{id}/annotations",
+            get(list_annotations).post(add_annotation),
+        )
+        .route(
+            "/annotations/{id}",
+            patch(update_annotation).delete(delete_annotation),
         )
         .route("/covers/{kind}/{id}", get(get_cover))
         .route("/directories/{id}/folders", get(list_folders))

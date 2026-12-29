@@ -1,14 +1,16 @@
 //! Books' models as the operation traits see them: each one's table and key, how a row reads and
 //! how it is inserted, updated, searched and deleted.
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, types::Type, Connection, Row};
+use serde_json::json;
 
 use crate::{
     book_models::{
         BookChapter, BookChapterDatabaseColumns, BookDatabaseColumns, BookFormat, BookLanguage,
         BookLibraryDatabaseColumns, BookLibraryMetadata, BookMetadata, BookSeriesMetadata,
-        Checkpoint, CheckpointDatabaseColumns, HandEdited, SeriesDatabaseColumns,
-        SeriesLibraryConnection, SeriesMatchKey,
+        Checkpoint, CheckpointDatabaseColumns, HandEdited, PdfAnnotation,
+        PdfAnnotationDatabaseColumns, SeriesDatabaseColumns, SeriesLibraryConnection,
+        SeriesMatchKey,
     },
     metadata::MetadataProvider,
 };
@@ -49,6 +51,14 @@ impl Table for Checkpoint {
 }
 
 impl Keyed for Checkpoint {
+    const KEY: &'static str = "id";
+}
+
+impl Table for PdfAnnotation {
+    const TABLE: &'static str = "pdf_annotations";
+}
+
+impl Keyed for PdfAnnotation {
     const KEY: &'static str = "id";
 }
 
@@ -134,6 +144,23 @@ impl FromRow for BookChapter {
     }
 }
 
+impl FromRow for PdfAnnotation {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        let rects: String = row.get("rects")?;
+        Ok(Self {
+            user_id: row.get("user_id")?,
+            book_id: row.get("book_id")?,
+            page: row.get("page")?,
+            rects: serde_json::from_str(&rects).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
+            })?,
+            comment: row.get("comment")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}
+
 impl FromRow for Checkpoint {
     fn from_row(row: &Row) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -190,6 +217,11 @@ impl Extract for BookChapter {
 
 impl Extract for Checkpoint {
     const COLUMNS: &'static str = "id, book_id, position, total, name, description, parent_id";
+}
+
+impl Extract for PdfAnnotation {
+    const COLUMNS: &'static str =
+        "id, user_id, book_id, page, rects, comment, created_at, updated_at";
 }
 
 impl Extract for BookSeriesMetadata {
@@ -286,6 +318,28 @@ impl Insert for Checkpoint {
     }
 }
 
+impl Insert for PdfAnnotation {
+    fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
+        let query = "INSERT INTO pdf_annotations (user_id, book_id, page, rects, comment, \
+                     created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let params = params![
+            self.user_id,
+            self.book_id,
+            self.page,
+            json!(self.rects).to_string(),
+            self.comment,
+            self.created_at,
+            self.updated_at
+        ];
+        conn.execute(query, params).map_err(logged(
+            "inserting into",
+            "pdf_annotations",
+            DatabaseError::InsertionFailure,
+        ))?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
 impl Insert for BookSeriesMetadata {
     fn insert(&self, conn: &Connection) -> Result<i64, DatabaseError> {
         let query = "INSERT INTO series (name, match_key, description, cover_image, \
@@ -357,6 +411,10 @@ impl Update for Checkpoint {
     type Column = CheckpointDatabaseColumns;
 }
 
+impl Update for PdfAnnotation {
+    type Column = PdfAnnotationDatabaseColumns;
+}
+
 impl Update for BookSeriesMetadata {
     type Column = SeriesDatabaseColumns;
 }
@@ -375,6 +433,10 @@ impl Search for Checkpoint {
     type Column = CheckpointDatabaseColumns;
 }
 
+impl Search for PdfAnnotation {
+    type Column = PdfAnnotationDatabaseColumns;
+}
+
 impl Search for BookMetadata {
     type Column = BookDatabaseColumns;
 }
@@ -391,6 +453,10 @@ impl Delete for BookMetadata {
 
 impl Delete for Checkpoint {
     type Column = CheckpointDatabaseColumns;
+}
+
+impl Delete for PdfAnnotation {
+    type Column = PdfAnnotationDatabaseColumns;
 }
 
 impl Delete for BookChapter {
@@ -423,6 +489,7 @@ mod tests {
             keyed::<BookMetadata>(),
             keyed::<BookChapter>(),
             keyed::<Checkpoint>(),
+            keyed::<PdfAnnotation>(),
             keyed::<BookSeriesMetadata>(),
             keyed::<BookLibraryMetadata>(),
         ]);

@@ -14,24 +14,26 @@ use axum::{
 
 use crate::{
     book_errors::{PageError, TrackError},
-    book_models::{BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, ReadingProgress},
+    book_models::{
+        BookChapter, BookMetadata, BookSeriesMetadata, Checkpoint, PdfAnnotation, ReadingProgress,
+    },
     book_pages::{self, PageContent},
     book_tracks,
     data_models::books_model::{
         BookChanges, BookDetails, BookListQuery, BookSummary, BookTracks, ChapterChanges,
         CheckpointChanges, FoundSeries, LibraryCoverChoice, LibrarySeries, NewChapter,
-        NewCheckpoint, PageSummary, ProgressChange, ReadingModeChange, ReadingModeSetting,
-        ScoreChange, SearchQuery, SearchResults, SeriesBook, SeriesChanges, SeriesCoverChoice,
-        SeriesDetails, SeriesListQuery, SeriesListing, SeriesMerge, SeriesScores, SeriesSummary,
-        StartedBook,
+        NewCheckpoint, NewPdfAnnotation, PageSummary, PdfAnnotationChange, ProgressChange,
+        ReadingModeChange, ReadingModeSetting, ScoreChange, SearchQuery, SearchResults, SeriesBook,
+        SeriesChanges, SeriesCoverChoice, SeriesDetails, SeriesListQuery, SeriesListing,
+        SeriesMerge, SeriesScores, SeriesSummary, StartedBook,
     },
     data_models::goal_model::{Goal, GoalPeriod, GoalTarget, GoalsQuery},
     data_models::statistics_model::{ReadingSessions, Statistics, StatisticsQuery},
     database_related_scripts::db_reading_progress,
     routes::{
-        book_chapters, book_management, browse, checkpoints, library_management, plan_to_read,
-        reading_goals, reading_history, reading_modes, reading_progress, search, series_scores,
-        served_files,
+        book_chapters, book_management, browse, checkpoints, library_management, pdf_annotations,
+        plan_to_read, reading_goals, reading_history, reading_modes, reading_progress, search,
+        series_scores, served_files,
     },
 };
 use bookserver_core::{
@@ -42,7 +44,7 @@ use bookserver_core::{
     stream_reader::serve_file,
 };
 
-use super::readers::{BookReader, CoverReader, SeriesReader};
+use super::readers::{AnnotationOwner, BookReader, CoverReader, SeriesReader};
 use bookserver_core::routes::api_caller::extractors::{
     AdminSession, AuthSession, JsonBody, LibraryReader, PathParams, QueryParams,
 };
@@ -350,6 +352,53 @@ pub async fn delete_checkpoint(
     PathParams(id): PathParams<i64>,
 ) -> Result<StatusCode, AppErrors> {
     checkpoints::remove_checkpoint(db, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/books/{id}/annotations`: what the calling user marked in the book, by page. 404 for
+/// an unknown book.
+pub async fn list_annotations(
+    BookReader { user_id, id }: BookReader,
+    State(db): State<Arc<Database>>,
+) -> Result<Json<Vec<WithId<PdfAnnotation>>>, AppErrors> {
+    Ok(Json(
+        pdf_annotations::annotations_of_book(db, user_id, id).await?,
+    ))
+}
+
+/// `POST /api/v1/books/{id}/annotations` with `{"page", "rects", "comment"?}`: answers 201 with
+/// the calling user's new annotation. 400 `invalid_annotation` or `annotation_too_long`; 404 for an
+/// unknown book.
+pub async fn add_annotation(
+    BookReader { user_id, id }: BookReader,
+    State(db): State<Arc<Database>>,
+    JsonBody(new): JsonBody<NewPdfAnnotation>,
+) -> Result<(StatusCode, Json<WithId<PdfAnnotation>>), AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    let annotation = pdf_annotations::add_annotation(db, user_id, id, new, now).await?;
+    Ok((StatusCode::CREATED, Json(annotation)))
+}
+
+/// `PATCH /api/v1/annotations/{id}` with `{"comment"}`, `null` leaving a plain highlight: answers
+/// the changed annotation. 400 `invalid_request` without the field, or `annotation_too_long`; 404
+/// for one that isn't the calling user's.
+pub async fn update_annotation(
+    AnnotationOwner { id }: AnnotationOwner,
+    State(db): State<Arc<Database>>,
+    JsonBody(change): JsonBody<PdfAnnotationChange>,
+) -> Result<Json<WithId<PdfAnnotation>>, AppErrors> {
+    let now = convert_system_time_to_unix_time(SystemTime::now());
+    Ok(Json(
+        pdf_annotations::change_annotation(db, id, change, now).await?,
+    ))
+}
+
+/// `DELETE /api/v1/annotations/{id}`: 204; 404 for one that isn't the calling user's.
+pub async fn delete_annotation(
+    AnnotationOwner { id }: AnnotationOwner,
+    State(db): State<Arc<Database>>,
+) -> Result<StatusCode, AppErrors> {
+    pdf_annotations::remove_annotation(db, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

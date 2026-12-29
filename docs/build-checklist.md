@@ -10,7 +10,7 @@
 | Network shares & removable drives | cross-cutting | in progress | [84-network-shares-and-removable-drives](features/84-network-shares-and-removable-drives.md) |
 | Reports | Phase 2 | completed | [21-reports](features/21-reports.md) |
 | Report folders | Phase 2 | completed | [128-report-folders](features/128-report-folders.md) |
-| PDF annotations | Phase 2 | not started | [22-pdf-annotations](features/22-pdf-annotations.md) |
+| PDF annotations | Phase 2 | in progress | [22-pdf-annotations](features/22-pdf-annotations.md) |
 | OPDS catalog feed | Phase 2 | not started | [23-opds-feed](features/23-opds-feed.md) |
 | Download permission | Phase 2 | not started | [24-download-permissions](features/24-download-permissions.md) |
 | Desktop auto-update | Phase 2 | blocked | [25-desktop-auto-update](features/25-desktop-auto-update.md) |

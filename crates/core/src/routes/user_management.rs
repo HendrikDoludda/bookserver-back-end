@@ -835,6 +835,8 @@ mod tests {
                     }
                     for sql in [
                         "INSERT INTO reading_progress (user_id, book_id) VALUES (?1, ?2)",
+                        "INSERT INTO pdf_annotations (user_id, book_id, page, rects, created_at, \
+                         updated_at) VALUES (?1, ?2, 0, '[]', 0, 0)",
                         "INSERT INTO finished_books (user_id, book_id, finished_at, utc_offset) \
                          VALUES (?1, ?2, 1, 0)",
                         "INSERT INTO reading_sessions (user_id, app_id, book_id, kind, started_at, \
@@ -878,6 +880,7 @@ mod tests {
             "user_settings",
             "reading_progress",
             "finished_books",
+            "pdf_annotations",
             "reading_sessions",
             "reading_goals",
             "reading_modes",

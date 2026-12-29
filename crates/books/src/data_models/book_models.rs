@@ -525,6 +525,41 @@ impl AsRef<str> for CheckpointDatabaseColumns {
     }
 }
 
+// === PDF annotation model ====================================================
+/// What a user marked in a PDF: a highlight, or with a comment a commented one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PdfAnnotation {
+    /// Never answered: a user reads only their own.
+    #[serde(skip)]
+    pub user_id: i64,
+    pub book_id: i64,
+    /// Counted from 0.
+    pub page: i64,
+    /// Each `[left, top, right, bottom]`, from 0 to 1 of the page as shown, from its top left.
+    pub rects: Vec<[f64; 4]>,
+    pub comment: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub enum PdfAnnotationDatabaseColumns {
+    UserId,
+    BookId,
+    Comment,
+    UpdatedAt,
+}
+
+impl AsRef<str> for PdfAnnotationDatabaseColumns {
+    fn as_ref(&self) -> &str {
+        match self {
+            PdfAnnotationDatabaseColumns::UserId => "user_id",
+            PdfAnnotationDatabaseColumns::BookId => "book_id",
+            PdfAnnotationDatabaseColumns::Comment => "comment",
+            PdfAnnotationDatabaseColumns::UpdatedAt => "updated_at",
+        }
+    }
+}
+
 // === Series-Library connection model =========================================
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesLibraryConnection {

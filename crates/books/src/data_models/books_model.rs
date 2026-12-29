@@ -125,6 +125,23 @@ pub struct CheckpointChanges {
     pub parent_id: Option<Option<i64>>,
 }
 
+/// `POST /api/v1/books/{id}/annotations`: the page, counted from 0, the rectangles marked on it,
+/// each `[left, top, right, bottom]` from 0 to 1 of the page, and an optional comment.
+#[derive(Debug, Deserialize)]
+pub struct NewPdfAnnotation {
+    pub page: i64,
+    pub rects: Vec<[f64; 4]>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+/// `PATCH /api/v1/annotations/{id}`: `null` takes the comment off.
+#[derive(Debug, Deserialize)]
+pub struct PdfAnnotationChange {
+    #[serde(default, deserialize_with = "present")]
+    pub comment: Option<Option<String>>,
+}
+
 /// `PATCH /api/v1/books/{id}`: a field left out stays as it is, a value sets it by hand, and `null`
 /// clears it.
 #[derive(Debug, Default, Deserialize)]

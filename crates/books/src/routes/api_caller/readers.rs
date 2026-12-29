@@ -63,6 +63,27 @@ where
     }
 }
 
+/// The PDF annotation `{id}` is the caller's own, in a book they see.
+pub struct AnnotationOwner {
+    pub id: i64,
+}
+
+impl<S> FromRequestParts<S> for AnnotationOwner
+where
+    S: Send + Sync,
+    Arc<Database>: FromRef<S>,
+{
+    type Rejection = AppErrors;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let (_, PathId { id }) = caller_seeing(parts, state, |conn, user_id, path: &PathId| {
+            db_visibility::owns_annotation(conn, user_id, path.id)
+        })
+        .await?;
+        Ok(AnnotationOwner { id })
+    }
+}
+
 /// The caller sees the `{kind}` row `{id}` whose cover is asked for.
 #[derive(Deserialize)]
 pub struct CoverReader {

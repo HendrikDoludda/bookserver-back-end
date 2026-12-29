@@ -139,7 +139,8 @@ impl ModuleError for ScoreError {
     }
 }
 
-/// Changes an admin makes to series, books, chapters and checkpoints.
+/// Changes an admin makes to series, books, chapters and checkpoints, and a user to what they
+/// marked in a PDF.
 #[derive(Error, Debug)]
 pub enum CatalogError {
     #[error("A release year is outside 1 to 9999, or the first comes after the last")]
@@ -166,6 +167,10 @@ pub enum CatalogError {
          checkpoint; or the checkpoint has sub-arcs of its own"
     )]
     InvalidCheckpointParent,
+    #[error("The annotated book is no PDF, or the marked place lies outside its pages")]
+    InvalidAnnotation,
+    #[error("An annotation's comment is longer than 5000 characters")]
+    AnnotationTooLong,
 }
 
 impl ModuleError for CatalogError {
@@ -185,6 +190,8 @@ impl ModuleError for CatalogError {
             CatalogError::InvalidCheckpointParent => {
                 (StatusCode::BAD_REQUEST, "invalid_checkpoint_parent")
             }
+            CatalogError::InvalidAnnotation => (StatusCode::BAD_REQUEST, "invalid_annotation"),
+            CatalogError::AnnotationTooLong => (StatusCode::BAD_REQUEST, "annotation_too_long"),
         }
     }
 }
@@ -437,6 +444,16 @@ pub fn client_error_cases() -> Vec<(
             CatalogError::InvalidCheckpointParent.into(),
             StatusCode::BAD_REQUEST,
             "invalid_checkpoint_parent",
+        ),
+        (
+            CatalogError::InvalidAnnotation.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_annotation",
+        ),
+        (
+            CatalogError::AnnotationTooLong.into(),
+            StatusCode::BAD_REQUEST,
+            "annotation_too_long",
         ),
         (
             UploadError::InvalidFolderName.into(),

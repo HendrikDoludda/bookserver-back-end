@@ -1,4 +1,11 @@
 {
+  "annotation_area": "Bereich markieren",
+  "annotation_area_hint": "Ziehe über die Stelle, die du markieren möchtest.",
+  "annotation_comment": "Kommentar",
+  "annotation_highlight": "Markieren",
+  "annotation_remove_question": "Diese Markierung und ihren Kommentar entfernen?",
+  "annotation_title": "Deine Markierung",
+  "annotations_failed": "Deine Markierungen in diesem PDF konnten nicht geladen werden.",
   "book_style": "Stil des Buchs",
   "chapter_add": "Kapitel hinzufügen",
   "chapter_edit": "Kapitel bearbeiten",

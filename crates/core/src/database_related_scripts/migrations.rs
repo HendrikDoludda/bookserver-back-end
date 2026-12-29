@@ -253,6 +253,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0037_reading_goals.sql"),
         step: None,
     },
+    Migration {
+        version: 38,
+        name: "pdf_annotations",
+        sql: include_str!("../../migrations/0038_pdf_annotations.sql"),
+        step: None,
+    },
 ];
 
 /// Migration 8: every series' match key composed (NFC), as the scanner now builds its keys.
@@ -3576,5 +3582,34 @@ mod tests {
         assert!(add("/books/Dune.m4b", 0).is_ok());
         assert!(add("/books/Dune 2.m4b", 41_400_123).is_ok());
         assert!(add("/books/Dune 3.m4b", -1).is_err());
+    }
+
+    #[test]
+    fn a_filled_database_of_the_thirty_seventh_schema_gains_annotations_and_keeps_its_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        apply(&mut conn, CORE, &MIGRATIONS[..37]).unwrap();
+        conn.execute(
+            "INSERT INTO books (title, author, format, language, tags, file_path) \
+             VALUES ('Paper', 'Someone', 'pdf', 'en', '', '/books/Paper.pdf')",
+            [],
+        )
+        .unwrap();
+        let book = conn.last_insert_rowid();
+        let user = crate::test_support::insert_user(&conn, "alice");
+
+        run(&mut conn, &Modules::default()).unwrap();
+
+        assert!(applied(&conn, 38));
+        let add = |page: i64, rects: &str| {
+            conn.execute(
+                "INSERT INTO pdf_annotations (user_id, book_id, page, rects, created_at, \
+                 updated_at) VALUES (?1, ?2, ?3, ?4, 0, 0)",
+                params![user, book, page, rects],
+            )
+        };
+        assert!(add(0, "[[0,0,1,1]]").is_ok());
+        assert!(add(-1, "[[0,0,1,1]]").is_err());
+        assert!(add(0, "[[0,0").is_err());
     }
 }

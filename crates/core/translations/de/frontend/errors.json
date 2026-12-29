@@ -1,5 +1,6 @@
 {
   "account_disabled": "Dieses Konto ist deaktiviert. Bitte den Admin deines Servers, es wieder zu aktivieren.",
+  "annotation_too_long": "Ein Kommentar darf bis zu 5.000 Zeichen lang sein.",
   "candidate_not_found": "Diesen Eintrag gibt es in der Online-Quelle nicht.",
   "default_language_disabled": "Die Standardsprache muss eingeschaltet sein.",
   "directory_not_found": "Unter diesem Pfad gibt es auf dem Server keinen Ordner.",
@@ -29,6 +30,7 @@
   "incorrect_password": "Dein aktuelles Passwort ist falsch.",
   "insufficient_storage": "Auf dem Laufwerk ist nicht genug Platz für diese Datei.",
   "internal_error": "Auf dem Server ist etwas schiefgegangen. Versuche es später noch einmal.",
+  "invalid_annotation": "Diese Stelle im PDF kann nicht markiert werden.",
   "invalid_book_details": "Diese Angaben passen nicht: ein Titel mit bis zu 500 Zeichen, bis zu 10 Autoren mit je bis zu 200 Zeichen, eine Beschreibung mit bis zu 10.000 Zeichen, bis zu 50 Tags mit je bis zu 100 Zeichen und Band- und Kapitelnummern ab 0.",
   "invalid_chapter_page": "Ein Kapitel beginnt auf einer Seite seines Buchs, von 1 bis zur letzten. Ein EPUB mit fließendem Text und ein Hörbuch haben keine Seiten für Kapitel.",
   "invalid_checkpoint_description": "Die Beschreibung eines Checkpoints darf bis zu 300 Zeichen lang sein.",

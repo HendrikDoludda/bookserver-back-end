@@ -3,8 +3,12 @@
 
 use rusqlite::Connection;
 
+use crate::book_models::PdfAnnotation;
 use bookserver_core::{
-    database_related_scripts::{db::logged, db_library_access::sees_everything},
+    database_related_scripts::{
+        db::{logged, Database},
+        db_library_access::sees_everything,
+    },
     error_types::DatabaseError,
 };
 
@@ -35,6 +39,21 @@ pub fn sees_book(conn: &Connection, user_id: i64, book_id: i64) -> Result<bool, 
             user_id,
             book_id,
         )?)
+}
+
+/// Whether the PDF annotation is the user's own, in a book they see.
+pub fn owns_annotation(
+    conn: &Connection,
+    user_id: i64,
+    annotation_id: i64,
+) -> Result<bool, DatabaseError> {
+    match Database::get_entry_with_connection::<PdfAnnotation>(conn, annotation_id) {
+        Ok(annotation) if annotation.user_id == user_id => {
+            sees_book(conn, user_id, annotation.book_id)
+        }
+        Ok(_) | Err(DatabaseError::EntryNotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn in_visible_library(
