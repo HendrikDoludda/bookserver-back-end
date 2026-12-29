@@ -55,15 +55,18 @@ impl BooksDatabase for TempDatabase {
 
 /// Books, its providers at a port nothing listens on.
 pub fn books_module() -> Arc<dyn Module> {
+    books_module_reading_with(1)
+}
+
+fn books_module_reading_with(scan_threads: usize) -> Arc<dyn Module> {
     let metadata = MetadataProviders::at(
         &format!("http://127.0.0.1:{}", unused_port()),
         Duration::from_secs(5),
     );
-    Arc::new(BooksModule::new(
-        test_provider_keys(),
-        metadata,
-        MetadataJobs::new(),
-    ))
+    Arc::new(
+        BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new())
+            .with_scan_threads(scan_threads),
+    )
 }
 
 /// Books alone ([`books_module`]), for tests that call the core's library code with books' part.
@@ -71,8 +74,21 @@ pub fn books_modules() -> Modules {
     Modules::new(vec![books_module()]).expect("books registers")
 }
 
-/// The core's scan of `scope`, books registered: how books' scanner tests run a scan.
+/// The core's scan of `scope`, books registered: how books' scanner tests run a scan. It reads one
+/// book at a time.
 pub fn scan_with_books(
+    db: &Database,
+    covers: &Covers,
+    scope: &ScanScope,
+    heartbeat: &Heartbeat,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanReport, AppErrors> {
+    scan_with_threads(1, db, covers, scope, heartbeat, progress)
+}
+
+/// [`scan_with_books`], reading up to `threads` books at once.
+pub fn scan_with_threads(
+    threads: usize,
     db: &Database,
     covers: &Covers,
     scope: &ScanScope,
@@ -82,7 +98,7 @@ pub fn scan_with_books(
     bookserver_core::scanner::scan::scan(
         db,
         covers,
-        &books_modules(),
+        &Modules::new(vec![books_module_reading_with(threads)]).expect("books registers"),
         &ModuleSwitches::default(),
         scope,
         heartbeat,

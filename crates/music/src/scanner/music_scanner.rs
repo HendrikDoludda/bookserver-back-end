@@ -108,13 +108,16 @@ pub fn scan(
                 }
                 heartbeat.at(path);
                 let reading = Instant::now();
-                let stored = store(db, covers, target, path, &context, heartbeat, &measure);
+                let mut size = None;
+                let stored = store(
+                    db, covers, target, path, &context, heartbeat, &measure, &mut size,
+                );
                 let format = path
                     .extension()
                     .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
                     .unwrap_or_default();
                 let took = reading.elapsed();
-                measure.book(target.directory_id, &target.root, path, &format, took);
+                measure.book(target.directory_id, &target.root, path, &format, size, took);
                 stored
             },
             |report| {
@@ -178,6 +181,10 @@ struct Place<'a> {
 /// Stores the track at `path` as a new one — or as a moved one, in the row whose file `context`
 /// shows gone — or brings its stored row up to date with it. Its file is read only when its
 /// fingerprint changed, its tags only when its contents did.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
 fn store(
     db: &Database,
     covers: &Covers,
@@ -186,8 +193,8 @@ fn store(
     context: &ScanContext,
     heartbeat: &Heartbeat,
     measure: &Measure,
+    size: &mut Option<u64>,
 ) -> Result<Stored, ScanProblem> {
-    measure.sized(None);
     let file_path = path.to_string_lossy().into_owned();
     // Taken before the file is read: a change while it is read then shows at the next scan.
     let fingerprint = fs::metadata(path)
@@ -215,7 +222,7 @@ fn store(
             measure.hashed(read)
         })
     })?;
-    measure.sized(contents.size);
+    *size = contents.size;
     let place = Place {
         target,
         path,

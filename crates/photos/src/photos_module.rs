@@ -25,7 +25,17 @@ use bookserver_core::{
 };
 
 /// Photos' part of the server.
-pub struct PhotosModule;
+#[derive(Default)]
+pub struct PhotosModule {
+    scan_threads: usize,
+}
+
+impl PhotosModule {
+    /// Photos, a scan reading up to `scan_threads` of them at once; the default reads one.
+    pub fn new(scan_threads: usize) -> Self {
+        PhotosModule { scan_threads }
+    }
+}
 
 /// Photos' migrations, numbered from 1; an applied one is never edited.
 const MIGRATIONS: &[Migration] = &[Migration {
@@ -81,7 +91,7 @@ impl Scanner for PhotosModule {
         heartbeat: &Heartbeat,
         progress: &mut dyn FnMut(ScanProgress),
     ) -> Result<ScanReport, AppErrors> {
-        photo_scanner::scan(db, targets, heartbeat, progress)
+        photo_scanner::scan(db, targets, self.scan_threads, heartbeat, progress)
     }
 }
 

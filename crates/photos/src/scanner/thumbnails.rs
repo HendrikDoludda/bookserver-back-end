@@ -5,8 +5,10 @@ use std::{
     collections::HashSet,
     error::Error,
     fs::{self, File},
-    io::{self, BufReader},
+    io::{self, BufReader, Seek, SeekFrom},
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
+    sync::{Condvar, Mutex, PoisonError},
 };
 
 use image::{
@@ -21,7 +23,7 @@ use bookserver_core::{
     database_related_scripts::db::logged,
     db::Database,
     error_types::{AppErrors, DatabaseError},
-    scanner::{cover_image_retriever::write_whole, heartbeat::Heartbeat},
+    scanner::{cover_image_retriever::write_whole, heartbeat::Heartbeat, lock},
 };
 
 const FOLDER: &str = "photos_thumbnails";
@@ -32,14 +34,115 @@ const LONGER_SIDE: u32 = 512;
 
 const QUALITY: u8 = 80;
 
-/// The most memory a picture is unpacked into: `MAX_PIXELS` at 4 bytes each.
+/// The most memory pictures are unpacked into, one alone or several at once: `MAX_PIXELS` at 4
+/// bytes each.
 const MAX_BYTES: u64 = MAX_PIXELS * 4;
 
-/// The threads a HEIC is unpacked on: few enough that a small server still answers meanwhile.
+/// The threads HEICs are unpacked on, all of them together: few enough that a small server still
+/// answers meanwhile.
 const HEIC_THREADS: usize = 4;
 
 /// The largest colour profile copied into a thumbnail; a camera's or phone's is under 4 KB.
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
+
+/// What the threads of one scan share as they unpack pictures.
+pub struct Unpacking {
+    memory: Budget,
+    heic: Budget,
+    /// The threads each HEIC takes of `heic`.
+    heic_threads: usize,
+    /// The hashes whose thumbnail is being made.
+    making: Mutex<HashSet<String>>,
+    made: Condvar,
+}
+
+impl Unpacking {
+    /// For a scan that reads photos on `scan_threads` threads.
+    pub fn on(scan_threads: usize) -> Self {
+        Unpacking {
+            memory: Budget::of(MAX_BYTES),
+            heic: Budget::of(HEIC_THREADS as u64),
+            heic_threads: (HEIC_THREADS / scan_threads.max(1)).max(1),
+            making: Mutex::default(),
+            made: Condvar::new(),
+        }
+    }
+
+    /// Waits until no other thread makes the thumbnail of `hash`, and keeps them from it while the
+    /// answer is held.
+    fn claim<'a>(&'a self, hash: &'a str) -> Claim<'a> {
+        let mut making = lock(&self.making);
+        while making.contains(hash) {
+            making = self
+                .made
+                .wait(making)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        making.insert(hash.to_string());
+        Claim {
+            unpacking: self,
+            hash,
+        }
+    }
+}
+
+struct Claim<'a> {
+    unpacking: &'a Unpacking,
+    hash: &'a str,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        lock(&self.unpacking.making).remove(self.hash);
+        self.unpacking.made.notify_all();
+    }
+}
+
+/// An amount threads take parts of, waiting while too little of it is free.
+struct Budget {
+    whole: u64,
+    free: Mutex<u64>,
+    returned: Condvar,
+}
+
+impl Budget {
+    fn of(whole: u64) -> Self {
+        Budget {
+            whole,
+            free: Mutex::new(whole),
+            returned: Condvar::new(),
+        }
+    }
+
+    /// Takes `amount`, or all of it when that is less, until the answer is dropped.
+    fn take(&self, amount: u64) -> Taken<'_> {
+        let amount = amount.min(self.whole);
+        let mut free = lock(&self.free);
+        while *free < amount {
+            free = self
+                .returned
+                .wait(free)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *free -= amount;
+        Taken {
+            budget: self,
+            amount,
+        }
+    }
+}
+
+struct Taken<'a> {
+    budget: &'a Budget,
+    amount: u64,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *lock(&self.budget.free) += self.amount;
+        self.budget.returned.notify_all();
+    }
+}
 
 /// Where the thumbnails lie.
 pub struct Thumbnails {
@@ -64,14 +167,16 @@ impl Thumbnails {
     }
 
     /// Makes the thumbnail of the photo at `path`, whose file hashes to `hash`, unless there is
-    /// one; a problem, logged, when it can't be made. Nothing is written once the worker gave up
-    /// on the scan.
+    /// one; a problem, logged, when it can't be made, also when unpacking it panics. Copies of one
+    /// photo read at once make it once. Nothing is written once the worker gave up on the scan.
     pub fn make_missing(
         &self,
         path: &Path,
         hash: &str,
+        unpacking: &Unpacking,
         heartbeat: &Heartbeat,
     ) -> Result<(), ScanProblem> {
+        let _claim = unpacking.claim(hash);
         if self.path_of(hash).is_file() {
             return Ok(());
         }
@@ -79,7 +184,13 @@ impl Thumbnails {
             warn!("no thumbnail of {path:?} can be made: {error}");
             ScanProblem::ThumbnailFailed
         };
-        let thumbnail = thumbnail(path).map_err(failed)?;
+        // Caught here: the photo itself was read, and is stored without its thumbnail.
+        let thumbnail = panic::catch_unwind(AssertUnwindSafe(|| thumbnail(path, unpacking)))
+            .map_err(|_| {
+                warn!("unpacking {path:?} panicked; the scan goes on");
+                ScanProblem::Panicked
+            })?
+            .map_err(failed)?;
         heartbeat.beat();
         if heartbeat.given_up() {
             return Err(ScanProblem::Stalled);
@@ -152,12 +263,12 @@ struct Small {
 }
 
 /// The photo at `path` as a small, upright JPEG without its EXIF, so without its place.
-fn thumbnail(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+fn thumbnail(path: &Path, unpacking: &Unpacking) -> Result<Vec<u8>, Box<dyn Error>> {
     let (file, heic) = photo_details::open(path)?;
     let Small { picture, profile } = if heic {
-        small_heic(file)?
+        small_heic(file, unpacking)?
     } else {
-        small_picture(file)?
+        small_picture(file, unpacking)?
     };
     let mut bytes = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut bytes, QUALITY);
@@ -169,15 +280,22 @@ fn thumbnail(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 /// A HEIC, small, its colours sRGB; `heifer` turns it as its container says.
-fn small_heic(file: File) -> Result<Small, Box<dyn Error>> {
+fn small_heic(file: File, unpacking: &Unpacking) -> Result<Small, Box<dyn Error>> {
+    let mut reader = BufReader::new(file);
+    let info = heifer::read_info_reader(&mut reader)?;
+    reader.seek(SeekFrom::Start(0))?;
+    // Threads before memory, always: a HEIC waiting for memory holds none another waits for.
+    let _threads = unpacking.heic.take(unpacking.heic_threads as u64);
+    let pixels = u64::from(info.width) * u64::from(info.height);
+    let _memory = unpacking.memory.take(pixels.saturating_mul(4));
     let decode = heifer::Options::new()
-        .with_max_threads(HEIC_THREADS)
+        .with_max_threads(unpacking.heic_threads)
         .with_max_pixels(MAX_PIXELS)
         .with_fallback_to_coded_color(true);
     let options = heifer::PreviewOptions::new(LONGER_SIDE, LONGER_SIDE)
         .with_decode_options(decode)
         .with_max_canvas_pixels(MAX_PIXELS);
-    let small = heifer::decode_reader_preview_rgba8(BufReader::new(file), &options)?;
+    let small = heifer::decode_reader_preview_rgba8(reader, &options)?;
     let picture = RgbaImage::from_raw(small.width, small.height, small.data)
         .ok_or("its pixels don't fill its size")?;
     Ok(Small {
@@ -187,7 +305,7 @@ fn small_heic(file: File) -> Result<Small, Box<dyn Error>> {
 }
 
 /// A JPEG, PNG, WebP or GIF, small and turned upright.
-fn small_picture(file: File) -> Result<Small, Box<dyn Error>> {
+fn small_picture(file: File, unpacking: &Unpacking) -> Result<Small, Box<dyn Error>> {
     let mut decoder = ImageReader::new(BufReader::new(file))
         .with_guessed_format()?
         .into_decoder()?;
@@ -195,6 +313,7 @@ fn small_picture(file: File) -> Result<Small, Box<dyn Error>> {
     if u64::from(width) * u64::from(height) > MAX_PIXELS || decoder.total_bytes() > MAX_BYTES {
         return Err(format!("{width} x {height} pixels are too many to unpack").into());
     }
+    let _memory = unpacking.memory.take(decoder.total_bytes());
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let profile = decoder
         .icc_profile()
@@ -261,7 +380,8 @@ mod tests {
 
     /// The thumbnail of a file holding `contents`, as written and unpacked.
     fn made(contents: &[u8]) -> (Vec<u8>, RgbImage) {
-        let bytes = thumbnail(&TempDir::new().write("photo", contents)).unwrap();
+        let photo = TempDir::new();
+        let bytes = thumbnail(&photo.write("photo", contents), &Unpacking::on(1)).unwrap();
         assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Jpeg);
         let picture = image::load_from_memory(&bytes).unwrap().into_rgb8();
         (bytes, picture)
@@ -325,6 +445,67 @@ mod tests {
             .unwrap()
             .icc_profile()
             .unwrap()
+    }
+
+    #[test]
+    fn a_budget_is_never_overdrawn_and_one_larger_than_it_takes_it_whole() {
+        let budget = Budget::of(10);
+        let used = Mutex::new((0, 0));
+
+        std::thread::scope(|scope| {
+            for amount in [3, 4, 5, 6, 10, 99] {
+                let (budget, used) = (&budget, &used);
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        let taken = budget.take(amount);
+                        {
+                            let mut used = lock(used);
+                            used.0 += taken.amount;
+                            used.1 = used.1.max(used.0);
+                        }
+                        std::thread::yield_now();
+                        lock(used).0 -= taken.amount;
+                    }
+                });
+            }
+        });
+
+        assert_eq!(*lock(&used), (0, 10));
+        assert_eq!(*lock(&budget.free), 10, "all of it came back");
+    }
+
+    #[test]
+    fn heics_share_the_threads_one_alone_may_use() {
+        for (scan_threads, each) in [(0, 4), (1, 4), (2, 2), (3, 1), (4, 1), (16, 1)] {
+            assert_eq!(Unpacking::on(scan_threads).heic_threads, each);
+        }
+    }
+
+    #[test]
+    fn copies_unpacked_at_once_make_their_thumbnail_once() {
+        let photo = TempDir::new();
+        let path = photo.write("1.jpg", &jpeg_of(&marked(), None, None));
+        let made = TempDir::new();
+        let thumbnails = Thumbnails {
+            folder: made.path().to_path_buf(),
+        };
+        let unpacking = Unpacking::on(2);
+        let first = unpacking.claim("hash");
+
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| {
+                thumbnails.make_missing(&path, "hash", &unpacking, &Heartbeat::default())
+            });
+            // Written by the first while the second waits: the second must leave it as it is.
+            write_whole(&thumbnails.folder, "hash.jpg", b"the first's").unwrap();
+            drop(first);
+            assert_eq!(second.join().unwrap(), Ok(()));
+        });
+
+        assert_eq!(
+            fs::read(thumbnails.path_of("hash")).unwrap(),
+            b"the first's"
+        );
     }
 
     #[test]
@@ -464,7 +645,7 @@ mod tests {
         ] {
             let path = TempDir::new();
             let path = path.write("photo", contents);
-            assert!(thumbnail(&path).is_err(), "{case}");
+            assert!(thumbnail(&path, &Unpacking::on(1)).is_err(), "{case}");
         }
     }
 }

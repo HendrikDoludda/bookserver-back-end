@@ -233,6 +233,7 @@
   "scan_step_store": "Im Katalog speichern",
   "scan_step_walk": "Dateien suchen",
   "scan_steps": "Zeit je Schritt",
+  "scan_threads": "Von {count} Threads gleichzeitig gelesen",
   "scan_took": "Dauer: {time}",
   "scan_trigger_directory_added": "Ein Ordner wurde hinzugefügt",
   "scan_trigger_request": "Ein Admin hat ihn angefordert",

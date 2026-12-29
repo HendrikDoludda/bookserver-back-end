@@ -326,6 +326,8 @@
   "scan_step_store": "Saving to the catalog",
   "scan_step_walk": "Looking for files",
   "scan_steps": "Time per step",
+  "scan_threads": "Read by {count} threads at once",
+  "@scan_threads": "Below a finished scan's time per step; count is 2 or more. The steps' times are summed over the threads, so together they can be longer than the scan.",
   "scan_took": "Took {time}",
   "@scan_took": "On the last scan's card; {time} is hours, minutes and seconds, like 1:02:03 or 4:05.",
   "scan_trigger_directory_added": "A folder was added",

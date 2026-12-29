@@ -28,7 +28,8 @@ pub struct ScanReport {
     pub measures: ScanMeasures,
 }
 
-/// Where a scan's time went. Each step is summed over the whole scan, in milliseconds.
+/// Where a scan's time went. Each step is summed over the whole scan and its threads, in
+/// milliseconds, so the steps can add up to more than the scan took.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ScanMeasures {
     /// Listing the folders for books or tracks.
@@ -39,6 +40,8 @@ pub struct ScanMeasures {
     pub details_ms: u64,
     /// Looking books up in the catalog and writing it.
     pub store_ms: u64,
+    /// The most threads that read at once.
+    pub threads: usize,
     pub bytes_hashed: u64,
     /// The books or tracks that took longest, slowest first; at most [`ScanMeasures::SLOWEST`].
     pub slowest: Vec<SlowBook>,
@@ -60,12 +63,13 @@ impl ScanReport {
 impl ScanMeasures {
     pub const SLOWEST: usize = 10;
 
-    /// Adds `other`'s times and bytes, and keeps the slowest books of both.
+    /// Adds `other`'s times and bytes, and keeps the slowest books and the most threads of both.
     fn join(&mut self, other: ScanMeasures) {
         self.walk_ms += other.walk_ms;
         self.hash_ms += other.hash_ms;
         self.details_ms += other.details_ms;
         self.store_ms += other.store_ms;
+        self.threads = self.threads.max(other.threads);
         self.bytes_hashed += other.bytes_hashed;
         self.slowest.extend(other.slowest);
         // A stable sort: of two books as slow, the earlier module's stays first.
@@ -414,6 +418,7 @@ mod tests {
                 hash_ms: 20,
                 details_ms: 30,
                 store_ms: 40,
+                threads: 4,
                 bytes_hashed: 50,
                 slowest: (0..8).map(|n| slow(1, &format!("a{n}"), 100 - n)).collect(),
             },
@@ -430,6 +435,7 @@ mod tests {
                 hash_ms: 2,
                 details_ms: 3,
                 store_ms: 4,
+                threads: 1,
                 bytes_hashed: 5,
                 slowest: vec![slow(2, "b0", 200), slow(2, "b1", 99), slow(2, "b2", 1)],
             },
@@ -468,6 +474,7 @@ mod tests {
                     hash_ms: 22,
                     details_ms: 33,
                     store_ms: 44,
+                    threads: 4,
                     bytes_hashed: 55,
                     slowest: Vec::new(),
                 },

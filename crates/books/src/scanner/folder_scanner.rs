@@ -8,6 +8,8 @@ use std::{
     fs, mem,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
+    sync::Mutex,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -40,7 +42,9 @@ use bookserver_core::scanner::found_files::{
     file_fingerprint, hash_files, root_problem, Contents, ScanContext,
 };
 use bookserver_core::scanner::heartbeat::Heartbeat;
+use bookserver_core::scanner::lock;
 use bookserver_core::scanner::measure::Measure;
+use bookserver_core::scanner::read_ahead::{read_ahead, threads_for};
 use bookserver_core::scanner::scan::{self, is_hidden, match_key, ScanTarget};
 
 /// Which details the scan reads from a book's file: 1 its title, author and description, 2 also
@@ -87,13 +91,19 @@ static RUN_TOGETHER_MARKER_REGEX: Lazy<Regex> =
 /// answers what it did and where its time went, once its last book is written. `progress` hears
 /// how many books the walk found, then how far the scan got after each book. `heartbeat` hears
 /// every step; once the worker gives up on the scan, it writes nothing more. A PDF's cover and
-/// pages are read through `pdfium`.
+/// pages are read through `pdfium`. Up to `threads` threads read books at once, while this one
+/// stores them in the order the walk found them.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
 pub fn scan(
     db: &Database,
     covers: &Covers,
     pdfium: Option<&Pdfium>,
     targets: &[ScanTarget],
     full: bool,
+    threads: usize,
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanReport, AppErrors> {
@@ -120,39 +130,46 @@ pub fn scan(
         let found = walk.books.iter().map(|book| book.path.as_path());
         context.add(target, found, &walk.problems);
     }
+    let scanning = Scanning {
+        db,
+        covers,
+        pdfium,
+        context: &context,
+        heartbeat,
+        measure: &measure,
+        looking_up: Mutex::new(()),
+    };
     let mut report = ScanReport::default();
     // The series that moved books left: those left without books go at the end.
     let mut left = BTreeSet::new();
     for (target, walk) in targets.iter().zip(walks) {
         let directory_id = target.directory_id;
         heartbeat.in_directory(directory_id, &target.root);
+        measure.read_by(threads_for(threads, walk.books.len()));
         record(
             &mut report,
             directory_id,
             &target.root,
             walk,
-            |book| {
+            threads,
+            |book| scanning.read(book),
+            // Told by this thread alone: a stalled scan is stuck at the book it waits for.
+            |book| heartbeat.at(&book.path),
+            |book, read| {
                 if heartbeat.given_up() {
                     return Err(ScanProblem::Stalled);
                 }
-                heartbeat.at(&book.path);
-                let reading = Instant::now();
-                let stored = store(
-                    db,
-                    covers,
-                    pdfium,
-                    directory_id,
-                    book,
-                    &context,
-                    heartbeat,
-                    &measure,
-                );
+                let storing = Instant::now();
+                let stored = read
+                    .outcome
+                    .and_then(|outcome| scanning.store(directory_id, book, outcome));
                 measure.book(
                     directory_id,
                     &target.root,
                     &book.path,
                     book.format.as_str(),
-                    reading.elapsed(),
+                    read.size,
+                    read.took + storing.elapsed(),
                 );
                 if let Ok(Stored::Moved(Some(series)) | Stored::Updated(Some(series))) = stored {
                     left.insert(series);
@@ -172,7 +189,7 @@ pub fn scan(
         );
     }
     heartbeat.beat();
-    report.removed = transaction(db, heartbeat, &measure, |conn| {
+    report.removed = scanning.transaction(|conn| {
         let mut removed = remove_lost(conn, &context, &mut left)?;
         if full {
             removed += remove_unplaced(conn, &mut left)?;
@@ -193,7 +210,7 @@ fn log_ended(report: &ScanReport, found: usize, took: Duration) {
     info!(
         "a scan of {found} books ended in {took:.1?}: {} added, {} updated, {} unchanged, {} moved, \
          {} removed, {} failed; walk {} ms, hash {} ms ({:.1} MB), details and covers {} ms, \
-         store {} ms; {books_per_second:.1} books/s",
+         store {} ms, read by {} threads; {books_per_second:.1} books/s",
         report.added,
         report.updated,
         report.unchanged,
@@ -205,6 +222,7 @@ fn log_ended(report: &ScanReport, found: usize, took: Duration) {
         measures.bytes_hashed as f64 / 1_000_000.0,
         measures.details_ms,
         measures.store_ms,
+        measures.threads,
     );
 }
 
@@ -414,15 +432,23 @@ enum Stored {
     Moved(Option<i64>),
 }
 
-/// Adds the walk's problems to `report`, then reads its books one at a time with `read`, telling
-/// `after_each` the report so far. A book that fails — or makes a library reading it panic —
-/// costs that book only.
-fn record(
+/// Adds the walk's problems to `report`, then has its books read with `read` on up to `threads`
+/// threads and stored one at a time with `store`, in the walk's order, telling `waiting` each book
+/// before it is waited for and `after_each` the report so far. A book that fails — or makes a
+/// library reading it panic — costs that book only.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
+fn record<R: Send>(
     report: &mut ScanReport,
     directory_id: i64,
     root: &Path,
     walk: Walk,
-    mut read: impl FnMut(&Found) -> Result<Stored, ScanProblem>,
+    threads: usize,
+    read: impl Fn(&Found) -> R + Sync,
+    waiting: impl FnMut(&Found),
+    mut store: impl FnMut(&Found, R) -> Result<Stored, ScanProblem>,
     mut after_each: impl FnMut(&ScanReport),
 ) {
     let failure = |path: &Path, problem| ScanFailure::at(directory_id, root, path, problem);
@@ -430,11 +456,13 @@ fn record(
         report.failures.push(failure(&path, problem));
     }
     after_each(report);
-    for found in &walk.books {
-        let outcome = panic::catch_unwind(AssertUnwindSafe(|| read(found))).unwrap_or_else(|_| {
-            warn!("reading {:?} panicked; the scan goes on", found.path);
-            Err(ScanProblem::Panicked)
-        });
+    let store = |found: &Found, read: thread::Result<R>| {
+        let outcome = read
+            .and_then(|read| panic::catch_unwind(AssertUnwindSafe(|| store(found, read))))
+            .unwrap_or_else(|_| {
+                warn!("reading {:?} panicked; the scan goes on", found.path);
+                Err(ScanProblem::Panicked)
+            });
         match outcome {
             Ok(Stored::Added) => report.added += 1,
             Ok(Stored::Updated(_)) => report.updated += 1,
@@ -443,179 +471,487 @@ fn record(
             Err(problem) => report.failures.push(failure(&found.path, problem)),
         }
         after_each(report);
-    }
+    };
+    read_ahead(threads, &walk.books, read, waiting, store);
 }
 
-/// Stores `found` as a new book of the directory — or as a moved one, in the row whose file
-/// `context` shows lost — or brings its stored row up to date with it.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each is a separate piece of the scan; grouping them would only name the group"
-)]
-fn store(
-    db: &Database,
-    covers: &Covers,
-    pdfium: Option<&Pdfium>,
-    directory_id: i64,
-    found: &Found,
-    context: &ScanContext,
-    heartbeat: &Heartbeat,
-    measure: &Measure,
-) -> Result<Stored, ScanProblem> {
-    measure.sized(None);
-    let file_path = found.path.to_string_lossy().into_owned();
-    // Taken before the file is read: a change while it is read then shows at the next scan.
-    let fingerprint = fingerprint(found);
-    let stored = measure
-        .time(&measure.store, || {
-            db.search_for_single_row_with_id::<BookMetadata>(
-                &[BookDatabaseColumns::FilePath],
-                &[&file_path],
-                QuerySeparator::And,
-            )
-        })
+/// What the steps of one scan share: its threads', which read books, and its writer's, the one
+/// thread that stores them.
+struct Scanning<'a> {
+    db: &'a Database,
+    covers: &'a Covers,
+    pdfium: Option<&'a Pdfium>,
+    context: &'a ScanContext,
+    heartbeat: &'a Heartbeat,
+    measure: &'a Measure,
+    /// Held by a thread while it looks books up: together the threads take one of the pool's few
+    /// connections, and leave the others to requests.
+    looking_up: Mutex<()>,
+}
+
+/// What a thread read of a found book, and what reading it took.
+struct ReadBook {
+    outcome: Result<Read, ScanProblem>,
+    size: Option<u64>,
+    took: Duration,
+}
+
+/// What is to be stored of a found book.
+enum Read {
+    New(Box<NewBook>),
+    Known(Box<KnownBook>),
+}
+
+/// A book no row has the path of.
+struct NewBook {
+    fingerprint: Option<String>,
+    contents: Contents,
+    parsed: ParsedName,
+    /// `None` when it looked moved: its row then keeps what it has.
+    pages: Option<(FileDetails, Option<String>)>,
+}
+
+/// A stored book, and what its file changes of its row.
+struct KnownBook {
+    stored: WithId<BookMetadata>,
+    changes: Changes,
+    parsed: ParsedName,
+    reparsed: bool,
+}
+
+impl Scanning<'_> {
+    /// Reads `found` as far as it goes without writing a row: on any thread, in any order.
+    fn read(&self, found: &Found) -> ReadBook {
+        let started = Instant::now();
+        let mut size = None;
+        let outcome = if self.heartbeat.given_up() {
+            Err(ScanProblem::Stalled)
+        } else {
+            self.read_found(found, &mut size)
+        };
+        ReadBook {
+            outcome,
+            size,
+            took: started.elapsed(),
+        }
+    }
+
+    fn read_found(&self, found: &Found, size: &mut Option<u64>) -> Result<Read, ScanProblem> {
+        let file_path = found.path.to_string_lossy().into_owned();
+        // Taken before the file is read: a change while it is read then shows at the next scan.
+        let fingerprint = fingerprint(found);
+        let stored = {
+            let _turn = lock(&self.looking_up);
+            self.measure.time(&self.measure.store, || {
+                self.db.search_for_single_row_with_id::<BookMetadata>(
+                    &[BookDatabaseColumns::FilePath],
+                    &[&file_path],
+                    QuerySeparator::And,
+                )
+            })
+        }
         .map_err(|_| ScanProblem::StoreFailed)?;
-    match stored {
-        Some(stored) => {
-            measure.sized(stored.data.file_size);
-            refresh(
-                db,
-                covers,
-                pdfium,
+        Ok(match stored {
+            Some(stored) => {
+                *size = stored.data.file_size;
+                Read::Known(Box::new(self.read_known(
+                    found,
+                    stored,
+                    fingerprint,
+                    size,
+                )?))
+            }
+            None => Read::New(Box::new(self.read_new(found, fingerprint, size)?)),
+        })
+    }
+
+    /// Reads a new book: its hash, then — unless it looks moved — its details and cover in one more
+    /// read.
+    fn read_new(
+        &self,
+        found: &Found,
+        fingerprint: Option<String>,
+        size: &mut Option<u64>,
+    ) -> Result<NewBook, ScanProblem> {
+        let contents = self.contents(found, size)?;
+        let rows = {
+            let _turn = lock(&self.looking_up);
+            self.rows_with(&contents.hash)
+        };
+        let moved = rows
+            .and_then(|rows| self.moved_from(rows))
+            .map_err(|_| ScanProblem::StoreFailed)?;
+        let pages = match moved {
+            Some(_) => None,
+            None => Some(self.details_and_cover(found, &contents.hash)?),
+        };
+        Ok(NewBook {
+            fingerprint,
+            contents,
+            parsed: found.parsed_name(),
+            pages,
+        })
+    }
+
+    /// Reads what changed of the stored book: one whose fingerprint is unchanged isn't read, one
+    /// only touched takes its new fingerprint and time, and one changed its new contents. The
+    /// details its file states — title, author, description, narrator — are read on any change,
+    /// each filling only while the book has none, so one set by hand or a provider stays; the facts
+    /// of its contents — its length, reading direction and a cover it lacks — only when its hash
+    /// changed. A book whose `details_version` is below `DETAILS_VERSION` has all of them read once
+    /// more, without hashing its file.
+    fn read_known(
+        &self,
+        found: &Found,
+        stored: WithId<BookMetadata>,
+        fingerprint: Option<String>,
+        size: &mut Option<u64>,
+    ) -> Result<KnownBook, ScanProblem> {
+        let book = &stored.data;
+        let mut changes = Changes::default();
+        let stale = book.details_version < DETAILS_VERSION;
+        let unchanged =
+            fingerprint.is_some() && fingerprint == book.fingerprint && book.file_hash.is_some();
+        let mut hash = book.file_hash.clone().unwrap_or_default();
+        let mut renewed = false;
+        if !unchanged {
+            let contents = self.contents(found, size)?;
+            changes.set(
+                BookDatabaseColumns::LastModified,
+                contents.modified.and_then(checked_unix_time),
+            );
+            changes.set(BookDatabaseColumns::Fingerprint, fingerprint);
+            if book.file_hash.as_ref() != Some(&contents.hash) {
+                renewed = true;
+                changes.set(BookDatabaseColumns::FileHash, contents.hash.clone());
+                changes.set(
+                    BookDatabaseColumns::FileSize,
+                    contents.size.map(|size| size as i64),
+                );
+            }
+            hash = contents.hash;
+        }
+        if !unchanged || stale {
+            let facts = renewed || stale;
+            // Covers are named by the hash: new contents need a cover of their own.
+            let cover_wanted = facts && (renewed || book.cover_image.is_none());
+            let (details, cover) = self.details(found, &hash, facts, cover_wanted)?;
+            fill(&mut changes, book, &details);
+            if facts {
+                changes.replace(
+                    BookDatabaseColumns::ReadingDirection,
+                    &book.reading_direction,
+                    details.reading_direction,
+                );
+                if details.measured || renewed {
+                    changes.replace(
+                        BookDatabaseColumns::PageCount,
+                        &book.page_count,
+                        details.page_count,
+                    );
+                    changes.replace(
+                        BookDatabaseColumns::WordCount,
+                        &book.word_count,
+                        details.word_count,
+                    );
+                    changes.replace(
+                        BookDatabaseColumns::DurationMs,
+                        &book.duration_ms,
+                        details.duration_ms,
+                    );
+                }
+                // A PDF read without PDFium stays unstamped, so its length comes once PDFium is
+                // there.
+                let version = if details.measured { DETAILS_VERSION } else { 0 };
+                changes.replace(
+                    BookDatabaseColumns::DetailsVersion,
+                    &book.details_version,
+                    version,
+                );
+            }
+            if cover_wanted {
+                changes.replace(BookDatabaseColumns::CoverImage, &book.cover_image, cover);
+            }
+        }
+        let parsed = found.parsed_name();
+        let reparsed = parses_differently(&parsed, book);
+        if reparsed {
+            set_parsed(&mut changes, &parsed, &book.hand_edited);
+        }
+        Ok(KnownBook {
+            stored,
+            changes,
+            parsed,
+            reparsed,
+        })
+    }
+
+    /// Stores what was read of `found`, on the scan's one writing thread: as a new book of the
+    /// directory — or as a moved one, in the row whose file the scan shows lost — or in its stored
+    /// row.
+    fn store(&self, directory_id: i64, found: &Found, read: Read) -> Result<Stored, ScanProblem> {
+        match read {
+            Read::New(book) => self.add(directory_id, found, *book),
+            Read::Known(book) => self.refresh(directory_id, found, *book),
+        }
+    }
+
+    /// Stores `found` as a new book of the directory: in the row of a book it is a moved copy of,
+    /// else in a new one. One transaction finds or makes its series and inserts it, so a failure
+    /// leaves neither behind.
+    fn add(&self, directory_id: i64, found: &Found, new: NewBook) -> Result<Stored, ScanProblem> {
+        let file_path = found.path.to_string_lossy().into_owned();
+        let NewBook {
+            fingerprint,
+            contents,
+            parsed,
+            pages,
+        } = new;
+        // Asked again, in the walk's order: of two copies of a lost book, the first takes its row.
+        let moved = self
+            .rows_with(&contents.hash)
+            .and_then(|rows| self.moved_from(rows))
+            .map_err(|_| ScanProblem::StoreFailed)?;
+        if let Some((id, old_path)) = moved {
+            let place = Place {
                 directory_id,
                 found,
-                stored,
-                fingerprint,
-                heartbeat,
-                measure,
-            )
+                file_path: &file_path,
+                fingerprint: &fingerprint,
+            };
+            if let Some(stored) = self.take_over(id, &old_path, &place, &contents, &parsed)? {
+                return Ok(stored);
+            }
         }
-        None => add(
-            db,
-            covers,
-            pdfium,
-            directory_id,
-            found,
-            fingerprint,
-            context,
-            heartbeat,
-            measure,
-        ),
-    }
-}
-
-/// Stores `found` as a new book of the directory: in the row of a book it is a moved copy of,
-/// else in a new one. Its file is read first — its hash, then its details and cover in one more
-/// read — and one transaction then finds or makes its series and inserts it, so a failure leaves
-/// neither behind.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each is a separate piece of the scan; grouping them would only name the group"
-)]
-fn add(
-    db: &Database,
-    covers: &Covers,
-    pdfium: Option<&Pdfium>,
-    directory_id: i64,
-    found: &Found,
-    fingerprint: Option<String>,
-    context: &ScanContext,
-    heartbeat: &Heartbeat,
-    measure: &Measure,
-) -> Result<Stored, ScanProblem> {
-    let file_path = found.path.to_string_lossy().into_owned();
-    let contents = measure.time(&measure.hash, || read_contents(found, heartbeat, measure))?;
-    let parsed = found.parsed_name();
-    let moved = measure
-        .time(&measure.store, || moved_from(db, &contents.hash, context))
-        .map_err(|_| ScanProblem::StoreFailed)?;
-    if let Some((id, old_path)) = moved {
-        let place = Place {
-            directory_id,
-            found,
-            file_path: &file_path,
-            fingerprint: &fingerprint,
+        let (details, cover_image) = match pages {
+            Some(pages) => pages,
+            None => self.details_and_cover(found, &contents.hash)?,
         };
-        let stored = take_over(
-            db, heartbeat, measure, id, &old_path, &place, &contents, &parsed,
-        )?;
-        if let Some(stored) = stored {
-            return Ok(stored);
-        }
-    }
-    let existing_cover = measure.time(&measure.details, || covers.existing(&contents.hash));
-    let wanted = Wanted {
-        facts: true,
-        cover: existing_cover.is_none(),
-    };
-    let details = read_details(pdfium, found, wanted, heartbeat, measure)?;
-    let cover_image = measure.time(&measure.details, || {
-        existing_cover.or_else(|| {
-            let picture = details.cover.as_ref()?;
-            covers.write_picture(&contents.hash, picture)
+        let mut book = BookMetadata {
+            title: parsed.title,
+            display_title: details.title,
+            author: details.author.unwrap_or_else(|| UNKNOWN_AUTHOR.to_string()),
+            format: found.format.clone(),
+            tags: vec![],
+            description: details.description,
+            file_path,
+            language: BookLanguage::Other("Unknown".to_string()),
+            page_count: details.page_count,
+            word_count: details.word_count,
+            duration_ms: details.duration_ms,
+            narrator: details.narrator,
+            cover_image,
+            series: None,
+            volume_number: parsed.volume_number,
+            chapter_number: parsed.chapter_number,
+            page_number: parsed.page_number,
+            file_hash: Some(contents.hash),
+            last_modified: contents.modified,
+            file_size: contents.size,
+            reading_direction: details.reading_direction,
+            directory_id: Some(directory_id),
+            fingerprint,
+            details_version: if details.measured { DETAILS_VERSION } else { 0 },
+            hand_edited: HandEdited::default(),
+        };
+        self.transaction(move |conn| {
+            // Another scan may have stored it since it was read.
+            let stored = Database::search_for_single_row_with_connection::<BookMetadata>(
+                conn,
+                &[BookDatabaseColumns::FilePath],
+                &[&book.file_path],
+                QuerySeparator::And,
+            )?;
+            if stored.is_some() {
+                return Ok(Stored::Unchanged);
+            }
+            book.series = Some(series_for(conn, &book.title, &book.format, directory_id)?);
+            Database::insert_with_connection(conn, &book)?;
+            Ok(Stored::Added)
         })
-    });
+        .map_err(|_| ScanProblem::StoreFailed)
+    }
 
-    let mut book = BookMetadata {
-        title: parsed.title,
-        display_title: details.title,
-        author: details.author.unwrap_or_else(|| UNKNOWN_AUTHOR.to_string()),
-        format: found.format.clone(),
-        tags: vec![],
-        description: details.description,
-        file_path,
-        language: BookLanguage::Other("Unknown".to_string()),
-        page_count: details.page_count,
-        word_count: details.word_count,
-        duration_ms: details.duration_ms,
-        narrator: details.narrator,
-        cover_image,
-        series: None,
-        volume_number: parsed.volume_number,
-        chapter_number: parsed.chapter_number,
-        page_number: parsed.page_number,
-        file_hash: Some(contents.hash),
-        last_modified: contents.modified,
-        file_size: contents.size,
-        reading_direction: details.reading_direction,
-        directory_id: Some(directory_id),
-        fingerprint,
-        details_version: if details.measured { DETAILS_VERSION } else { 0 },
-        hand_edited: HandEdited::default(),
-    };
-    transaction(db, heartbeat, measure, move |conn| {
-        // Another scan may have stored it since the check above.
-        let stored = Database::search_for_single_row_with_connection::<BookMetadata>(
-            conn,
-            &[BookDatabaseColumns::FilePath],
-            &[&book.file_path],
-            QuerySeparator::And,
-        )?;
-        if stored.is_some() {
+    /// The rows of the books whose contents hash to `hash`, as `(id, stored path, directory)`.
+    fn rows_with(&self, hash: &str) -> Result<Vec<(i64, String, Option<i64>)>, AppErrors> {
+        self.measure.time(&self.measure.store, || {
+            self.db
+                .read_now(|conn| Ok(db_books::books_with_hash(conn, hash)?))
+        })
+    }
+
+    /// The one of `rows` a new file with their contents takes over, as `(id, stored path)`: one
+    /// whose file this scan lost, or — outside the scan — one whose file is gone while its directory
+    /// is still there, so a copy elsewhere never takes an unplugged drive's book.
+    fn moved_from(
+        &self,
+        rows: Vec<(i64, String, Option<i64>)>,
+    ) -> Result<Option<(i64, String)>, AppErrors> {
+        for (id, path, directory_id) in rows {
+            if self.context.gone(self.db, directory_id, &path)? {
+                return Ok(Some((id, path)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Moves the row `id`, stored at `old_path`, to `place`: the same id — so the same reading state
+    /// — with the new path, directory, name and numbers but those set by hand, in the series its
+    /// name finds in that directory. `None` when the row changed since it was picked.
+    fn take_over(
+        &self,
+        id: i64,
+        old_path: &str,
+        place: &Place,
+        contents: &Contents,
+        parsed: &ParsedName,
+    ) -> Result<Option<Stored>, ScanProblem> {
+        self.transaction(|conn| {
+            let row = match Database::get_entry_with_connection::<BookMetadata>(conn, id) {
+                Ok(row) => row,
+                Err(DatabaseError::EntryNotFound) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            if row.file_path != old_path {
+                return Ok(None);
+            }
+            let series = series_for(conn, &parsed.title, &place.found.format, place.directory_id)?;
+            if row.series != Some(series) {
+                db_checkpoints::cut_links_of(conn, id)?;
+            }
+            let mut changes = Changes::default();
+            changes.set(BookDatabaseColumns::FilePath, place.file_path.to_string());
+            changes.set(BookDatabaseColumns::DirectoryId, place.directory_id);
+            changes.set(
+                BookDatabaseColumns::Format,
+                place.found.format.as_str().to_string(),
+            );
+            set_parsed(&mut changes, parsed, &row.hand_edited);
+            changes.set(BookDatabaseColumns::Series, series);
+            changes.set(BookDatabaseColumns::Fingerprint, place.fingerprint.clone());
+            changes.set(
+                BookDatabaseColumns::LastModified,
+                contents.modified.and_then(checked_unix_time),
+            );
+            changes.apply(conn, id)?;
+            Ok(Some(Stored::Moved(row.series.filter(|old| *old != series))))
+        })
+        .map_err(|_| ScanProblem::StoreFailed)
+    }
+
+    /// Writes what `known` changes of its row, under the same id. A name that parses differently
+    /// than when it was stored — the rules changed since — gives the book its new title and numbers,
+    /// in the series of `directory_id` that title finds; a number set by hand neither counts as
+    /// parsing differently nor changes. A change the row no longer allows when it is written — a
+    /// field filled or set by hand meanwhile — is left out.
+    fn refresh(
+        &self,
+        directory_id: i64,
+        found: &Found,
+        known: KnownBook,
+    ) -> Result<Stored, ScanProblem> {
+        let KnownBook {
+            stored,
+            mut changes,
+            parsed,
+            reparsed,
+        } = known;
+        let book = &stored.data;
+        if changes.is_empty() {
             return Ok(Stored::Unchanged);
         }
-        book.series = Some(series_for(conn, &book.title, &book.format, directory_id)?);
-        Database::insert_with_connection(conn, &book)?;
-        Ok(Stored::Added)
-    })
-    .map_err(|_| ScanProblem::StoreFailed)
-}
-
-/// The row a new file whose contents hash to `hash` takes over, as `(id, stored path)`: one whose
-/// file this scan lost, or — outside the scan — one whose file is gone while its directory is still
-/// there, so a copy elsewhere never takes an unplugged drive's book.
-fn moved_from(
-    db: &Database,
-    hash: &str,
-    context: &ScanContext,
-) -> Result<Option<(i64, String)>, AppErrors> {
-    let rows = db.read_now(|conn| Ok(db_books::books_with_hash(conn, hash)?))?;
-    for (id, path, directory_id) in rows {
-        if context.gone(db, directory_id, &path)? {
-            return Ok(Some((id, path)));
-        }
+        self.transaction(|conn| {
+            let row = match Database::get_entry_with_connection::<BookMetadata>(conn, stored.id) {
+                Ok(row) => row,
+                Err(DatabaseError::EntryNotFound) => return Ok(Stored::Unchanged),
+                Err(error) => return Err(error.into()),
+            };
+            // Another write stored this file meanwhile, and what it read stands.
+            if row.file_path != book.file_path || row.fingerprint != book.fingerprint {
+                return Ok(Stored::Unchanged);
+            }
+            changes.retain(|column| still_holds(column, book, &row));
+            let mut left = None;
+            if reparsed {
+                let series = series_for(conn, &parsed.title, &found.format, directory_id)?;
+                if row.series != Some(series) {
+                    db_checkpoints::cut_links_of(conn, stored.id)?;
+                }
+                changes.set(BookDatabaseColumns::Series, series);
+                left = row.series.filter(|old| *old != series);
+            }
+            if !changes.is_empty() {
+                changes.apply(conn, stored.id)?;
+            }
+            Ok(if changes.updates() {
+                Stored::Updated(left)
+            } else {
+                Stored::Unchanged
+            })
+        })
+        .map_err(|_| ScanProblem::StoreFailed)
     }
-    Ok(None)
+
+    /// What `found`'s file holds ([`read_contents`]), its time counted as hashing, its size told to
+    /// `size`.
+    fn contents(&self, found: &Found, size: &mut Option<u64>) -> Result<Contents, ScanProblem> {
+        let contents = self.measure.time(&self.measure.hash, || {
+            read_contents(found, self.heartbeat, self.measure)
+        })?;
+        *size = contents.size;
+        Ok(contents)
+    }
+
+    /// What a new book's file states and holds, and the name of its cover's file.
+    fn details_and_cover(
+        &self,
+        found: &Found,
+        hash: &str,
+    ) -> Result<(FileDetails, Option<String>), ScanProblem> {
+        self.details(found, hash, true, true)
+    }
+
+    /// What `found`'s file states, with the `facts` of its contents if wanted; and, if `cover` is,
+    /// the name of the cover file of the contents that hash to `hash`, written unless it is there.
+    /// `FileUnreadable` when the file system failed opening or reading it, so the book is read
+    /// again at the next scan.
+    fn details(
+        &self,
+        found: &Found,
+        hash: &str,
+        facts: bool,
+        cover: bool,
+    ) -> Result<(FileDetails, Option<String>), ScanProblem> {
+        self.measure.time(&self.measure.details, || {
+            let existing = cover.then(|| self.covers.existing(hash)).flatten();
+            let wanted = Wanted {
+                facts,
+                cover: cover && existing.is_none(),
+            };
+            let mut details = file_details::read(
+                &found.path,
+                &found.format,
+                self.pdfium,
+                wanted,
+                self.heartbeat,
+            )
+            .map_err(|_| ScanProblem::FileUnreadable)?;
+            // Taken out: read books wait for the writer, and a picture can be large.
+            let picture = details.cover.take();
+            let written = existing.or_else(|| self.covers.write_picture(hash, picture.as_ref()?));
+            Ok((details, written))
+        })
+    }
+
+    /// A write of the scan ([`scan::transaction`]), its time counted as storing.
+    fn transaction<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T, AppErrors>,
+    ) -> Result<T, AppErrors> {
+        self.measure.time(&self.measure.store, || {
+            scan::transaction(self.db, self.heartbeat, operation)
+        })
+    }
 }
 
 /// Where a found book lies: its directory, its file, and the file's fingerprint.
@@ -624,216 +960,6 @@ struct Place<'a> {
     found: &'a Found,
     file_path: &'a str,
     fingerprint: &'a Option<String>,
-}
-
-/// Moves the row `id`, stored at `old_path`, to `place`: the same id — so the same reading state —
-/// with the new path, directory, name and numbers but those set by hand, in the series its name
-/// finds in that directory. `None` when the row changed since it was picked.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each is a separate piece of the scan; grouping them would only name the group"
-)]
-fn take_over(
-    db: &Database,
-    heartbeat: &Heartbeat,
-    measure: &Measure,
-    id: i64,
-    old_path: &str,
-    place: &Place,
-    contents: &Contents,
-    parsed: &ParsedName,
-) -> Result<Option<Stored>, ScanProblem> {
-    transaction(db, heartbeat, measure, |conn| {
-        let row = match Database::get_entry_with_connection::<BookMetadata>(conn, id) {
-            Ok(row) => row,
-            Err(DatabaseError::EntryNotFound) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        if row.file_path != old_path {
-            return Ok(None);
-        }
-        let series = series_for(conn, &parsed.title, &place.found.format, place.directory_id)?;
-        if row.series != Some(series) {
-            db_checkpoints::cut_links_of(conn, id)?;
-        }
-        let mut changes = Changes::default();
-        changes.set(BookDatabaseColumns::FilePath, place.file_path.to_string());
-        changes.set(BookDatabaseColumns::DirectoryId, place.directory_id);
-        changes.set(
-            BookDatabaseColumns::Format,
-            place.found.format.as_str().to_string(),
-        );
-        set_parsed(&mut changes, parsed, &row.hand_edited);
-        changes.set(BookDatabaseColumns::Series, series);
-        changes.set(BookDatabaseColumns::Fingerprint, place.fingerprint.clone());
-        changes.set(
-            BookDatabaseColumns::LastModified,
-            contents.modified.and_then(checked_unix_time),
-        );
-        changes.apply(conn, id)?;
-        Ok(Some(Stored::Moved(row.series.filter(|old| *old != series))))
-    })
-    .map_err(|_| ScanProblem::StoreFailed)
-}
-
-/// Brings the stored book up to date with its file: one whose fingerprint is unchanged isn't read,
-/// one only touched takes its new fingerprint and time, and one changed its new contents — under
-/// the same id. The details its file states — title, author, description, narrator — are read on
-/// any change, each filling only while the book has none, so one set by hand or a provider stays;
-/// the facts of its contents — its length, reading direction and a cover it lacks — only when its
-/// hash changed. A book whose `details_version` is below `DETAILS_VERSION` has all of them read
-/// once more, without hashing its file. A name that parses differently than when it was stored —
-/// the rules changed since — gives the book its new title and numbers, in the series of
-/// `directory_id` that title finds; a number set by hand neither counts as parsing differently nor
-/// changes. A change the row no longer allows when it is written — a field filled or set by hand
-/// meanwhile — is left out.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each is a separate piece of the scan; grouping them would only name the group"
-)]
-fn refresh(
-    db: &Database,
-    covers: &Covers,
-    pdfium: Option<&Pdfium>,
-    directory_id: i64,
-    found: &Found,
-    stored: WithId<BookMetadata>,
-    fingerprint: Option<String>,
-    heartbeat: &Heartbeat,
-    measure: &Measure,
-) -> Result<Stored, ScanProblem> {
-    let book = &stored.data;
-    let mut changes = Changes::default();
-    let stale = book.details_version < DETAILS_VERSION;
-    let unchanged =
-        fingerprint.is_some() && fingerprint == book.fingerprint && book.file_hash.is_some();
-    let mut hash = book.file_hash.clone().unwrap_or_default();
-    let mut renewed = false;
-    if !unchanged {
-        let contents = measure.time(&measure.hash, || read_contents(found, heartbeat, measure))?;
-        changes.set(
-            BookDatabaseColumns::LastModified,
-            contents.modified.and_then(checked_unix_time),
-        );
-        changes.set(BookDatabaseColumns::Fingerprint, fingerprint);
-        if book.file_hash.as_ref() != Some(&contents.hash) {
-            renewed = true;
-            changes.set(BookDatabaseColumns::FileHash, contents.hash.clone());
-            changes.set(
-                BookDatabaseColumns::FileSize,
-                contents.size.map(|size| size as i64),
-            );
-        }
-        hash = contents.hash;
-    }
-    if !unchanged || stale {
-        let facts = renewed || stale;
-        // Covers are named by the hash: new contents need a cover of their own.
-        let cover_wanted = facts && (renewed || book.cover_image.is_none());
-        let existing_cover = measure.time(&measure.details, || {
-            cover_wanted.then(|| covers.existing(&hash)).flatten()
-        });
-        let wanted = Wanted {
-            facts,
-            cover: cover_wanted && existing_cover.is_none(),
-        };
-        let details = read_details(pdfium, found, wanted, heartbeat, measure)?;
-        fill(&mut changes, book, &details);
-        if facts {
-            changes.replace(
-                BookDatabaseColumns::ReadingDirection,
-                &book.reading_direction,
-                details.reading_direction,
-            );
-            if details.measured || renewed {
-                changes.replace(
-                    BookDatabaseColumns::PageCount,
-                    &book.page_count,
-                    details.page_count,
-                );
-                changes.replace(
-                    BookDatabaseColumns::WordCount,
-                    &book.word_count,
-                    details.word_count,
-                );
-                changes.replace(
-                    BookDatabaseColumns::DurationMs,
-                    &book.duration_ms,
-                    details.duration_ms,
-                );
-            }
-            // A PDF read without PDFium stays unstamped, so its length comes once PDFium is there.
-            let version = if details.measured { DETAILS_VERSION } else { 0 };
-            changes.replace(
-                BookDatabaseColumns::DetailsVersion,
-                &book.details_version,
-                version,
-            );
-        }
-        if cover_wanted {
-            let cover = measure.time(&measure.details, || {
-                existing_cover.or_else(|| {
-                    let picture = details.cover.as_ref()?;
-                    covers.write_picture(&hash, picture)
-                })
-            });
-            changes.replace(BookDatabaseColumns::CoverImage, &book.cover_image, cover);
-        }
-    }
-    let parsed = found.parsed_name();
-    let reparsed = parses_differently(&parsed, book);
-    if reparsed {
-        set_parsed(&mut changes, &parsed, &book.hand_edited);
-    }
-    if changes.is_empty() {
-        return Ok(Stored::Unchanged);
-    }
-    transaction(db, heartbeat, measure, |conn| {
-        let row = match Database::get_entry_with_connection::<BookMetadata>(conn, stored.id) {
-            Ok(row) => row,
-            Err(DatabaseError::EntryNotFound) => return Ok(Stored::Unchanged),
-            Err(error) => return Err(error.into()),
-        };
-        // Another write stored this file meanwhile, and what it read stands.
-        if row.file_path != book.file_path || row.fingerprint != book.fingerprint {
-            return Ok(Stored::Unchanged);
-        }
-        changes.retain(|column| still_holds(column, book, &row));
-        let mut left = None;
-        if reparsed {
-            let series = series_for(conn, &parsed.title, &found.format, directory_id)?;
-            if row.series != Some(series) {
-                db_checkpoints::cut_links_of(conn, stored.id)?;
-            }
-            changes.set(BookDatabaseColumns::Series, series);
-            left = row.series.filter(|old| *old != series);
-        }
-        if !changes.is_empty() {
-            changes.apply(conn, stored.id)?;
-        }
-        Ok(if changes.updates() {
-            Stored::Updated(left)
-        } else {
-            Stored::Unchanged
-        })
-    })
-    .map_err(|_| ScanProblem::StoreFailed)
-}
-
-/// What `found`'s file states and holds, as `wanted`; `FileUnreadable` when the file system failed
-/// opening or reading it, so the book is read again at the next scan.
-fn read_details(
-    pdfium: Option<&Pdfium>,
-    found: &Found,
-    wanted: Wanted,
-    heartbeat: &Heartbeat,
-    measure: &Measure,
-) -> Result<FileDetails, ScanProblem> {
-    measure
-        .time(&measure.details, || {
-            file_details::read(&found.path, &found.format, pdfium, wanted, heartbeat)
-        })
-        .map_err(|_| ScanProblem::FileUnreadable)
 }
 
 /// Sets in `changes` each detail its file states that `book` lacks: its title, author,
@@ -897,27 +1023,15 @@ fn still_holds(column: &BookDatabaseColumns, read: &BookMetadata, row: &BookMeta
     }
 }
 
-/// A write of the scan ([`scan::transaction`]), its time counted as storing.
-fn transaction<T>(
-    db: &Database,
-    heartbeat: &Heartbeat,
-    measure: &Measure,
-    operation: impl FnOnce(&Connection) -> Result<T, AppErrors>,
-) -> Result<T, AppErrors> {
-    measure.time(&measure.store, || {
-        scan::transaction(db, heartbeat, operation)
-    })
-}
-
 /// Columns of a stored book to change, and their new values.
 #[derive(Default)]
 struct Changes {
     columns: Vec<BookDatabaseColumns>,
-    values: Vec<Box<dyn ToSql>>,
+    values: Vec<Box<dyn ToSql + Send>>,
 }
 
 impl Changes {
-    fn set(&mut self, column: BookDatabaseColumns, value: impl ToSql + 'static) {
+    fn set(&mut self, column: BookDatabaseColumns, value: impl ToSql + Send + 'static) {
         self.columns.push(column);
         self.values.push(Box::new(value));
     }
@@ -927,7 +1041,7 @@ impl Changes {
     }
 
     /// Sets `column` to `value` when that differs from `stored`.
-    fn replace<T: ToSql + PartialEq + 'static>(
+    fn replace<T: ToSql + PartialEq + Send + 'static>(
         &mut self,
         column: BookDatabaseColumns,
         stored: &T,
@@ -964,7 +1078,11 @@ impl Changes {
     }
 
     fn apply(&self, conn: &Connection, id: i64) -> Result<usize, DatabaseError> {
-        let values: Vec<&dyn ToSql> = self.values.iter().map(|value| value.as_ref()).collect();
+        let values: Vec<&dyn ToSql> = self
+            .values
+            .iter()
+            .map(|value| value.as_ref() as &dyn ToSql)
+            .collect();
         Database::update_multiple_values_with_connection::<BookMetadata>(
             conn,
             &self.columns,
@@ -976,7 +1094,7 @@ impl Changes {
 
 /// What a book's file holds: its BLAKE3 hash, its size and when it last changed. An image
 /// folder's hash covers its pages in page order, its size is theirs summed, and its time the
-/// newest page's. Also tells `measure` the bytes it hashed and the book's size.
+/// newest page's. Also tells `measure` the bytes it hashed.
 fn read_contents(
     found: &Found,
     heartbeat: &Heartbeat,
@@ -996,9 +1114,7 @@ fn read_contents(
     if files.is_empty() {
         return Err(unreadable(&found.path, &"its pages or tracks are gone"));
     }
-    let contents = hash_files(&files, heartbeat, &mut |read| measure.hashed(read))?;
-    measure.sized(contents.size);
-    Ok(contents)
+    hash_files(&files, heartbeat, &mut |read| measure.hashed(read))
 }
 
 /// What `found` looks like on disk, told without opening it: a file's size and modification time
@@ -1229,7 +1345,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
-    use crate::test_support::{books_module, scan_with_books};
+    use crate::test_support::{books_module, scan_with_books, scan_with_threads};
     use crate::test_support::{package_document, BookFiles};
     use bookserver_audio::test_support::{Silence, Tagging};
     use bookserver_core::data_models::models::{LibraryMetadata, LibraryType};
@@ -1244,23 +1360,23 @@ mod tests {
 
     const RIGHT_TO_LEFT: &[u8] = b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>";
 
-    /// [`super::store`] outside a scan: no walk met anything, so no row counts as moved.
+    /// Reads and stores `found` outside a scan: no walk met anything, so no row counts as moved.
     fn store(
         db: &Database,
         covers: &Covers,
         directory_id: i64,
         found: &Found,
     ) -> Result<Stored, ScanProblem> {
-        super::store(
+        let scanning = Scanning {
             db,
             covers,
-            None,
-            directory_id,
-            found,
-            &ScanContext::default(),
-            &Heartbeat::default(),
-            &Measure::default(),
-        )
+            pdfium: None,
+            context: &ScanContext::default(),
+            heartbeat: &Heartbeat::default(),
+            measure: &Measure::default(),
+            looking_up: Mutex::new(()),
+        };
+        scanning.store(directory_id, found, scanning.read(found).outcome?)
     }
 
     /// The book file at `path`, as the walk finds it.
@@ -2162,12 +2278,14 @@ mod tests {
             directory,
             dir.path(),
             walk(dir.path(), dir.path(), &Heartbeat::default()),
+            2,
             |found| {
                 if found.path.ends_with("A v01.cbz") {
                     panic!("a library broke on this file");
                 }
-                store(&temp.db, &covers, directory, found)
             },
+            |_| {},
+            |found, ()| store(&temp.db, &covers, directory, found),
             |_| {},
         );
 
@@ -3908,6 +4026,7 @@ mod tests {
             dir.path(),
             &dir.path().join("Big v01.pdf"),
             BookFormat::Pdf.as_str(),
+            contents.size,
             Duration::ZERO,
         );
         let measures = measure.finish();
@@ -4489,7 +4608,7 @@ mod tests {
         .expect("a stored book")
     }
 
-    /// [`super::refresh`] of the book at `path`, from `read`: its row as the scan read it before
+    /// Reads the book at `path` and brings its row up to date, from `read`: its row as the scan read it before
     /// something else changed it.
     fn refresh_from(
         db: &Database,
@@ -4500,17 +4619,17 @@ mod tests {
     ) -> Result<Stored, ScanProblem> {
         let found = found(path);
         let print = fingerprint(&found);
-        super::refresh(
+        let scanning = Scanning {
             db,
             covers,
-            None,
-            directory_id,
-            &found,
-            read,
-            print,
-            &Heartbeat::default(),
-            &Measure::default(),
-        )
+            pdfium: None,
+            context: &ScanContext::default(),
+            heartbeat: &Heartbeat::default(),
+            measure: &Measure::default(),
+            looking_up: Mutex::new(()),
+        };
+        let known = scanning.read_known(&found, read, print, &mut None)?;
+        scanning.refresh(directory_id, &found, known)
     }
 
     #[test]
@@ -5142,5 +5261,194 @@ mod tests {
         assert_eq!(stored_direction(&temp.db, &cbz).as_deref(), Some("rtl"));
         assert_eq!(stored_length(&temp.db, &cbz), (Some(1), None));
         assert!(stored_cover(&temp.db, &cbz).is_some());
+    }
+
+    /// A library scanned by `threads` threads, then changed in every way a scan tells apart and
+    /// scanned again: what both scans did, and every row they left.
+    fn end_state(threads: usize) -> (Vec<ScanReport>, Vec<String>) {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        let scan = || {
+            let mut report = scan_with_threads(
+                threads,
+                &temp.db,
+                &covers,
+                &ScanScope::All,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap();
+            report.measures = ScanMeasures::default();
+            report
+        };
+        for n in 1..=30 {
+            dir.write_cbz(
+                &format!("Berserk/Berserk v{n:02}.cbz"),
+                &[("1.png", &png(n, 1))],
+            );
+        }
+        // Large, so that the books behind it are read before it is.
+        let page = vec![7; 3_000_000];
+        dir.write_cbz("A first v01.cbz", &[("1.png", &page)]);
+        for copy in ["Copy a.cbz", "Copy b.cbz"] {
+            dir.write_cbz(copy, &[("1.png", &png(100, 1))]);
+        }
+        dir.write_cbz("Lost.cbz", &[("1.png", &png(101, 1))]);
+        dir.write_cbz("Gone.cbz", &[("1.png", &png(102, 1))]);
+        dir.write("Pluto/1.png", &png(103, 1));
+        let first = scan();
+
+        let at = |name: &str| dir.path().join(name);
+        // One lost book, found again twice: the first in the walk's order is the moved one.
+        fs::copy(at("Lost.cbz"), at("Found a.cbz")).unwrap();
+        fs::rename(at("Lost.cbz"), at("Found b.cbz")).unwrap();
+        fs::remove_file(at("Gone.cbz")).unwrap();
+        // Two books that changed places.
+        fs::rename(at("Berserk/Berserk v01.cbz"), at("swap")).unwrap();
+        fs::rename(at("Berserk/Berserk v02.cbz"), at("Berserk/Berserk v01.cbz")).unwrap();
+        fs::rename(at("swap"), at("Berserk/Berserk v02.cbz")).unwrap();
+        // A folder moved whole, and a book rewritten.
+        fs::create_dir_all(at("Naoki")).unwrap();
+        fs::rename(at("Pluto"), at("Naoki/Pluto")).unwrap();
+        dir.write_cbz("Copy a.cbz", &[("1.png", &png(104, 1)), ("2.png", b"2")]);
+        let second = scan();
+
+        let rows =
+            temp.db
+                .read_now(|conn| {
+                    Ok(conn.prepare(
+                "SELECT books.id, file_path, title, volume_number, page_count, file_hash, \
+                 books.cover_image, details_version, series.name FROM books \
+                 LEFT JOIN series ON series.id = books.series ORDER BY books.id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                let path: String = row.get(1)?;
+                let text = format!(
+                    "{} {:?} {} {:?} {:?} {:?} {:?} {} {:?}",
+                    row.get::<_, i64>(0)?,
+                    Path::new(&path).strip_prefix(dir.path()).unwrap(),
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                );
+                Ok((row.get::<_, String>(5)?, text))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap())
+                })
+                .unwrap();
+        // An archive holds the time it was written, so each run hashes it otherwise: each hash is
+        // told by its place among them.
+        let mut hashes: Vec<String> = Vec::new();
+        let rows = rows
+            .into_iter()
+            .map(|(hash, row)| {
+                let place = hashes.iter().position(|known| *known == hash);
+                let place = place.unwrap_or_else(|| {
+                    hashes.push(hash.clone());
+                    hashes.len() - 1
+                });
+                row.replace(&hash, &format!("#{place}"))
+            })
+            .collect();
+        (vec![first, second], rows)
+    }
+
+    #[test]
+    fn a_scan_ends_the_same_on_one_thread_and_on_several() {
+        let one = end_state(1);
+        let reports = &one.0;
+
+        let second = &reports[1];
+        assert_eq!(reports[0].added, 36);
+        assert_eq!(
+            (second.added, second.updated, second.moved, second.removed),
+            (1, 3, 2, 1),
+            "{second:?}"
+        );
+        for _ in 0..3 {
+            assert_eq!(end_state(8), one);
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_lost_book_that_looked_moved_too_is_stored_with_its_details() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        let directory = add_directory(&temp.db, dir.path(), None);
+        let lost = dune(&dir);
+        store(&temp.db, &covers, directory, &found(&lost)).unwrap();
+        let copies = ["a/Dune.epub", "b/Dune.epub"].map(|name| dir.path().join(name));
+        for copy in &copies {
+            fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            fs::copy(&lost, copy).unwrap();
+        }
+        fs::remove_file(&lost).unwrap();
+        let scanning = Scanning {
+            db: &temp.db,
+            covers: &covers,
+            pdfium: None,
+            context: &ScanContext::default(),
+            heartbeat: &Heartbeat::default(),
+            measure: &Measure::default(),
+            looking_up: Mutex::new(()),
+        };
+
+        // Both read before either is stored, as two threads do.
+        let read = copies
+            .each_ref()
+            .map(|copy| scanning.read(&found(copy)).outcome.unwrap());
+        for read in &read {
+            assert!(matches!(read, Read::New(book) if book.pages.is_none()));
+        }
+        let [first, second] = read;
+        let first = scanning.store(directory, &found(&copies[0]), first);
+        let second = scanning.store(directory, &found(&copies[1]), second);
+
+        assert_eq!(first, Ok(Stored::Moved(None)));
+        assert_eq!(second, Ok(Stored::Added));
+        assert_eq!(stored_details(&temp.db, &copies[1]), titled("Dune"));
+    }
+
+    #[test]
+    fn a_scan_tells_how_many_threads_read_and_where_its_writer_waits() {
+        let dir = TempDir::new();
+        let cover_folder = TempDir::new();
+        let covers = covers_in(&cover_folder);
+        let temp = TempDatabase::open();
+        add_directory(&temp.db, dir.path(), None);
+        let books: Vec<PathBuf> = (1..=9)
+            .map(|n| dir.write_cbz(&format!("Pluto v{n}.cbz"), &[("1.png", &png(n, 1))]))
+            .collect();
+        let heartbeat = Heartbeat::default();
+        let mut spots = Vec::new();
+
+        let report = scan_with_threads(
+            3,
+            &temp.db,
+            &covers,
+            &ScanScope::All,
+            &heartbeat,
+            &mut |progress| {
+                if progress.added > 0 {
+                    spots.push(heartbeat.spot().unwrap().path);
+                }
+            },
+        )
+        .unwrap();
+
+        assert_eq!(report.measures.threads, 3);
+        assert_eq!(spots, books, "the book being stored, never one read ahead");
     }
 }

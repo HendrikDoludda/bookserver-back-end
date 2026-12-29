@@ -1,9 +1,10 @@
-//! The scan of a module whose items are single files: the walk that finds them, and the loop that
-//! reads them one at a time into the scan's report.
+//! The scan of a module whose items are single files: the walk that finds them, and the loops that
+//! read them into the scan's report, one at a time or several at once.
 
 use std::{
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
+    thread,
 };
 
 use tracing::warn;
@@ -14,6 +15,7 @@ use crate::{
     scanner::{
         found_files::root_problem,
         heartbeat::Heartbeat,
+        read_ahead::read_ahead,
         scan::{is_hidden, ScanTarget},
     },
 };
@@ -87,6 +89,35 @@ pub fn record(
     target: &ScanTarget,
     walk: Walk,
     mut read: impl FnMut(&Path) -> Result<Stored, ScanProblem>,
+    after_each: impl FnMut(&ScanReport),
+) {
+    record_ahead(
+        report,
+        target,
+        walk,
+        1,
+        |_| (),
+        |_| {},
+        |path, ()| read(path),
+        after_each,
+    );
+}
+
+/// As [`record`], but the files are read with `read` on up to `threads` threads at once and stored
+/// one at a time with `store`, in the walk's order; `waiting` hears each file before it is waited
+/// for.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of the scan; grouping them would only name the group"
+)]
+pub fn record_ahead<R: Send>(
+    report: &mut ScanReport,
+    target: &ScanTarget,
+    walk: Walk,
+    threads: usize,
+    read: impl Fn(&Path) -> R + Sync,
+    mut waiting: impl FnMut(&Path),
+    mut store: impl FnMut(&Path, R) -> Result<Stored, ScanProblem>,
     mut after_each: impl FnMut(&ScanReport),
 ) {
     let failure =
@@ -95,11 +126,13 @@ pub fn record(
         report.failures.push(failure(&path, problem));
     }
     after_each(report);
-    for path in &walk.files {
-        let outcome = panic::catch_unwind(AssertUnwindSafe(|| read(path))).unwrap_or_else(|_| {
-            warn!("reading {path:?} panicked; the scan goes on");
-            Err(ScanProblem::Panicked)
-        });
+    let store = |path: &PathBuf, read: thread::Result<R>| {
+        let outcome = read
+            .and_then(|read| panic::catch_unwind(AssertUnwindSafe(|| store(path, read))))
+            .unwrap_or_else(|_| {
+                warn!("reading {path:?} panicked; the scan goes on");
+                Err(ScanProblem::Panicked)
+            });
         match outcome {
             Ok(Stored::Added) => report.added += 1,
             Ok(Stored::Updated) => report.updated += 1,
@@ -108,7 +141,14 @@ pub fn record(
             Err(problem) => report.failures.push(failure(path, problem)),
         }
         after_each(report);
-    }
+    };
+    read_ahead(
+        threads,
+        &walk.files,
+        |path| read(path),
+        |path| waiting(path),
+        store,
+    );
 }
 
 #[cfg(test)]

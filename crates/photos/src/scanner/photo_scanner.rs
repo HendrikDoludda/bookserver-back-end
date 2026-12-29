@@ -1,11 +1,13 @@
-//! Photos' scanner: each folder the core hands it walked once, each picture in it stored as a photo
-//! in a transaction of its own with its albums, then given its thumbnail, the photos no walk met deleted where the drive is
-//! surely there, and what couldn't be read or stored reported.
+//! Photos' scanner: each folder the core hands it walked once, each picture in it read and given
+//! its thumbnail, several at once, then stored as a photo in a transaction of its own with its
+//! albums, the photos no walk met deleted where the drive is surely there, and what couldn't be
+//! read or stored reported.
 
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -17,7 +19,7 @@ use crate::{
     scanner::{
         albums,
         photo_details::{self, PhotoDetails},
-        thumbnails::Thumbnails,
+        thumbnails::{Thumbnails, Unpacking},
     },
 };
 use bookserver_core::{
@@ -28,10 +30,12 @@ use bookserver_core::{
     db::Database,
     error_types::{AppErrors, DatabaseError},
     scanner::{
-        file_scan::{record, walk, Stored, Walk},
+        file_scan::{record_ahead, walk, Stored, Walk},
         found_files::{file_fingerprint, hash_files, ScanContext},
         heartbeat::Heartbeat,
+        lock,
         measure::Measure,
+        read_ahead::threads_for,
         scan::{self, ScanTarget},
     },
 };
@@ -39,16 +43,26 @@ use bookserver_core::{
 /// Scans `targets` — photos' folders of the scan, as [`scan::Scanner::scan`] hands them over — and
 /// answers what it did and where its time went. `progress` hears how many photos the walk found,
 /// then how far the scan got after each. `heartbeat` hears every step; once the worker gives up on
-/// the scan, it writes nothing more.
+/// the scan, it writes nothing more. Up to `threads` threads read photos at once, while this one
+/// stores them in the order the walk found them.
 pub fn scan(
     db: &Database,
     targets: &[ScanTarget],
+    threads: usize,
     heartbeat: &Heartbeat,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanReport, AppErrors> {
     let started = Instant::now();
     let measure = Measure::default();
     let thumbnails = Thumbnails::of(db);
+    let reading = Reading {
+        db,
+        thumbnails: &thumbnails,
+        unpacking: Unpacking::on(threads),
+        heartbeat,
+        measure: &measure,
+        looking_up: Mutex::new(()),
+    };
     // Every folder is walked before any photo is read, so the progress knows how many there are.
     let walks: Vec<Walk> = measure.time(&measure.walk, || {
         targets
@@ -77,31 +91,37 @@ pub fn scan(
     let mut report = ScanReport::default();
     for (target, walk) in targets.iter().zip(walks) {
         heartbeat.in_directory(target.directory_id, &target.root);
-        record(
+        measure.read_by(threads_for(threads, walk.files.len()));
+        record_ahead(
             &mut report,
             target,
             walk,
-            |path| {
+            threads,
+            |path| reading.read(path),
+            // Told by this thread alone: a stalled scan is stuck at the photo it waits for.
+            |path| heartbeat.at(path),
+            |path, read| {
                 if heartbeat.given_up() {
                     return Err(ScanProblem::Stalled);
                 }
-                heartbeat.at(path);
-                let reading = Instant::now();
-                let stored = store(db, target, path, &context, heartbeat, &measure).and_then(
-                    |(stored, hash)| {
-                        // After its row: whatever unpacking it does, the photo is stored.
-                        measure.time(&measure.details, || {
-                            thumbnails.make_missing(path, &hash, heartbeat)
-                        })?;
-                        Ok(stored)
-                    },
-                );
+                let storing = Instant::now();
+                let stored = read.outcome.and_then(|photo| {
+                    let stored = store(db, target, path, &photo, &context, heartbeat, &measure)?;
+                    // Told only now: without its thumbnail, the photo is stored all the same.
+                    photo.thumbnail.map(|()| stored)
+                });
                 let format = path
                     .extension()
                     .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
                     .unwrap_or_default();
-                let took = reading.elapsed();
-                measure.book(target.directory_id, &target.root, path, &format, took);
+                measure.book(
+                    target.directory_id,
+                    &target.root,
+                    path,
+                    &format,
+                    read.size,
+                    read.took + storing.elapsed(),
+                );
                 stored
             },
             |report| {
@@ -134,7 +154,7 @@ fn log_ended(report: &ScanReport, found: usize, took: Duration) {
     info!(
         "a scan of {found} photos ended in {took:.1?}: {} added, {} updated, {} unchanged, \
          {} moved, {} removed, {} failed; walk {} ms, hash {} ms ({:.1} MB), details {} ms, \
-         store {} ms",
+         store {} ms, read by {} threads",
         report.added,
         report.updated,
         report.unchanged,
@@ -146,6 +166,7 @@ fn log_ended(report: &ScanReport, found: usize, took: Duration) {
         measures.bytes_hashed as f64 / 1_000_000.0,
         measures.details_ms,
         measures.store_ms,
+        measures.threads,
     );
 }
 
@@ -158,88 +179,181 @@ struct Place<'a> {
     hash: &'a str,
 }
 
-/// Stores the photo at `path` as a new one — or as a moved one, in the row whose file `context`
-/// shows gone — or brings its stored row up to date with it. Its file is read only when its
-/// fingerprint changed, its details only when its contents did. Answers its file's hash too.
+/// What the threads that read photos share.
+struct Reading<'a> {
+    db: &'a Database,
+    thumbnails: &'a Thumbnails,
+    unpacking: Unpacking,
+    heartbeat: &'a Heartbeat,
+    measure: &'a Measure,
+    /// Held by a thread while it looks a photo up: together the threads take one of the pool's few
+    /// connections, and leave the others to requests.
+    looking_up: Mutex<()>,
+}
+
+/// What a thread read of a found photo, and what reading it took.
+struct ReadPhoto {
+    outcome: Result<FoundPhoto, ScanProblem>,
+    size: Option<u64>,
+    took: Duration,
+}
+
+struct FoundPhoto {
+    fingerprint: Option<String>,
+    hash: String,
+    change: Change,
+    thumbnail: Result<(), ScanProblem>,
+}
+
+/// What a found photo changes in the catalog.
+enum Change {
+    Nothing,
+    /// Only its fingerprint: its contents are those stored.
+    Touched(Box<WithId<Photo>>),
+    /// Its contents, those of a stored photo before.
+    Changed(Box<WithId<Photo>>, PhotoDetails),
+    New(PhotoDetails),
+}
+
+impl Reading<'_> {
+    /// Reads the photo at `path`, and makes its thumbnail if there is none, without writing a row:
+    /// on any thread, in any order.
+    fn read(&self, path: &Path) -> ReadPhoto {
+        let started = Instant::now();
+        let mut size = None;
+        let outcome = if self.heartbeat.given_up() {
+            Err(ScanProblem::Stalled)
+        } else {
+            self.read_found(path, &mut size)
+        };
+        ReadPhoto {
+            outcome,
+            size,
+            took: started.elapsed(),
+        }
+    }
+
+    /// Its file is read only when its fingerprint changed, its details only when its contents did.
+    fn read_found(&self, path: &Path, size: &mut Option<u64>) -> Result<FoundPhoto, ScanProblem> {
+        let measure = self.measure;
+        let file_path = path.to_string_lossy().into_owned();
+        // Taken before the file is read: a change while it is read then shows at the next scan.
+        let fingerprint = fs::metadata(path)
+            .ok()
+            .and_then(|metadata| file_fingerprint(&metadata));
+        let stored = {
+            let _turn = lock(&self.looking_up);
+            measure.time(&measure.store, || {
+                self.db.search_for_single_row_with_id::<Photo>(
+                    &[PhotoColumns::FilePath],
+                    &[&file_path],
+                    QuerySeparator::And,
+                )
+            })
+        }
+        .map_err(|_| ScanProblem::StoreFailed)?;
+        let (hash, change) = match stored {
+            Some(stored) if fingerprint.is_some() && fingerprint == stored.data.fingerprint => {
+                (stored.data.file_hash, Change::Nothing)
+            }
+            stored => {
+                let contents = measure.time(&measure.hash, || {
+                    hash_files(&[path.to_path_buf()], self.heartbeat, &mut |read| {
+                        measure.hashed(read)
+                    })
+                })?;
+                *size = contents.size;
+                let details = || measure.time(&measure.details, || photo_details::read(path));
+                let change = match stored {
+                    Some(stored) if stored.data.file_hash == contents.hash => {
+                        Change::Touched(Box::new(stored))
+                    }
+                    Some(stored) => Change::Changed(Box::new(stored), details()?),
+                    None => Change::New(details()?),
+                };
+                (contents.hash, change)
+            }
+        };
+        let thumbnail = measure.time(&measure.details, || {
+            self.thumbnails
+                .make_missing(path, &hash, &self.unpacking, self.heartbeat)
+        });
+        Ok(FoundPhoto {
+            fingerprint,
+            hash,
+            change,
+            thumbnail,
+        })
+    }
+}
+
+/// Stores the photo read at `path` as a new one — or as a moved one, in the row whose file
+/// `context` shows gone — or brings its stored row up to date with it.
 fn store(
     db: &Database,
     target: &ScanTarget,
     path: &Path,
+    photo: &FoundPhoto,
     context: &ScanContext,
     heartbeat: &Heartbeat,
     measure: &Measure,
-) -> Result<(Stored, String), ScanProblem> {
-    measure.sized(None);
-    let file_path = path.to_string_lossy().into_owned();
-    // Taken before the file is read: a change while it is read then shows at the next scan.
-    let fingerprint = fs::metadata(path)
-        .ok()
-        .and_then(|metadata| file_fingerprint(&metadata));
-    let stored = measure
-        .time(&measure.store, || {
-            db.search_for_single_row_with_id::<Photo>(
-                &[PhotoColumns::FilePath],
-                &[&file_path],
-                QuerySeparator::And,
-            )
-        })
-        .map_err(|_| ScanProblem::StoreFailed)?;
-    let stored = match stored {
-        Some(stored) if fingerprint.is_some() && fingerprint == stored.data.fingerprint => {
-            return Ok((Stored::Unchanged, stored.data.file_hash));
-        }
-        stored => stored,
-    };
-    let contents = measure.time(&measure.hash, || {
-        hash_files(&[path.to_path_buf()], heartbeat, &mut |read| {
-            measure.hashed(read)
-        })
-    })?;
-    measure.sized(contents.size);
+) -> Result<Stored, ScanProblem> {
+    let file_path = path.to_string_lossy();
     let place = Place {
         target,
         path,
         file_path: &file_path,
-        fingerprint,
-        hash: &contents.hash,
+        fingerprint: photo.fingerprint.clone(),
+        hash: &photo.hash,
     };
-    let stored = match stored {
-        Some(stored) => refresh(db, &place, stored, heartbeat, measure),
-        None => add(db, &place, context, heartbeat, measure),
-    }?;
-    Ok((stored, contents.hash))
+    match &photo.change {
+        Change::Nothing => Ok(Stored::Unchanged),
+        Change::Touched(stored) => touch(db, &place, stored, heartbeat, measure),
+        Change::Changed(stored, details) => {
+            refresh(db, &place, stored, details, heartbeat, measure)
+        }
+        Change::New(details) => add(db, &place, details, context, heartbeat, measure),
+    }
 }
 
-/// Brings the stored photo up to date with its file: one only touched takes its new fingerprint,
-/// one whose contents changed is read again into the same row. A row another write changed since
-/// it was read is left as that write made it.
-fn refresh(
+/// Gives the stored photo, whose file was only touched, its new fingerprint. A row another write
+/// changed since it was read is left as that write made it.
+fn touch(
     db: &Database,
     place: &Place,
-    stored: WithId<Photo>,
+    stored: &WithId<Photo>,
     heartbeat: &Heartbeat,
     measure: &Measure,
 ) -> Result<Stored, ScanProblem> {
-    if stored.data.file_hash == place.hash {
-        return transaction(db, heartbeat, measure, |conn| {
-            if read_row(conn, stored.id)?.is_some_and(|row| row == stored.data) {
-                Database::update_value_with_connection::<Photo>(
-                    conn,
-                    PhotoColumns::Fingerprint,
-                    &place.fingerprint,
-                    stored.id,
-                )?;
-            }
-            Ok(Stored::Unchanged)
-        })
-        .map_err(|_| ScanProblem::StoreFailed);
-    }
-    let details = read_details(place, measure)?;
+    transaction(db, heartbeat, measure, |conn| {
+        if read_row(conn, stored.id)?.is_some_and(|row| row == stored.data) {
+            Database::update_value_with_connection::<Photo>(
+                conn,
+                PhotoColumns::Fingerprint,
+                &place.fingerprint,
+                stored.id,
+            )?;
+        }
+        Ok(Stored::Unchanged)
+    })
+    .map_err(|_| ScanProblem::StoreFailed)
+}
+
+/// Writes the `details` of the stored photo's new contents into its row. A row another write
+/// changed since it was read is left as that write made it.
+fn refresh(
+    db: &Database,
+    place: &Place,
+    stored: &WithId<Photo>,
+    details: &PhotoDetails,
+    heartbeat: &Heartbeat,
+    measure: &Measure,
+) -> Result<Stored, ScanProblem> {
     transaction(db, heartbeat, measure, |conn| {
         let Some(row) = read_row(conn, stored.id)?.filter(|row| *row == stored.data) else {
             return Ok(Stored::Unchanged);
         };
-        write(conn, Some((stored.id, &row)), place, &details)?;
+        write(conn, Some((stored.id, &row)), place, details)?;
         Ok(Stored::Updated)
     })
     .map_err(|_| ScanProblem::StoreFailed)
@@ -250,11 +364,11 @@ fn refresh(
 fn add(
     db: &Database,
     place: &Place,
+    details: &PhotoDetails,
     context: &ScanContext,
     heartbeat: &Heartbeat,
     measure: &Measure,
 ) -> Result<Stored, ScanProblem> {
-    let details = read_details(place, measure)?;
     let moved = measure
         .time(&measure.store, || moved_from(db, place.hash, context))
         .map_err(|_| ScanProblem::StoreFailed)?;
@@ -267,7 +381,7 @@ fn add(
             if stored_at(conn, place.file_path)? {
                 return Ok(false);
             }
-            write(conn, Some((id, &row)), place, &details)?;
+            write(conn, Some((id, &row)), place, details)?;
             Ok(true)
         })
         .map_err(|_| ScanProblem::StoreFailed)?;
@@ -280,7 +394,7 @@ fn add(
         if stored_at(conn, place.file_path)? {
             return Ok(Stored::Unchanged);
         }
-        write(conn, None, place, &details)?;
+        write(conn, None, place, details)?;
         Ok(Stored::Added)
     })
     .map_err(|_| ScanProblem::StoreFailed)
@@ -304,10 +418,6 @@ fn moved_from(
         }
     }
     Ok(None)
-}
-
-fn read_details(place: &Place, measure: &Measure) -> Result<PhotoDetails, ScanProblem> {
-    measure.time(&measure.details, || photo_details::read(place.path))
 }
 
 /// Writes the photo at `place` with `details`: into the row `old` — its id, and the row as it is
@@ -438,7 +548,8 @@ mod tests {
         photo_models::PhotoFormat,
         test_support::{
             add_photo_directory, column, exif_block, jpeg, jpeg_claiming, jpeg_with,
-            photos_database, root, scan_all, scan_with_photos, text, TURNED_HEIC,
+            photos_database, root, scan_all, scan_with_photos, scan_with_threads, text,
+            TURNED_HEIC,
         },
     };
     use bookserver_core::{
@@ -1084,12 +1195,68 @@ mod tests {
         let heartbeat = Heartbeat::default();
         heartbeat.give_up();
 
-        let made = thumbnails.make_missing(&path, "new", &heartbeat);
+        let made = thumbnails.make_missing(&path, "new", &Unpacking::on(1), &heartbeat);
         let tidied = thumbnails.remove_unnamed(&library.temp.db, &heartbeat);
 
         assert_eq!(made, Err(ScanProblem::Stalled));
         assert!(!thumbnails.path_of("new").exists());
         assert!(tidied.is_err());
         assert!(stray.is_file());
+    }
+
+    /// A photo library scanned by `threads` threads, then changed and scanned again: what both
+    /// scans did, and every row and thumbnail they left.
+    fn end_state(threads: usize) -> (Vec<ScanReport>, Vec<String>, Vec<String>) {
+        let library = Library::new();
+        let scan = || {
+            let mut report = scan_with_threads(
+                threads,
+                &library.temp.db,
+                &ScanScope::All,
+                &Heartbeat::default(),
+                &mut |_| {},
+            )
+            .unwrap();
+            report.measures = Default::default();
+            report
+        };
+        // The largest first, so that the photos behind it are read before it is.
+        library.write("a.jpg", &jpeg(1500, 1200));
+        for n in 1..=20 {
+            library.write(&format!("Trip/{n:02}.jpg"), &jpeg(n, 4));
+            library.write(&format!("Copies/{n:02}.jpg"), &jpeg(300, 200));
+        }
+        library.write("Phone/1.heic", TURNED_HEIC);
+        library.write("Broken/1.png", &damaged());
+        library.write("Broken/2.jpg", b"no picture");
+        library.write("Lost.jpg", &jpeg(50, 4));
+        let first = scan();
+
+        let at = |name: &str| library.root.join(name);
+        fs::copy(at("Lost.jpg"), at("Found a.jpg")).unwrap();
+        fs::rename(at("Lost.jpg"), at("Found b.jpg")).unwrap();
+        fs::remove_file(at("Trip/03.jpg")).unwrap();
+        fs::rename(at("Trip/04.jpg"), at("Copies/moved.jpg")).unwrap();
+        library.write("Trip/05.jpg", &jpeg(60, 4));
+        let second = scan();
+
+        let rows = column(
+            &library.temp.db,
+            "SELECT id || ' ' || replace(file_path, (SELECT path FROM directories), '') || ' ' || \
+             album_id || ' ' || width || ' ' || file_hash FROM photos_items ORDER BY id",
+        );
+        (vec![first, second], rows, library.thumbnails())
+    }
+
+    #[test]
+    fn a_scan_ends_the_same_on_one_thread_and_on_several() {
+        let one = end_state(1);
+
+        assert_eq!(counts(&one.0[0]), (43, 0, 0, 0, 0));
+        assert_eq!(counts(&one.0[1]), (1, 1, 39, 2, 1));
+        assert_eq!(one.0[0].failures.len(), 2);
+        for _ in 0..3 {
+            assert_eq!(end_state(8), one);
+        }
     }
 }

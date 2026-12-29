@@ -2,51 +2,78 @@
 //! bytes it hashed and its slowest books or tracks.
 
 use std::{
-    cell::{Cell, RefCell},
     path::Path,
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Mutex, PoisonError,
+    },
     time::{Duration, Instant},
 };
 
-use crate::data_models::scan_model::{self, ScanMeasures, SlowBook};
+use crate::{
+    data_models::scan_model::{self, ScanMeasures, SlowBook},
+    scanner::lock,
+};
 
-/// One scan's measures, summed as it goes. Cells, as every step of a scan runs on its one thread
-/// and adds to them through a shared reference.
+/// The time one step of a scan took, summed over its threads.
+#[derive(Debug, Default)]
+pub struct Step(AtomicU64);
+
+impl Step {
+    fn add(&self, took: Duration) {
+        let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+        self.0.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    fn millis(&self) -> u64 {
+        millis(Duration::from_nanos(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+/// One scan's measures, summed as it goes; every thread of the scan adds to them through a shared
+/// reference.
 #[derive(Debug, Default)]
 pub struct Measure {
-    pub walk: Cell<Duration>,
-    pub hash: Cell<Duration>,
-    pub details: Cell<Duration>,
-    pub store: Cell<Duration>,
-    bytes_hashed: Cell<u64>,
-    /// The size of the item read now, once its file or its row told it.
-    size: Cell<Option<u64>>,
+    pub walk: Step,
+    pub hash: Step,
+    pub details: Step,
+    pub store: Step,
+    bytes_hashed: AtomicU64,
+    threads: AtomicUsize,
     /// Slowest first.
-    slowest: RefCell<Vec<(Duration, SlowBook)>>,
+    slowest: Mutex<Vec<(Duration, SlowBook)>>,
 }
 
 impl Measure {
     /// Runs `work`, adding the time it took to `step`.
-    pub fn time<T>(&self, step: &Cell<Duration>, work: impl FnOnce() -> T) -> T {
+    pub fn time<T>(&self, step: &Step, work: impl FnOnce() -> T) -> T {
         let started = Instant::now();
         let result = work();
-        step.set(step.get() + started.elapsed());
+        step.add(started.elapsed());
         result
     }
 
     pub fn hashed(&self, bytes: usize) {
-        self.bytes_hashed
-            .set(self.bytes_hashed.get() + bytes as u64);
+        self.bytes_hashed.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
-    /// The item read now is `size` bytes; `None` forgets the last one's.
-    pub fn sized(&self, size: Option<u64>) {
-        self.size.set(size);
+    /// Part of the scan was read by `threads` threads at once.
+    pub fn read_by(&self, threads: usize) {
+        self.threads.fetch_max(threads, Ordering::Relaxed);
     }
 
-    /// The book or track at `path` in `format`, in the directory `directory_id` at `root`, took
-    /// `took`: kept if it is among the slowest so far.
-    pub fn book(&self, directory_id: i64, root: &Path, path: &Path, format: &str, took: Duration) {
-        let mut slowest = self.slowest.borrow_mut();
+    /// The book or track at `path` in `format`, of `size` bytes if its file or its row told, in the
+    /// directory `directory_id` at `root`, took `took`: kept if it is among the slowest so far.
+    pub fn book(
+        &self,
+        directory_id: i64,
+        root: &Path,
+        path: &Path,
+        format: &str,
+        size: Option<u64>,
+        took: Duration,
+    ) {
+        let mut slowest = lock(&self.slowest);
         let full = slowest.len() == ScanMeasures::SLOWEST;
         if full && slowest.last().is_some_and(|(fastest, _)| took <= *fastest) {
             return;
@@ -55,7 +82,7 @@ impl Measure {
             directory_id,
             relative_path: scan_model::relative_path(root, path),
             format: format.to_string(),
-            size: self.size.get(),
+            size,
             ms: millis(took),
         };
         let at = slowest.partition_point(|(other, _)| *other >= took);
@@ -65,14 +92,16 @@ impl Measure {
 
     pub fn finish(self) -> ScanMeasures {
         ScanMeasures {
-            walk_ms: millis(self.walk.get()),
-            hash_ms: millis(self.hash.get()),
-            details_ms: millis(self.details.get()),
-            store_ms: millis(self.store.get()),
-            bytes_hashed: self.bytes_hashed.get(),
+            walk_ms: self.walk.millis(),
+            hash_ms: self.hash.millis(),
+            details_ms: self.details.millis(),
+            store_ms: self.store.millis(),
+            threads: self.threads.into_inner().max(1),
+            bytes_hashed: self.bytes_hashed.into_inner(),
             slowest: self
                 .slowest
                 .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
                 .into_iter()
                 .map(|(_, book)| book)
                 .collect(),
@@ -91,11 +120,16 @@ mod tests {
     use super::*;
 
     fn took(measure: &Measure, name: &str, ms: u64) {
+        sized(measure, name, None, ms);
+    }
+
+    fn sized(measure: &Measure, name: &str, size: Option<u64>, ms: u64) {
         measure.book(
             7,
             Path::new("/books"),
             &PathBuf::from("/books").join(name),
             "cbz",
+            size,
             Duration::from_millis(ms),
         );
     }
@@ -130,14 +164,38 @@ mod tests {
         assert_eq!((measures.walk_ms, measures.details_ms), (0, 0));
         assert_eq!(measures.bytes_hashed, 1_234);
         assert!(measures.slowest.is_empty());
+        assert_eq!(measures.threads, 1);
+    }
+
+    #[test]
+    fn threads_add_to_the_same_measures_and_the_most_at_once_are_told() {
+        let measure = Measure::default();
+        measure.read_by(4);
+        measure.read_by(2);
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    measure.time(&measure.details, || {
+                        std::thread::sleep(Duration::from_millis(20))
+                    });
+                    measure.hashed(10);
+                    took(&measure, "Pluto.cbz", 20);
+                });
+            }
+        });
+        let measures = measure.finish();
+
+        assert!(measures.details_ms >= 80, "summed: {measures:?}");
+        assert_eq!(measures.bytes_hashed, 40);
+        assert_eq!(measures.slowest.len(), 4);
+        assert_eq!(measures.threads, 4);
     }
 
     #[test]
     fn it_keeps_the_ten_slowest_books_slowest_first_with_their_place_format_and_size() {
         let measure = Measure::default();
-        measure.sized(Some(5_000));
-        took(&measure, "Manga/Berserk v01.cbz", 30);
-        measure.sized(None);
+        sized(&measure, "Manga/Berserk v01.cbz", Some(5_000), 30);
         for ms in 1..=12 {
             took(&measure, &format!("{ms}.cbz"), ms);
         }

@@ -221,6 +221,8 @@ pub struct BooksModule {
     /// The library a PDF's cover is rendered and its pages counted with; `None` without it: a PDF
     /// then gets neither, but still its row.
     pdfium: Option<Arc<Pdfium>>,
+    /// How many books a scan reads at once.
+    scan_threads: usize,
 }
 
 impl BooksModule {
@@ -234,12 +236,21 @@ impl BooksModule {
             metadata,
             metadata_jobs,
             pdfium: None,
+            scan_threads: 1,
         }
     }
 
     /// The same module, its scanner rendering PDFs with `pdfium`.
     pub fn with_pdfium(self, pdfium: Option<Arc<Pdfium>>) -> Self {
         BooksModule { pdfium, ..self }
+    }
+
+    /// The same module, its scanner reading up to `scan_threads` books at once; one without this.
+    pub fn with_scan_threads(self, scan_threads: usize) -> Self {
+        BooksModule {
+            scan_threads,
+            ..self
+        }
     }
 }
 
@@ -309,6 +320,7 @@ impl Scanner for BooksModule {
             self.pdfium.as_deref(),
             targets,
             full,
+            self.scan_threads,
             heartbeat,
             progress,
         )

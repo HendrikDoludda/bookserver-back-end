@@ -23,7 +23,7 @@
 | Modular core & media modules | Phase 2 | completed | [94-modular-core](features/94-modular-core.md) |
 | Donations | Phase 2 | not started | [95-donations](features/95-donations.md) |
 | Desktop installers | Phase 2 | not started | [112-desktop-installers](features/112-desktop-installers.md) |
-| Parallel scan | Phase 2 | not started | [113-parallel-scan](features/113-parallel-scan.md) |
+| Parallel scan | Phase 2 | in progress | [113-parallel-scan](features/113-parallel-scan.md) |
 | PDF covers in helper processes | Phase 2 | not started | [114-pdf-helper-processes](features/114-pdf-helper-processes.md) |
 | Volume descriptions from Hardcover | Phase 2 | not started | [115-hardcover-volumes](features/115-hardcover-volumes.md) |
 | Reading and listening statistics | Phase 2 | completed | [105-reading-statistics](features/105-reading-statistics.md) |

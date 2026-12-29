@@ -82,6 +82,8 @@ async fn main() -> anyhow::Result<()> {
 
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
 
+    #[cfg(any(feature = "books", feature = "photos"))]
+    let scan_threads = config::get_scan_threads().context("The SCAN_THREADS setting is invalid")?;
     // The modules are built before the database opens, which runs their migrations too; the
     // contact set in the app is read into the providers' contact once it is open.
     let metadata_contact = get_metadata_contact()
@@ -94,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
             .context("Failed to set up the HTTP client for the metadata providers")?;
         BooksModule::new(provider_keys, metadata, MetadataJobs::new())
             .with_pdfium(bind_pdfium().map(Arc::new))
+            .with_scan_threads(scan_threads)
     };
     #[cfg(feature = "music")]
     let music = MusicModule::new(
@@ -114,7 +117,7 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(feature = "video")]
         video,
         #[cfg(feature = "photos")]
-        photos: PhotosModule,
+        photos: PhotosModule::new(scan_threads),
         #[cfg(feature = "reports")]
         reports: ReportsModule::default(),
     })

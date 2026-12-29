@@ -91,7 +91,7 @@ pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Rout
         books: BooksModule::new(provider_keys, metadata, metadata_jobs),
         music: music_for_tests(),
         video: VideoModule::new(WatchRooms::new()),
-        photos: PhotosModule,
+        photos: PhotosModule::default(),
         reports: ReportsModule::default(),
     };
     let modules = server_modules(built).expect("the server's modules register");
@@ -120,7 +120,7 @@ fn built_for_tests() -> BuiltModules {
         #[cfg(feature = "video")]
         video: VideoModule::new(bookserver_video::routes::watch_rooms::WatchRooms::new()),
         #[cfg(feature = "photos")]
-        photos: PhotosModule,
+        photos: PhotosModule::default(),
         #[cfg(feature = "reports")]
         reports: ReportsModule::default(),
     }
@@ -526,8 +526,9 @@ mod tests {
         let video = || -> Arc<dyn Module> { Arc::new(VideoModule::new(WatchRooms::new())) };
         let music = || -> Arc<dyn Module> { Arc::new(super::music_for_tests()) };
 
-        let photos =
-            || -> Arc<dyn Module> { Arc::new(bookserver_photos::photos_module::PhotosModule) };
+        let photos = || -> Arc<dyn Module> {
+            Arc::new(bookserver_photos::photos_module::PhotosModule::default())
+        };
 
         let reports = || -> Arc<dyn Module> { Arc::new(ReportsModule::default()) };
 

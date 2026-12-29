@@ -32,7 +32,7 @@ pub const TURNED_HEIC: &[u8] = include_bytes!("../tests/fixtures/turned.heic");
 
 /// Photos alone.
 pub fn photos_modules() -> Modules {
-    Modules::new(vec![Arc::new(PhotosModule)]).expect("photos registers")
+    Modules::new(vec![Arc::new(PhotosModule::default())]).expect("photos registers")
 }
 
 /// A temp-file database migrated with the core's and photos' migrations.
@@ -66,8 +66,19 @@ pub fn add_photo_directory(db: &Database, folder: &Path) -> i64 {
     .unwrap()
 }
 
-/// The core's scan of `scope`, photos registered.
+/// The core's scan of `scope`, photos registered. It reads one photo at a time.
 pub fn scan_with_photos(
+    db: &Database,
+    scope: &ScanScope,
+    heartbeat: &Heartbeat,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanReport, AppErrors> {
+    scan_with_threads(1, db, scope, heartbeat, progress)
+}
+
+/// [`scan_with_photos`], reading up to `threads` photos at once.
+pub fn scan_with_threads(
+    threads: usize,
     db: &Database,
     scope: &ScanScope,
     heartbeat: &Heartbeat,
@@ -77,7 +88,7 @@ pub fn scan_with_photos(
     scan::scan(
         db,
         &covers,
-        &photos_modules(),
+        &Modules::new(vec![Arc::new(PhotosModule::new(threads))]).expect("photos registers"),
         &ModuleSwitches::default(),
         scope,
         heartbeat,
@@ -193,7 +204,7 @@ pub fn jpeg_claiming(width: u16, height: u16) -> Vec<u8> {
 
 /// Photos' routes alone, mounted under `/api/v1/photos` as the server mounts them.
 pub fn photos_app(temp: &TempDatabase) -> Router {
-    let routes = PhotosModule.router(&temp.core_state(Mailer::Disabled));
+    let routes = PhotosModule::default().router(&temp.core_state(Mailer::Disabled));
     Router::new().nest("/api/v1/photos", routes)
 }
 

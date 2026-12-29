@@ -193,6 +193,29 @@ fn listen_address_from(
     Ok(SocketAddr::new(address, port))
 }
 
+/// How many threads read a scan's files at once: `SCAN_THREADS`, 1 to 16; without it, one for each
+/// core, up to 4. Anything else is an error naming the setting.
+pub fn get_scan_threads() -> Result<usize, ApplicationSetUpErrors> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    scan_threads_from(|name| env::var(name).ok(), cores)
+}
+
+/// Reads through `lookup` for the same reason `email_config_from` does: tests pass their own.
+fn scan_threads_from(
+    lookup: impl Fn(&'static str) -> Option<String>,
+    cores: usize,
+) -> Result<usize, ApplicationSetUpErrors> {
+    match lookup("SCAN_THREADS").filter(|value| !value.trim().is_empty()) {
+        None => Ok(cores.clamp(1, 4)),
+        Some(value) => value
+            .trim()
+            .parse()
+            .ok()
+            .filter(|threads| (1..=16).contains(threads))
+            .ok_or(ApplicationSetUpErrors::InvalidSetting("SCAN_THREADS")),
+    }
+}
+
 /// The certificate the server answers HTTPS with, and its private key, as PEM files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TlsFiles {
@@ -528,6 +551,33 @@ mod tests {
                     Err(ApplicationSetUpErrors::InvalidSetting("PORT"))
                 ),
                 "{port}"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_threads_are_1_to_16_and_by_default_one_per_core_up_to_4() {
+        let threads = |value: Option<&str>, cores| {
+            scan_threads_from(
+                |name| {
+                    assert_eq!(name, "SCAN_THREADS");
+                    value.map(str::to_string)
+                },
+                cores,
+            )
+        };
+        assert_eq!(threads(None, 2).unwrap(), 2);
+        assert_eq!(threads(None, 10).unwrap(), 4);
+        assert_eq!(threads(Some(" "), 10).unwrap(), 4);
+        assert_eq!(threads(Some("1"), 10).unwrap(), 1);
+        assert_eq!(threads(Some("16"), 2).unwrap(), 16);
+        for bad in ["0", "17", "-1", "2.5", "many"] {
+            assert!(
+                matches!(
+                    threads(Some(bad), 4),
+                    Err(ApplicationSetUpErrors::InvalidSetting("SCAN_THREADS"))
+                ),
+                "{bad}"
             );
         }
     }
