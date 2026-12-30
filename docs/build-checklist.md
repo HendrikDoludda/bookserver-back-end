@@ -40,7 +40,7 @@
 | Database backup | optional | not started | [93-database-backup](features/93-database-backup.md) |
 | Several servers | — | not started | [46-several-servers](features/46-several-servers.md) |
 | Database server instead of SQLite | — | blocked | [125-database-server](features/125-database-server.md) |
-| Video playback of nearly any file | — | not started | [131-video-playback](features/131-video-playback.md) |
+| Video playback of nearly any file | — | in progress | [131-video-playback](features/131-video-playback.md) |
 | Own video library | — | not started | [132-video-library](features/132-video-library.md) |
 | Intro and credits detection | — | blocked | [133-intro-and-credits](features/133-intro-and-credits.md) |
 | Even volume across videos | optional | blocked | [134-volume-levelling](features/134-volume-levelling.md) |
