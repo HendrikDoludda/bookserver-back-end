@@ -5,7 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use axum::{
     extract::FromRef,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use rusqlite::Connection;
@@ -14,9 +14,23 @@ use serde_json::{Map, Value};
 use crate::{
     database_related_scripts::db_video,
     routes::{
-        api_caller::watch_rooms::{
-            get_watch_room, join_watch_room, leave_watch_room, send_room_command, start_watch_room,
-            watch_room_events,
+        api_caller::{
+            browse::{
+                get_episode, get_library_movies, get_library_shows, get_movie, get_season_episodes,
+                get_show, get_show_episodes, get_show_seasons, search_video,
+            },
+            files::{
+                get_episode_still, get_movie_backdrop, get_movie_poster, get_season_poster,
+                get_show_backdrop, get_show_poster, get_subtitle_file, get_video_file,
+            },
+            progress::{
+                get_continue_watching, get_next_episode, set_episode_progress, set_movie_progress,
+                set_season_progress, set_show_progress,
+            },
+            watch_rooms::{
+                get_watch_room, join_watch_room, leave_watch_room, send_room_command,
+                start_watch_room, watch_room_events,
+            },
         },
         watch_rooms::WatchRooms,
     },
@@ -51,6 +65,12 @@ impl FromRef<VideoState> for Arc<Database> {
     }
 }
 
+impl FromRef<VideoState> for Covers {
+    fn from_ref(state: &VideoState) -> Self {
+        state.core.covers.clone()
+    }
+}
+
 impl FromRef<VideoState> for WatchRooms {
     fn from_ref(state: &VideoState) -> Self {
         state.rooms.clone()
@@ -65,15 +85,46 @@ fn video_routes() -> Router<VideoState> {
         .route("/watch_rooms/{id}/commands", post(send_room_command))
         .route("/watch_rooms/{id}/my_membership", delete(leave_watch_room))
         .route("/watch_room_memberships", post(join_watch_room))
+        .route("/video/libraries/{id}/movies", get(get_library_movies))
+        .route("/video/libraries/{id}/shows", get(get_library_shows))
+        .route("/video/movies/{id}", get(get_movie))
+        .route("/video/movies/{id}/progress", patch(set_movie_progress))
+        .route("/video/movies/{id}/poster", get(get_movie_poster))
+        .route("/video/movies/{id}/backdrop", get(get_movie_backdrop))
+        .route("/video/shows/{id}", get(get_show))
+        .route("/video/shows/{id}/seasons", get(get_show_seasons))
+        .route("/video/shows/{id}/episodes", get(get_show_episodes))
+        .route("/video/shows/{id}/next_episode", get(get_next_episode))
+        .route("/video/shows/{id}/progress", patch(set_show_progress))
+        .route("/video/shows/{id}/poster", get(get_show_poster))
+        .route("/video/shows/{id}/backdrop", get(get_show_backdrop))
+        .route("/video/seasons/{id}/episodes", get(get_season_episodes))
+        .route("/video/seasons/{id}/progress", patch(set_season_progress))
+        .route("/video/seasons/{id}/poster", get(get_season_poster))
+        .route("/video/episodes/{id}", get(get_episode))
+        .route("/video/episodes/{id}/progress", patch(set_episode_progress))
+        .route("/video/episodes/{id}/still", get(get_episode_still))
+        .route("/video/files/{id}/file", get(get_video_file))
+        .route("/video/subtitles/{id}/file", get(get_subtitle_file))
+        .route("/video/continue_watching", get(get_continue_watching))
+        .route("/video/search", get(search_video))
 }
 
 /// Video's migrations, numbered from 1; an applied one is never edited.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "library",
-    sql: include_str!("../migrations/0001_library.sql"),
-    step: None,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "library",
+        sql: include_str!("../migrations/0001_library.sql"),
+        step: None,
+    },
+    Migration {
+        version: 2,
+        name: "progress",
+        sql: include_str!("../migrations/0002_progress.sql"),
+        step: None,
+    },
+];
 
 pub struct VideoModule {
     rooms: WatchRooms,

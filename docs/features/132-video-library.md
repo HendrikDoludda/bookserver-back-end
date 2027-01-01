@@ -32,18 +32,22 @@ flowchart TD
 - [x] ? h · A server started on an empty data folder scans a generated library of each type, and again after files were renamed, replaced and deleted [BE]
 
 ### 2 Browse and play
-- [ ] ? h · Migration: `video_progress` — each user's place in a movie or an episode, watched or not, when [DB]
-- [ ] ? h · Browse routes: libraries, movies, shows, seasons, episodes, people, sorted, filtered and paged as the lists are; next up and continue watching; search; `ApiVersions::SERVED.current` raised [BE]
-- [ ] ? h · `GET /video/files/{id}/file` through `serve_file`, which has range requests already, for users who see the library [BE]
-- [ ] ? h · The place in an item saved and read, watched set by hand, and offline progress taken in by its time, as a book's [BE]
-- [ ] ? h · The book server as one more `MediaServer` adapter, signed in with the app's own session, so the library, show, item and player screens and Watch together serve it unchanged [FE]
-- [ ] ? h · The app's buffer: 60 s ahead, at most 150 MB on a computer and 64 MB on a phone, instead of media_kit's 32 MB, which is 3 s of an 80 Mbit/s film [FE]
+- [x] ? h · Migration: `video_progress` — each user's place in a movie or an episode, watched or not, when — and the search index of titles [DB]
+- [x] ? h · Who sees what: each route answers 404 for what the caller can't see, lists and search leave it out [BE]
+- [x] ? h · Browse routes: movies, shows, seasons, episodes with their files, sorted, filtered and paged; next episode and continue watching; search; `ApiVersions::SERVED.current` 34 [BE]
+- [x] ? h · Videos, the subtitle files beside them and pictures sent by their row's id, with range requests [BE]
+- [x] ? h · The place in an item saved and read, watched set by hand for a movie, an episode, a season or a show, and offline progress taken in by its time, as a book's [BE]
+- [x] ? h · The book server as one more `MediaServer` adapter, signed in with the app's own session, which renews its token during a film [FE]
+- [x] ? h · Its libraries among the book server's own on Home and in the sidebar, Continue watching on top of Home, its titles in the search, Watch together on it, and Movies and Shows as types in Manage [FE]
+- [x] ? h · An item's versions in the player's menu; no Quality there and no order by rating while the server offers neither [FE]
+- [x] ? h · The app's buffer: 60 s ahead, at most 150 MB on a computer and 64 MB on a phone, instead of media_kit's 32 MB, which is 3 s of an 80 Mbit/s film [FE]
 - [ ] ? h · Check by hand: a real Dolby Vision film is stored with its profile, which no film ffmpeg makes here can show [BE]
 
 ### 3 Details from TMDB
 - [ ] ? h · The key store for providers (`ProviderKeyCipher`, its routes) moves from books to the core, books' behaviour unchanged [BE]
 - [ ] ? h · Migration: `video_metadata`, apart from what the files state so a rescan never overwrites it — provider, its id, the IMDb id, texts, genres, rating, when it was fetched — with people and their roles [DB]
 - [ ] ? h · TMDB through the core's `providers`, with the admin's key: movies, shows, seasons, episodes, people, pictures, and the IMDb and TVDB ids; a sensitive library never goes online [BE]
+- [ ] ? h · People and genres shown, genres as a filter, and the order by rating [BE] [FE]
 - [ ] ? h · A bulk pass after a scan stores only a sure match; an admin picks among candidates, corrects or forgets one [BE] [FE]
 - [ ] ? h · Details and pictures from TMDB fetched again before they are 6 months old, else deleted: its terms allow no longer cache [BE]
 - [ ] ? h · A title's poster is the provider's, else the local one [BE]

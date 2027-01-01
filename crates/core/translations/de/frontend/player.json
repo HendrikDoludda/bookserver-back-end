@@ -88,6 +88,7 @@
   "track_forced": "Erzwungen",
   "track_sdh": "Für Hörgeschädigte",
   "unmute": "Ton an",
+  "version": "Version",
   "volume": "Lautstärke",
   "volume_level": "{level} %"
 }

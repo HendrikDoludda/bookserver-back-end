@@ -3,11 +3,10 @@
 
 use rusqlite::{params, Connection};
 
-use super::{
-    db_music::{rows, MAIN_ARTISTS},
-    db_visibility::directories_seen_by,
+use super::db_music::{rows, MAIN_ARTISTS};
+use bookserver_core::{
+    database_related_scripts::db_library_access::directories_seen_by, error_types::DatabaseError,
 };
-use bookserver_core::error_types::DatabaseError;
 
 /// At most `limit` artists whose name matches `expression`, an FTS5 expression, best first: only
 /// the main artists of an album.

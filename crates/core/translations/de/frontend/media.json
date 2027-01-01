@@ -21,6 +21,7 @@
     "one": "{count} Folge",
     "other": "{count} Folgen"
   },
+  "episode_number": "Folge {number}",
   "episode_title": "{number}. {title}",
   "episodes": "Folgen",
   "genre": "Genre",
@@ -76,9 +77,14 @@
   "room_join": "Beitreten",
   "room_server_missing": "Dieser Raum spielt von {server}. Füge diesen Server zuerst hinzu und tritt dann erneut bei.",
   "room_server_signed_out": "Dieser Raum spielt von {server}. Melde dich dort zuerst erneut an und tritt dann erneut bei.",
+  "search_field": "Filme, Serien oder Folgen",
+  "search_movies": "Filme",
+  "search_shows": "Fernsehserien",
   "season": "Staffel",
   "season_empty": "Noch keine Folgen in dieser Staffel.",
   "season_episode": "Staffel {season}, Folge {number}",
+  "season_number": "Staffel {number}",
+  "season_specials": "Specials",
   "season_watched": "{watched} von {episodes} gesehen",
   "servers": "Medienserver",
   "show_count": {

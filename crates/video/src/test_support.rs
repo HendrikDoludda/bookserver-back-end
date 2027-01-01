@@ -10,22 +10,28 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use axum::{body::to_bytes, http::StatusCode, Router};
 use rusqlite::{types::ValueRef, Connection};
-use serde_json::json;
+use serde_json::{json, Value};
+use tower::ServiceExt;
 
 use crate::{
+    database_related_scripts::db_video,
     routes::watch_rooms::WatchRooms,
     scanner::ffprobe::{stand_in, Ffprobe},
-    video_models::{Container, VideoFile, Work},
+    video_models::{Container, Episode, Movie, Season, Show, VideoFile, Work},
     video_module::VideoModule,
 };
 use bookserver_core::{
     data_models::scan_model::{ScanReport, ScanScope},
     db::Database,
     models::{Directory, LibraryMetadata, LibraryType},
-    modules::{ModuleSwitches, Modules},
+    modules::{Module, ModuleSwitches, Modules},
+    routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
-    test_support::{migrated_with, TempDatabase, TempDir},
+    test_support::{
+        add_session, authorized, insert_user, migrated_with, unix_now, TempDatabase, TempDir,
+    },
 };
 
 /// Video alone.
@@ -230,4 +236,127 @@ fn answer_for(path: &Path) -> Vec<u8> {
         _ => json!({ "error": { "string": "Invalid data found" } }),
     };
     answer.to_string().into_bytes()
+}
+
+/// Video's routes alone, mounted under `/api/v1` as the server mounts them.
+pub fn video_app(temp: &TempDatabase) -> Router {
+    let video = VideoModule::new(WatchRooms::new());
+    Router::new().nest("/api/v1", video.router(&temp.core_state(Mailer::Disabled)))
+}
+
+/// A user `name` with a live session whose token is their name; answers their id.
+pub fn signed_in(temp: &TempDatabase, name: &'static str) -> i64 {
+    let user = temp
+        .db
+        .setup_new_transaction(move |conn| Ok(insert_user(conn, name)))
+        .unwrap();
+    let refresh = format!("{name}-refresh");
+    add_session(temp, user, "d1", name, &refresh, unix_now() + 600);
+    user
+}
+
+/// What `app` answers to `method` on `/api/v1/video{uri}` from the user `name`: its status and its
+/// JSON, `Null` for no JSON.
+pub async fn ask(
+    app: &Router,
+    name: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let request = authorized(method, &format!("/api/v1/video{uri}"), name, body);
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// The ids of the entries of `list`.
+pub fn listed_ids(list: &Value) -> Vec<i64> {
+    let entries = list.as_array().unwrap().iter();
+    entries.map(|entry| entry["id"].as_i64().unwrap()).collect()
+}
+
+/// A library `name` of `library_type` with a directory at `path`: answers both ids.
+pub fn library_with_directory(
+    conn: &Connection,
+    name: &str,
+    library_type: &str,
+    path: &str,
+) -> (i64, i64) {
+    conn.execute(
+        "INSERT INTO library (library_name, library_type) VALUES (?1, ?2)",
+        [name, library_type],
+    )
+    .unwrap();
+    let library = conn.last_insert_rowid();
+    let directory = insert_directory(conn, path);
+    conn.execute(
+        "UPDATE directories SET library_id = ?1 WHERE id = ?2",
+        [library, directory],
+    )
+    .unwrap();
+    (library, directory)
+}
+
+/// A movie of which only the title and the year are known, without a file.
+pub fn movie(conn: &Connection, directory: i64, title: &str, year: Option<i64>) -> i64 {
+    let row = Movie(Work {
+        year,
+        ..work(directory, title)
+    });
+    Database::insert_with_connection(conn, &row).unwrap()
+}
+
+pub fn show(conn: &Connection, directory: i64, title: &str, year: Option<i64>) -> i64 {
+    let row = Show(Work {
+        year,
+        ..work(directory, title)
+    });
+    Database::insert_with_connection(conn, &row).unwrap()
+}
+
+pub fn season(conn: &Connection, show_id: i64, number: i64) -> i64 {
+    let row = Season {
+        show_id,
+        number,
+        poster_image: None,
+        pictures_fingerprint: None,
+    };
+    Database::insert_with_connection(conn, &row).unwrap()
+}
+
+pub fn episode(conn: &Connection, season_id: i64, number: i64, title: Option<&str>) -> i64 {
+    let row = Episode {
+        season_id,
+        number: Some(number),
+        aired_on: None,
+        title: title.map(str::to_string),
+        still_image: None,
+        pictures_fingerprint: None,
+    };
+    Database::insert_with_connection(conn, &row).unwrap()
+}
+
+/// A file at `path` that runs `duration_ms` and plays `movie`, when given.
+pub fn file(
+    conn: &Connection,
+    directory: i64,
+    path: &str,
+    movie_id: Option<i64>,
+    duration_ms: Option<i64>,
+) -> i64 {
+    let row = VideoFile {
+        movie_id,
+        duration_ms,
+        ..sound_file(directory, path)
+    };
+    Database::insert_with_connection(conn, &row).unwrap()
+}
+
+/// A file of `episodes` that runs 100 minutes.
+pub fn episodes_file(conn: &Connection, directory: i64, path: &str, episodes: &[i64]) -> i64 {
+    let id = file(conn, directory, path, None, Some(6_000_000));
+    db_video::set_episodes(conn, id, episodes).unwrap();
+    id
 }

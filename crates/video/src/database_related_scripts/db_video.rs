@@ -12,10 +12,11 @@ use crate::{
 use bookserver_core::{
     database_related_scripts::{db::logged, table::Table},
     error_types::DatabaseError,
+    models::WithId,
 };
 
 /// The rows `query` answers, each read with `read`; a failure is logged as one of `table`.
-fn rows<T>(
+pub(super) fn rows<T>(
     conn: &Connection,
     table: &'static str,
     query: &str,
@@ -27,7 +28,7 @@ fn rows<T>(
         .map_err(logged("reading", table, DatabaseError::QueryFailure))
 }
 
-fn change(
+pub(super) fn change(
     conn: &Connection,
     table: &'static str,
     query: &str,
@@ -123,7 +124,7 @@ pub fn set_tracks(conn: &Connection, file_id: i64, tracks: &[Track]) -> Result<(
 }
 
 /// The tracks of the file `file_id`: its streams in their order, then the files beside it.
-pub fn tracks_of(conn: &Connection, file_id: i64) -> Result<Vec<Track>, DatabaseError> {
+pub fn tracks_of(conn: &Connection, file_id: i64) -> Result<Vec<WithId<Track>>, DatabaseError> {
     rows(
         conn,
         "video_tracks",
@@ -135,7 +136,7 @@ pub fn tracks_of(conn: &Connection, file_id: i64) -> Result<Vec<Track>, Database
                 Some(index) => TrackSource::Stream(index),
                 None => TrackSource::File(row.get("file_path")?),
             };
-            Ok(Track {
+            let track = Track {
                 kind: row.get("kind")?,
                 source,
                 codec: row.get("codec")?,
@@ -153,9 +154,31 @@ pub fn tracks_of(conn: &Connection, file_id: i64) -> Result<Vec<Track>, Database
                 is_default: row.get("is_default")?,
                 is_forced: row.get("is_forced")?,
                 is_hearing_impaired: row.get("is_hearing_impaired")?,
+            };
+            Ok(WithId {
+                id: row.get("id")?,
+                data: track,
             })
         },
     )
+}
+
+/// The path of the subtitle file that is the track `track_id`, and its video's directory; `None`
+/// for a track inside a video.
+pub fn subtitle_place(
+    conn: &Connection,
+    track_id: i64,
+) -> Result<Option<(String, i64)>, DatabaseError> {
+    let found = rows(
+        conn,
+        "video_tracks",
+        "SELECT tracks.file_path, files.directory_id FROM video_tracks AS tracks \
+         JOIN video_files AS files ON files.id = tracks.file_id \
+         WHERE tracks.id = ?1 AND tracks.file_path IS NOT NULL",
+        [track_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(found.into_iter().next())
 }
 
 /// Replaces the chapters of the file `file_id` with `chapters`.
@@ -378,6 +401,11 @@ mod tests {
     };
     use bookserver_core::db::Database;
 
+    fn tracks(conn: &Connection, file: i64) -> Vec<Track> {
+        let tracks = tracks_of(conn, file).unwrap().into_iter();
+        tracks.map(|track| track.data).collect()
+    }
+
     fn insert_movie(conn: &Connection, directory: i64, title: &str) -> i64 {
         Database::insert_with_connection(conn, &Movie(work(directory, title))).unwrap()
     }
@@ -461,13 +489,10 @@ mod tests {
             &[beside.clone(), sound.clone(), picture.clone()],
         )
         .unwrap();
-        assert_eq!(
-            tracks_of(&conn, file).unwrap(),
-            [picture.clone(), sound, beside]
-        );
+        assert_eq!(tracks(&conn, file), [picture.clone(), sound, beside]);
 
         set_tracks(&conn, file, std::slice::from_ref(&picture)).unwrap();
-        assert_eq!(tracks_of(&conn, file).unwrap(), [picture]);
+        assert_eq!(tracks(&conn, file), [picture]);
     }
 
     #[test]

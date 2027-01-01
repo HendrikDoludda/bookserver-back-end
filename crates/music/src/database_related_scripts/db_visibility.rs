@@ -7,18 +7,12 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::db_music::rows;
 use bookserver_core::{
-    database_related_scripts::{db::logged, db_library_access::sees_everything},
+    database_related_scripts::{
+        db::logged,
+        db_library_access::{directories_seen_by, sees_everything},
+    },
     error_types::DatabaseError,
 };
-
-/// The directories the user whose id is the statement's parameter `user` sees, as a subquery.
-pub(crate) fn directories_seen_by(user: &str) -> String {
-    format!(
-        "(SELECT id FROM directories \
-         WHERE EXISTS (SELECT 1 FROM unrestricted_users WHERE user_id = {user}) \
-         OR library_id IN (SELECT library_id FROM visible_libraries WHERE user_id = {user}))"
-    )
-}
 
 /// The directories whose music the user sees.
 pub fn visible_directories(conn: &Connection, user_id: i64) -> Result<HashSet<i64>, DatabaseError> {

@@ -1,6 +1,6 @@
 //! Which libraries each user sees: `users.all_libraries` and the `library_access` table, whose key
 //! is two columns (user and library), and the views `unrestricted_users` and `visible_libraries`,
-//! which hold the rule for every query.
+//! which hold the rule for every query, [`directories_seen_by`] for one over directories.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -95,6 +95,15 @@ pub fn sees_library(
     library_id: i64,
 ) -> Result<bool, DatabaseError> {
     Ok(sees_everything(conn, user_id)? || visible_libraries(conn, user_id)?.contains(&library_id))
+}
+
+/// The directories the user whose id is the statement's parameter `user` sees, as a subquery.
+pub fn directories_seen_by(user: &str) -> String {
+    format!(
+        "(SELECT id FROM directories \
+         WHERE EXISTS (SELECT 1 FROM unrestricted_users WHERE user_id = {user}) \
+         OR library_id IN (SELECT library_id FROM visible_libraries WHERE user_id = {user}))"
+    )
 }
 
 #[cfg(test)]

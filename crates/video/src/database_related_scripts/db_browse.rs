@@ -1,0 +1,327 @@
+//! What video's lists show: a library's movies and shows, a show's seasons and episodes, each with
+//! the user's progress, and the files they play from, the best picture first.
+
+use std::collections::HashMap;
+
+use rusqlite::{params, Connection, Row};
+
+use super::{db_video::rows, video_rows::WorkRow};
+use crate::{
+    data_models::{
+        browse_model::{EpisodeEntry, MovieEntry, SeasonEntry, ShowEntry, ShowName},
+        progress_model::{Progress, Watchable},
+    },
+    video_models::{Episode, Movie, Season, Show, VideoFile},
+};
+use bookserver_core::{
+    database_related_scripts::table::Table, error_types::DatabaseError, listing::initial,
+    models::WithId,
+};
+
+/// A show's episodes in order, over `seasons` and `episodes`: the specials, season 0, first.
+pub(super) const EPISODE_ORDER: &str =
+    "seasons.number, episodes.number IS NULL, episodes.number, episodes.aired_on";
+
+/// `files`, the best picture first: the largest, then the one with the most data.
+const BEST_FIRST: &str = "(SELECT MAX(tracks.width * tracks.height) FROM video_tracks AS tracks \
+    WHERE tracks.file_id = files.id AND tracks.kind = 'video') DESC NULLS LAST, \
+    files.bitrate DESC NULLS LAST, files.id";
+
+/// The ids as the JSON array `json_each` reads: a statement takes only so many parameters, and a
+/// library may hold more movies.
+fn listed(ids: &[i64]) -> String {
+    serde_json::Value::from(ids).to_string()
+}
+
+/// The movies or the shows of the library `library_id`, in no order.
+pub fn works_in_library<W: WorkRow>(
+    conn: &Connection,
+    library_id: i64,
+) -> Result<Vec<i64>, DatabaseError> {
+    let table = W::TABLE;
+    let query = format!(
+        "SELECT {table}.id FROM {table} JOIN directories ON directories.id = {table}.directory_id \
+         WHERE directories.library_id = ?1"
+    );
+    rows(conn, table, &query, [library_id], |row| row.get(0))
+}
+
+/// The movies `ids` names, in its order, with the user's progress.
+pub fn movies(
+    conn: &Connection,
+    user_id: i64,
+    ids: &[i64],
+) -> Result<Vec<WithId<MovieEntry>>, DatabaseError> {
+    let files = files_of_movies(conn, ids)?;
+    rows(
+        conn,
+        Movie::TABLE,
+        "SELECT movies.id, movies.title, movies.year, \
+         movies.poster_image IS NOT NULL, movies.backdrop_image IS NOT NULL, \
+         progress.position_ms, COALESCE(progress.watched, 0) \
+         FROM json_each(?1) AS asked JOIN video_movies AS movies ON movies.id = asked.value \
+         LEFT JOIN video_progress AS progress \
+         ON progress.movie_id = movies.id AND progress.user_id = ?2 ORDER BY asked.key",
+        params![listed(ids), user_id],
+        |row| {
+            let id = row.get(0)?;
+            let title: String = row.get(1)?;
+            Ok(WithId {
+                id,
+                data: MovieEntry {
+                    initial: initial(&title),
+                    title,
+                    year: row.get(2)?,
+                    duration_ms: length_of(files.get(&id)),
+                    has_poster: row.get(3)?,
+                    has_backdrop: row.get(4)?,
+                    progress: progress_at(row, 5)?,
+                },
+            })
+        },
+    )
+}
+
+/// The shows `ids` names, in its order, each with how many of its episodes the user watched.
+pub fn shows(
+    conn: &Connection,
+    user_id: i64,
+    ids: &[i64],
+) -> Result<Vec<WithId<ShowEntry>>, DatabaseError> {
+    rows(
+        conn,
+        Show::TABLE,
+        "SELECT shows.id, shows.title, shows.year, \
+         shows.poster_image IS NOT NULL, shows.backdrop_image IS NOT NULL, \
+         (SELECT COUNT(*) FROM video_seasons AS seasons \
+         JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
+         WHERE seasons.show_id = shows.id), \
+         (SELECT COUNT(*) FROM video_seasons AS seasons \
+         JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
+         JOIN video_progress AS progress \
+         ON progress.episode_id = episodes.id AND progress.user_id = ?2 AND progress.watched \
+         WHERE seasons.show_id = shows.id) \
+         FROM json_each(?1) AS asked JOIN video_shows AS shows ON shows.id = asked.value \
+         ORDER BY asked.key",
+        params![listed(ids), user_id],
+        |row| {
+            let title: String = row.get(1)?;
+            Ok(WithId {
+                id: row.get(0)?,
+                data: ShowEntry {
+                    initial: initial(&title),
+                    title,
+                    year: row.get(2)?,
+                    has_poster: row.get(3)?,
+                    has_backdrop: row.get(4)?,
+                    episode_count: row.get(5)?,
+                    watched_count: row.get(6)?,
+                },
+            })
+        },
+    )
+}
+
+/// The newest episode of each show of the library `library_id`, by show: ids run in the order
+/// episodes were found.
+pub fn newest_episodes(
+    conn: &Connection,
+    library_id: i64,
+) -> Result<HashMap<i64, i64>, DatabaseError> {
+    let newest = rows(
+        conn,
+        Episode::TABLE,
+        "SELECT shows.id, MAX(episodes.id) FROM video_episodes AS episodes \
+         JOIN video_seasons AS seasons ON seasons.id = episodes.season_id \
+         JOIN video_shows AS shows ON shows.id = seasons.show_id \
+         JOIN directories ON directories.id = shows.directory_id \
+         WHERE directories.library_id = ?1 GROUP BY shows.id",
+        [library_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(newest.into_iter().collect())
+}
+
+/// The seasons of the show `show_id` in order, each with how many of its episodes the user watched.
+pub fn seasons(
+    conn: &Connection,
+    user_id: i64,
+    show_id: i64,
+) -> Result<Vec<WithId<SeasonEntry>>, DatabaseError> {
+    rows(
+        conn,
+        Season::TABLE,
+        "SELECT shows.id, shows.title, \
+         shows.poster_image IS NOT NULL, shows.backdrop_image IS NOT NULL, \
+         seasons.id, seasons.number, seasons.poster_image IS NOT NULL, \
+         COUNT(episodes.id), COUNT(progress.episode_id) \
+         FROM video_seasons AS seasons JOIN video_shows AS shows ON shows.id = seasons.show_id \
+         LEFT JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
+         LEFT JOIN video_progress AS progress \
+         ON progress.episode_id = episodes.id AND progress.user_id = ?2 AND progress.watched \
+         WHERE shows.id = ?1 GROUP BY seasons.id ORDER BY seasons.number",
+        [show_id, user_id],
+        |row| {
+            Ok(WithId {
+                id: row.get(4)?,
+                data: SeasonEntry {
+                    show: show_name(row)?,
+                    number: row.get(5)?,
+                    has_poster: row.get(6)?,
+                    episode_count: row.get(7)?,
+                    watched_count: row.get(8)?,
+                },
+            })
+        },
+    )
+}
+
+/// The episodes of the show `show_id` in order, season by season.
+pub fn episodes_of_show(conn: &Connection, show_id: i64) -> Result<Vec<i64>, DatabaseError> {
+    episodes_where(conn, "seasons.show_id", show_id)
+}
+
+/// The episodes of the season `season_id` in order.
+pub fn episodes_of_season(conn: &Connection, season_id: i64) -> Result<Vec<i64>, DatabaseError> {
+    episodes_where(conn, "seasons.id", season_id)
+}
+
+fn episodes_where(
+    conn: &Connection,
+    column: &'static str,
+    id: i64,
+) -> Result<Vec<i64>, DatabaseError> {
+    let query = format!(
+        "SELECT episodes.id FROM video_episodes AS episodes \
+         JOIN video_seasons AS seasons ON seasons.id = episodes.season_id \
+         WHERE {column} = ?1 ORDER BY {EPISODE_ORDER}"
+    );
+    rows(conn, Episode::TABLE, &query, [id], |row| row.get(0))
+}
+
+/// The episodes `ids` names, in its order, with the user's progress.
+pub fn episodes(
+    conn: &Connection,
+    user_id: i64,
+    ids: &[i64],
+) -> Result<Vec<WithId<EpisodeEntry>>, DatabaseError> {
+    let files = files_of_episodes(conn, ids)?;
+    rows(
+        conn,
+        Episode::TABLE,
+        "SELECT shows.id, shows.title, \
+         shows.poster_image IS NOT NULL, shows.backdrop_image IS NOT NULL, \
+         episodes.id, seasons.id, seasons.number, episodes.number, episodes.aired_on, \
+         episodes.title, episodes.still_image IS NOT NULL, \
+         progress.position_ms, COALESCE(progress.watched, 0) \
+         FROM json_each(?1) AS asked \
+         JOIN video_episodes AS episodes ON episodes.id = asked.value \
+         JOIN video_seasons AS seasons ON seasons.id = episodes.season_id \
+         JOIN video_shows AS shows ON shows.id = seasons.show_id \
+         LEFT JOIN video_progress AS progress \
+         ON progress.episode_id = episodes.id AND progress.user_id = ?2 ORDER BY asked.key",
+        params![listed(ids), user_id],
+        |row| {
+            let id = row.get(4)?;
+            let files = files.get(&id);
+            Ok(WithId {
+                id,
+                data: EpisodeEntry {
+                    show: show_name(row)?,
+                    season_id: row.get(5)?,
+                    season_number: row.get(6)?,
+                    number: row.get(7)?,
+                    aired_on: row.get(8)?,
+                    title: row.get(9)?,
+                    duration_ms: length_of(files),
+                    has_still: row.get(10)?,
+                    file_ids: files
+                        .map(|files| files.iter().map(|file| file.id).collect())
+                        .unwrap_or_default(),
+                    progress: progress_at(row, 11)?,
+                },
+            })
+        },
+    )
+}
+
+/// The show a row names in its first four columns.
+fn show_name(row: &Row) -> rusqlite::Result<ShowName> {
+    Ok(ShowName {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        has_poster: row.get(2)?,
+        has_backdrop: row.get(3)?,
+    })
+}
+
+/// The progress a row holds in the two columns from `column` on.
+fn progress_at(row: &Row, column: usize) -> rusqlite::Result<Progress> {
+    Ok(Progress {
+        position_ms: row.get(column)?,
+        watched: row.get(column + 1)?,
+    })
+}
+
+/// A file something plays from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayedFile {
+    pub id: i64,
+    pub duration_ms: Option<i64>,
+}
+
+fn length_of(files: Option<&Vec<PlayedFile>>) -> Option<i64> {
+    files?.first()?.duration_ms
+}
+
+/// The files `item` plays from, the best picture first.
+pub fn files_of(conn: &Connection, item: Watchable) -> Result<Vec<PlayedFile>, DatabaseError> {
+    let (mut found, id) = match item {
+        Watchable::Movie(id) => (files_of_movies(conn, &[id])?, id),
+        Watchable::Episode(id) => (files_of_episodes(conn, &[id])?, id),
+    };
+    Ok(found.remove(&id).unwrap_or_default())
+}
+
+fn files_of_movies(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<PlayedFile>>, DatabaseError> {
+    let query = format!(
+        "SELECT files.movie_id, files.id, files.duration_ms FROM video_files AS files \
+         WHERE files.movie_id IN (SELECT value FROM json_each(?1)) ORDER BY {BEST_FIRST}"
+    );
+    files_by_item(conn, &query, ids)
+}
+
+fn files_of_episodes(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<PlayedFile>>, DatabaseError> {
+    let query = format!(
+        "SELECT links.episode_id, files.id, files.duration_ms \
+         FROM video_file_episodes AS links JOIN video_files AS files ON files.id = links.file_id \
+         WHERE links.episode_id IN (SELECT value FROM json_each(?1)) ORDER BY {BEST_FIRST}"
+    );
+    files_by_item(conn, &query, ids)
+}
+
+fn files_by_item(
+    conn: &Connection,
+    query: &str,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<PlayedFile>>, DatabaseError> {
+    let found: Vec<(i64, PlayedFile)> =
+        rows(conn, VideoFile::TABLE, query, [listed(ids)], |row| {
+            let file = PlayedFile {
+                id: row.get(1)?,
+                duration_ms: row.get(2)?,
+            };
+            Ok((row.get(0)?, file))
+        })?;
+    let mut by_item: HashMap<i64, Vec<PlayedFile>> = HashMap::new();
+    for (item, file) in found {
+        by_item.entry(item).or_default().push(file);
+    }
+    Ok(by_item)
+}
