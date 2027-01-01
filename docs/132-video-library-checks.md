@@ -1,6 +1,6 @@
 # 132 Own video library: your checks
 
-Update the server first, then the app: this app needs API version 37.
+Update the server first, then the app: this app needs API version 38.
 
 - [ ] Manage → Add folder: add a Movies and a Shows folder. Once the scan is done, both libraries stand on Home and in the sidebar, with the titles, seasons and episode numbers right.
 - [ ] Play a film, jump around in it, stop, and resume on another device: it goes on at the same place, and Continue watching on top of Home shows it.
@@ -24,6 +24,15 @@ Details from TMDB:
 - [ ] TMDB's logo and notice stand under the details, and Page on IMDb opens the right title.
 - [ ] An account that is no admin has neither Find details nor Forget details.
 - [ ] Mark a Movies library as sensitive, then put a new film into it: it gets no details, and isn't in the list of titles without any.
+
+Details from TVmaze:
+
+- [ ] Before you enter a TMDB key, or after removing it: Manage → Online sources → switch on Look up shows at TVmaze too. The pass starts, and well-known shows get their details, cast, pictures and episode titles, in English.
+- [ ] Details from TVmaze and its licence stand under such a show, and the first opens the show's page there; TMDB's logo isn't shown.
+- [ ] Titles without details: look how many of your shows with a German title are left.
+- [ ] Enter the TMDB key: after the pass, those shows have TMDB's details, in your language. One TMDB has no certain entry for keeps TVmaze's.
+- [ ] Find details on a show offers TMDB and TVmaze, on a film TMDB alone. An entry chosen by hand is still there after the next scan.
+- [ ] Switch TVmaze off: the details already here stay.
 
 Conversion:
 

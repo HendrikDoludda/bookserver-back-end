@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::{
     conversion::sessions::Conversions,
     database_related_scripts::db_video,
-    metadata::{bulk_pass, tmdb, VideoMetadata},
+    metadata::{bulk_pass, tmdb, tvmaze, VideoMetadata},
     routes::{
         api_caller::{
             browse::{
@@ -208,12 +208,24 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0004_conversion.sql"),
         step: None,
     },
+    Migration {
+        version: 5,
+        name: "sources",
+        sql: include_str!("../migrations/0005_sources.sql"),
+        step: None,
+    },
 ];
 
 /// Those of a database from before video knew TMDB.
 #[cfg(test)]
 pub(crate) fn migrations_before_metadata() -> &'static [Migration] {
     &MIGRATIONS[..2]
+}
+
+/// As it was while TMDB was the only source of details.
+#[cfg(test)]
+pub(crate) fn migrations_before_sources() -> &'static [Migration] {
+    &MIGRATIONS[..4]
 }
 
 pub struct VideoModule {
@@ -315,11 +327,18 @@ impl Module for VideoModule {
     }
 
     fn metadata_providers(&self) -> Vec<OfferedProvider> {
-        vec![OfferedProvider {
-            name: tmdb::PROVIDER,
-            library_types: self.library_types().to_vec(),
-            needs_key: true,
-        }]
+        vec![
+            OfferedProvider {
+                name: tmdb::PROVIDER,
+                library_types: self.library_types().to_vec(),
+                needs_key: true,
+            },
+            OfferedProvider {
+                name: tvmaze::PROVIDER,
+                library_types: vec![LibraryType::Shows],
+                needs_key: false,
+            },
+        ]
     }
 
     fn may_look_up(&self, db: &Arc<Database>, covers: &Covers, modules: &Modules) {

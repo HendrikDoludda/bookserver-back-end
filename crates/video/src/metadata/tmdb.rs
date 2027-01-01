@@ -10,12 +10,19 @@ use std::{
 
 use regex::Regex;
 use reqwest::StatusCode;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize};
 
-use super::{clear::ClearedWork, WorkId};
+use super::{
+    clear::ClearedWork,
+    described::{
+        day, is_imdb_id, is_numbered, text, Credit, Details, EntryId, EpisodeDetails, Hit, Hits,
+        ListedSeason, PicturePath, SeasonDetails, MOST_ACTORS, MOST_STUDIOS,
+    },
+    WorkId,
+};
 use crate::{
     video_errors::VideoMetadataError,
-    video_models::{CreditKind, ShowStatus},
+    video_models::{CreditKind, ShowStatus, Source},
 };
 use bookserver_core::{
     db::Database,
@@ -29,19 +36,13 @@ use bookserver_core::{
 };
 
 /// The name TMDB is logged, its key is stored and its answers are kept under.
-pub const PROVIDER: &str = "tmdb";
+pub const PROVIDER: &str = Source::Tmdb.as_str();
 
 const API_URL: &str = "https://api.themoviedb.org/3";
 const IMAGE_ORIGIN: &str = "https://image.tmdb.org";
 
 /// TMDB serves some 40 requests a second from an address; a quarter of that stays well clear.
 const INTERVAL: Duration = Duration::from_millis(100);
-
-/// The most of a cast that is kept: a long-running film's has hundreds.
-const MOST_ACTORS: usize = 20;
-const MOST_STUDIOS: usize = 5;
-/// Far above any description TMDB has.
-const MOST_CHARS: usize = 10_000;
 
 /// A language TMDB is asked in: `de`, or `pt-BR`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,23 +92,6 @@ impl Language {
     }
 }
 
-/// Where a picture lies on TMDB's image host: `/` and a file name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PicturePath(String);
-
-impl PicturePath {
-    pub fn parse(raw: &str) -> Option<PicturePath> {
-        static FORM: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^/[A-Za-z0-9_-]{1,100}\.(jpg|jpeg|png|webp)$").expect("a pattern")
-        });
-        FORM.is_match(raw).then(|| PicturePath(raw.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// The widths pictures are fetched in, as TMDB names them: sharp on a large screen, and a
 /// fraction of the original's size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,85 +111,6 @@ impl Size {
             Size::Portrait => "w185",
         }
     }
-}
-
-/// An entry a search finds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Hit {
-    pub tmdb_id: i64,
-    pub title: String,
-    pub original_title: Option<String>,
-    pub year: Option<i64>,
-    pub overview: Option<String>,
-    pub poster: Option<PicturePath>,
-}
-
-/// What a search finds: its first page, and whether that is all.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Hits {
-    pub hits: Vec<Hit>,
-    pub complete: bool,
-}
-
-/// What TMDB says of a movie or a show.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Details {
-    pub tmdb_id: i64,
-    pub imdb_id: Option<String>,
-    pub tvdb_id: Option<i64>,
-    pub title: String,
-    pub original_title: Option<String>,
-    pub overview: Option<String>,
-    pub tagline: Option<String>,
-    pub content_rating: Option<String>,
-    pub released_on: Option<String>,
-    pub ended_on: Option<String>,
-    pub status: Option<ShowStatus>,
-    pub rating: Option<f64>,
-    pub votes: i64,
-    pub studios: Vec<String>,
-    pub genres: Vec<(i64, String)>,
-    pub credits: Vec<Credit>,
-    pub poster: Option<PicturePath>,
-    pub backdrop: Option<PicturePath>,
-}
-
-/// Someone who made or played in a title.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Credit {
-    pub person_id: i64,
-    pub name: String,
-    pub kind: CreditKind,
-    /// The character an actor plays.
-    pub role: Option<String>,
-    pub portrait: Option<PicturePath>,
-}
-
-/// What TMDB says of a season and each of its episodes.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct SeasonDetails {
-    pub title: Option<String>,
-    pub overview: Option<String>,
-    pub poster: Option<PicturePath>,
-    pub episodes: Vec<EpisodeDetails>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct EpisodeDetails {
-    pub number: i64,
-    pub title: Option<String>,
-    pub overview: Option<String>,
-    pub aired_on: Option<String>,
-    pub rating: Option<f64>,
-    pub votes: i64,
-    pub still: Option<PicturePath>,
-}
-
-/// A season as a show lists it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ListedSeason {
-    pub number: i64,
-    pub starts_on: String,
 }
 
 /// TMDB, as video asks it.
@@ -263,6 +168,7 @@ impl Tmdb {
         kept: Kept,
         now: SystemTime,
     ) -> Result<Hits, AppErrors> {
+        work.check(Source::Tmdb)?;
         let kind = kind(work.id());
         let year = year.map(|year| year.to_string());
         let key = format!(
@@ -305,6 +211,7 @@ impl Tmdb {
     ) -> Result<Option<i64>, AppErrors> {
         static FORM: LazyLock<Regex> =
             LazyLock::new(|| Regex::new("^[a-z0-9]{1,20}$").expect("a pattern"));
+        work.check(Source::Tmdb)?;
         // It becomes part of the address.
         if !FORM.is_match(id) {
             return Ok(None);
@@ -429,9 +336,9 @@ impl Tmdb {
         parameters: &[(&str, &str)],
         caller: Caller,
     ) -> Result<T, VideoMetadataError> {
-        let key = self
-            .keys
-            .open(PROVIDER, work.sealed_key().as_str())
+        let key = work
+            .sealed_key()
+            .and_then(|sealed| self.keys.open(PROVIDER, sealed.as_str()))
             .ok_or(VideoMetadataError::KeyMissing)?;
         let endpoint = match is_short(&key) {
             true => &self.by_key,
@@ -643,7 +550,7 @@ struct EpisodeAnswer {
 
 fn hit(answer: HitAnswer) -> Option<Hit> {
     Some(Hit {
-        tmdb_id: Some(answer.id).filter(|id| *id > 0)?,
+        id: Some(answer.id).filter(|id| *id > 0)?,
         title: text(answer.title)?,
         original_title: text(answer.original_title),
         year: day(answer.release_date).and_then(|day| day[..4].parse().ok()),
@@ -694,7 +601,7 @@ impl EntryAnswer {
         let external = self.external_ids;
         let (rating, votes) = rated(self.vote_average, self.vote_count);
         Some(Details {
-            tmdb_id: Some(self.id).filter(|id| *id > 0)?,
+            entry: EntryId::tmdb(Some(self.id).filter(|id| *id > 0)?),
             imdb_id: self
                 .imdb_id
                 .or_else(|| external.as_ref().and_then(|ids| ids.imdb_id.clone()))
@@ -861,16 +768,6 @@ impl SeasonDetails {
     }
 }
 
-/// Whether `name` only counts — "Episode 5", "Staffel 2" — as TMDB names what has no title, in the
-/// language asked for.
-fn is_numbered(name: &str, number: i64) -> bool {
-    let mut words = name.split_whitespace();
-    let (first, second, none) = (words.next(), words.next(), words.next());
-    none.is_none()
-        && first.is_some_and(|word| word.chars().all(|c| !c.is_ascii_digit()))
-        && second.and_then(|word| word.parse().ok()) == Some(number)
-}
-
 /// The rating and how many gave it: TMDB answers 0 for what nobody rated.
 fn rated(average: Option<f64>, count: Option<i64>) -> (Option<f64>, i64) {
     let votes = count.unwrap_or(0).max(0);
@@ -878,32 +775,8 @@ fn rated(average: Option<f64>, count: Option<i64>) -> (Option<f64>, i64) {
     (rating, votes)
 }
 
-/// `raw` as plain text: trimmed, without control characters but line breaks, cut at `MOST_CHARS`;
-/// `None` for nothing.
-fn text(raw: Option<String>) -> Option<String> {
-    let text: String = raw?
-        .trim()
-        .chars()
-        .filter(|c| *c == '\n' || !c.is_control())
-        .take(MOST_CHARS)
-        .collect();
-    (!text.is_empty()).then_some(text)
-}
-
-/// `raw` when it is a day, `YYYY-MM-DD`: TMDB answers an empty text for an unknown one.
-fn day(raw: Option<String>) -> Option<String> {
-    raw.filter(|day| day.parse::<jiff::civil::Date>().is_ok() && day.len() == 10)
-}
-
 fn picture(raw: Option<String>) -> Option<PicturePath> {
-    PicturePath::parse(&raw?)
-}
-
-/// Whether `id` has IMDb's form: the app makes an address of it.
-fn is_imdb_id(id: &str) -> bool {
-    id.strip_prefix("tt").is_some_and(|number| {
-        (5..=12).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
-    })
+    PicturePath::of(Source::Tmdb, &raw?)
 }
 
 #[cfg(test)]
@@ -913,10 +786,10 @@ mod tests {
     use super::*;
     use crate::{
         database_related_scripts::db_video_metadata,
-        metadata::{clear::clear, VideoMetadata},
+        metadata::{clear::clear, described::MOST_CHARS, VideoMetadata},
         test_support::{
             found, library_with_directory, movie, movie_answer, movie_hit, season_answer,
-            set_tmdb_key, show, show_answer, video_modules, TmdbStub,
+            set_tmdb_key, show, show_answer, video_modules, SourceStub,
         },
     };
     use bookserver_core::{
@@ -972,31 +845,12 @@ mod tests {
         assert_eq!(country("ja"), "JP");
     }
 
-    #[test]
-    fn a_picture_path_names_one_file_on_the_image_host() {
-        for taken in ["/a1_B-c.jpg", "/x.png"] {
-            assert!(path(taken).is_some(), "{taken}");
-        }
-        for refused in [
-            "x.jpg",
-            "/../x.jpg",
-            "/a/b.jpg",
-            "//evil.example/x.jpg",
-            "/x.svg",
-            "/x.jpg?y",
-            "/x.jpg\n",
-            "",
-        ] {
-            assert!(path(refused).is_none(), "{refused:?}");
-        }
-    }
-
     #[tokio::test]
     async fn the_long_token_goes_into_the_header_and_the_short_key_into_the_query_and_neither_into_a_log(
     ) {
         for (key, in_header) in [(TOKEN, true), (SHORT, false)] {
             let (temp, film, _) = cleared(key, "en");
-            let stub = TmdbStub::start().await;
+            let stub = SourceStub::start().await;
             stub.says("/search/movie", found(&[]));
             let tmdb = stub.metadata().tmdb;
 
@@ -1034,7 +888,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_key_and_an_unknown_entry_are_told_apart() {
         let (_temp, film, _) = cleared(TOKEN, "en");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         let tmdb = stub.metadata().tmdb;
 
         let unknown = tmdb.details(&film, 949, Caller::Admin).await.unwrap_err();
@@ -1050,7 +904,7 @@ mod tests {
     #[tokio::test]
     async fn a_search_keeps_what_it_found_for_the_next_one() {
         let (temp, film, series) = cleared(TOKEN, "de");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         stub.says(
             "/search/movie",
             found(&[
@@ -1085,7 +939,7 @@ mod tests {
         assert_eq!(
             films.hits[0],
             Hit {
-                tmdb_id: 949,
+                id: 949,
                 title: "Heat".to_string(),
                 original_title: text("Heat"),
                 year: Some(1995),
@@ -1109,7 +963,7 @@ mod tests {
     #[tokio::test]
     async fn another_sites_id_is_found_only_where_it_leads_to_one_entry_of_the_kind() {
         let (temp, film, series) = cleared(TOKEN, "en");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         stub.says(
             "/find/tt0113277",
             json!({ "movie_results": [{ "id": 949 }], "tv_results": [] }),
@@ -1136,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn a_movie_is_read_with_its_people_genres_studios_and_age_rating() {
         let (_temp, film, _) = cleared(TOKEN, "de");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         stub.says("/movie/949", movie_answer(949, "Heat"));
 
         let details = stub
@@ -1167,7 +1021,7 @@ mod tests {
                 ..details
             },
             Details {
-                tmdb_id: 949,
+                entry: EntryId::tmdb(949),
                 imdb_id: text("tt0113277"),
                 tvdb_id: None,
                 title: "Heat".to_string(),
@@ -1192,7 +1046,7 @@ mod tests {
     #[tokio::test]
     async fn a_show_is_read_with_its_network_creators_dates_and_ids() {
         let (_temp, _, series) = cleared(TOKEN, "de");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         let tmdb = stub.metadata().tmdb;
         let mut answer = show_answer(1396, "Breaking Bad", &[]);
         stub.says("/tv/1396", answer.clone());
@@ -1220,7 +1074,7 @@ mod tests {
     #[tokio::test]
     async fn english_stands_in_for_texts_tmdb_has_not_in_the_language() {
         let (_temp, film, _) = cleared(TOKEN, "de");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         let tmdb = stub.metadata().tmdb;
         let mut answer = movie_answer(129, "千と千尋の神隠し");
         answer["original_language"] = json!("ja");
@@ -1245,7 +1099,7 @@ mod tests {
     #[tokio::test]
     async fn a_season_takes_missing_texts_from_english_and_counted_names_for_none() {
         let (_temp, _, series) = cleared(TOKEN, "de");
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         let tmdb = stub.metadata().tmdb;
         let mut german = season_answer(
             2,
@@ -1298,16 +1152,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_only_counts_is_no_title() {
-        for counted in ["Episode 5", "Folge 5", "Épisode 5", "第 5"] {
-            assert!(is_numbered(counted, 5), "{counted}");
-        }
-        for title in ["Episode 6", "Apollo 13", "Five", "5", "24 5", "Der Fall 5"] {
-            assert!(!is_numbered(title, 5), "{title}");
-        }
-    }
-
-    #[test]
     fn an_answer_out_of_bounds_is_cleaned_before_it_is_kept() {
         let mut answer = movie_answer(7, "A\u{0}B");
         answer["overview"] = json!("x".repeat(20_000));
@@ -1341,7 +1185,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_is_fetched_in_its_size_from_the_image_host() {
-        let stub = TmdbStub::start().await;
+        let stub = SourceStub::start().await;
         let tmdb = stub.metadata().tmdb;
         let poster = path("/poster.jpg").unwrap();
 

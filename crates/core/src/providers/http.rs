@@ -4,7 +4,7 @@
 use std::{error::Error, fmt::Display, time::Duration};
 
 use reqwest::{
-    header::{HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT},
+    header::{HeaderMap, HeaderValue, LOCATION, RETRY_AFTER, USER_AGENT},
     redirect, Client, RequestBuilder, Response, StatusCode, Url,
 };
 use serde::Serialize;
@@ -79,6 +79,7 @@ pub struct Endpoint {
     contact: Option<Contact>,
     key_placement: Option<KeyPlacement>,
     throttled_by_503: bool,
+    max_answer_bytes: usize,
 }
 
 impl Endpoint {
@@ -92,6 +93,7 @@ impl Endpoint {
             contact: None,
             key_placement: None,
             throttled_by_503: false,
+            max_answer_bytes: MAX_ANSWER_BYTES,
         }
     }
 
@@ -104,6 +106,12 @@ impl Endpoint {
     /// The same endpoint, a 503 answered as its throttling, as a 429 is.
     pub fn throttled_by_503(mut self) -> Self {
         self.throttled_by_503 = true;
+        self
+    }
+
+    /// The same endpoint, its answers up to `max_bytes` long in place of `MAX_ANSWER_BYTES`.
+    pub fn answering_up_to(mut self, max_bytes: usize) -> Self {
+        self.max_answer_bytes = max_bytes;
         self
     }
 
@@ -139,7 +147,7 @@ impl Endpoint {
     /// Posts `body` as JSON to `path` under the provider's address once the provider's turn comes,
     /// and answers the status and the body. A 429 — or a 503 when it is `throttled_by_503` — moves
     /// the provider's next turn to the time it names and answers `RateLimited`; a request that
-    /// fails or times out, or an answer over `MAX_ANSWER_BYTES`, `Unavailable`.
+    /// fails or times out, or an answer that is too long, `Unavailable`.
     pub async fn post_json(
         &self,
         path: &str,
@@ -160,6 +168,21 @@ impl Endpoint {
     ) -> Result<(StatusCode, Vec<u8>), ProviderError> {
         let url = self.address(path, query)?;
         self.send(self.client.get(url), caller).await
+    }
+
+    /// As `get_json`, answering in place of the body the address the provider redirects to, which
+    /// isn't followed; `None` when it names none.
+    pub async fn get_redirect(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        caller: Caller,
+    ) -> Result<(StatusCode, Option<String>), ProviderError> {
+        let url = self.address(path, query)?;
+        let response = self.respond(self.client.get(url), caller).await?;
+        let location = response.headers().get(LOCATION);
+        let location = location.and_then(|value| value.to_str().ok().map(str::to_string));
+        Ok((response.status(), location))
     }
 
     /// As `get_json`, with `key` where the provider takes it. A 401 or 403 answers `KeyRefused`;
@@ -207,6 +230,16 @@ impl Endpoint {
         request: RequestBuilder,
         caller: Caller,
     ) -> Result<(StatusCode, Vec<u8>), ProviderError> {
+        let response = self.respond(request, caller).await?;
+        Ok((response.status(), self.read(response).await?))
+    }
+
+    /// What the provider answers to `request` once its turn comes, its body not read yet.
+    async fn respond(
+        &self,
+        request: RequestBuilder,
+        caller: Caller,
+    ) -> Result<Response, ProviderError> {
         self.rate
             .take_turn(caller.max_wait())
             .await
@@ -228,7 +261,7 @@ impl Endpoint {
             );
             return Err(ProviderError::RateLimited { retry_after });
         }
-        Ok((status, self.read(response).await?))
+        Ok(response)
     }
 
     /// How far apart its requests go out.
@@ -256,15 +289,14 @@ impl Endpoint {
         ProviderError::Unavailable.into()
     }
 
-    /// The answer's body, read until it ends or passes `MAX_ANSWER_BYTES`.
+    /// The answer's body, read until it ends or passes `max_answer_bytes`.
     async fn read(&self, response: Response) -> Result<Vec<u8>, ProviderError> {
-        body_up_to(response, MAX_ANSWER_BYTES)
+        let max_bytes = self.max_answer_bytes;
+        body_up_to(response, max_bytes)
             .await
             .map_err(|err| self.failed(err))?
             .ok_or_else(|| {
-                self.unavailable(format_args!(
-                    "its answer is longer than {MAX_ANSWER_BYTES} bytes"
-                ))
+                self.unavailable(format_args!("its answer is longer than {max_bytes} bytes"))
             })
     }
 
@@ -628,5 +660,48 @@ mod tests {
             );
         }
         assert_eq!(retry_after(&HeaderMap::new()), DEFAULT_RETRY_AFTER);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_answered_as_the_address_it_names_and_not_followed() {
+        let stub = ProviderStub::answering(
+            StatusCode::MOVED_PERMANENTLY,
+            &[("location", "https://elsewhere.example/shows/5")],
+            "null",
+        )
+        .await;
+        let tvmaze = endpoint("tvmaze", &stub.url);
+
+        let (status, address) = tvmaze
+            .get_redirect("/lookup", &[("imdb", "tt1&x=y")], Caller::Admin)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(
+            address.as_deref(),
+            Some("https://elsewhere.example/shows/5")
+        );
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].uri, "/lookup?imdb=tt1%26x%3Dy");
+
+        let stub = ProviderStub::answering(StatusCode::NOT_FOUND, &[], "").await;
+        let unknown = endpoint("tvmaze", &stub.url)
+            .get_redirect("/lookup", &[], Caller::Admin)
+            .await
+            .unwrap();
+        assert_eq!(unknown, (StatusCode::NOT_FOUND, None));
+    }
+
+    #[tokio::test]
+    async fn a_provider_with_long_answers_has_a_cap_of_its_own() {
+        for (length, read) in [(MAX_ANSWER_BYTES + 1, true), (MAX_ANSWER_BYTES + 2, false)] {
+            let stub = ProviderStub::answering(StatusCode::OK, &[], vec![b' '; length]).await;
+            let answer = endpoint("tvmaze", &stub.url)
+                .answering_up_to(MAX_ANSWER_BYTES + 1)
+                .get_json("/", &[], Caller::Admin)
+                .await;
+            assert_eq!(answer.is_ok(), read, "{length}");
+        }
     }
 }

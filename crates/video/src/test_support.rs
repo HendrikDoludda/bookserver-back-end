@@ -11,7 +11,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use axum::{body::to_bytes, http::StatusCode, response::IntoResponse, Router};
+use axum::{
+    body::to_bytes,
+    http::{header::LOCATION, StatusCode},
+    response::IntoResponse,
+    Router,
+};
 use image::ImageFormat;
 use rusqlite::{types::ValueRef, Connection};
 use serde_json::{json, Value};
@@ -381,15 +386,16 @@ pub fn episodes_file(conn: &Connection, directory: i64, path: &str, episodes: &[
     id
 }
 
-/// TMDB's stand-in: what it says of each address, by path and — where the language matters — by
-/// `path?language`. Anything else is a 404; every picture is the same small JPEG.
-pub struct TmdbStub {
+/// A stand-in for TMDB or TVmaze: what it says of each address, by path and — where the language
+/// matters — by `path?language`, or by the whole address. Anything else is a 404; every picture is
+/// the same small JPEG.
+pub struct SourceStub {
     pub stub: ProviderStub,
     answers: Arc<Mutex<HashMap<String, Value>>>,
     down: Arc<Mutex<Option<StatusCode>>>,
 }
 
-impl TmdbStub {
+impl SourceStub {
     pub async fn start() -> Self {
         let answers: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
         let down: Arc<Mutex<Option<StatusCode>>> = Arc::default();
@@ -398,9 +404,9 @@ impl TmdbStub {
             if let Some(status) = *refusing.lock().unwrap() {
                 return status.into_response();
             }
-            let address = reqwest::Url::parse(&format!("http://tmdb{uri}")).unwrap();
+            let address = reqwest::Url::parse(&format!("http://source{uri}")).unwrap();
             let path = address.path();
-            if path.starts_with("/t/p/") {
+            if path.starts_with("/t/p/") || path.starts_with("/uploads/") {
                 return encoded_image(ImageFormat::Jpeg, 2, 3).into_response();
             }
             let language = address
@@ -409,20 +415,24 @@ impl TmdbStub {
                 .map(|(_, language)| format!("{path}?{language}"))
                 .unwrap_or_default();
             let known = known.lock().unwrap();
-            match known.get(&language).or_else(|| known.get(path)) {
+            let answer = known.get(uri).or_else(|| known.get(&language));
+            match answer.or_else(|| known.get(path)) {
+                Some(Value::String(address)) => {
+                    (StatusCode::MOVED_PERMANENTLY, [(LOCATION, address)]).into_response()
+                }
                 Some(answer) => axum::Json(answer.clone()).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
             }
         })
         .await;
-        TmdbStub {
+        SourceStub {
             stub,
             answers,
             down,
         }
     }
 
-    /// Answers `answer` at `address` from now on.
+    /// Answers `answer` at `address` from now on; a text is an address it redirects to.
     pub fn says(&self, address: &str, answer: Value) -> &Self {
         self.answers
             .lock()
@@ -436,6 +446,7 @@ impl TmdbStub {
         *self.down.lock().unwrap() = status;
     }
 
+    /// Video's metadata with this for TMDB, TVmaze out of reach.
     pub fn metadata(&self) -> VideoMetadata {
         VideoMetadata::at(&self.stub.url, test_provider_keys())
     }
@@ -535,5 +546,76 @@ pub fn season_answer(number: i64, episodes: &[(i64, &str, &str, &str)]) -> Value
             "episode_number": number, "name": name, "overview": overview, "air_date": day,
             "vote_average": 8.2, "vote_count": 40, "still_path": format!("/still{number}.jpg")
         })).collect::<Vec<_>>()
+    })
+}
+
+/// What TVmaze answers to a search that finds `shows`.
+pub fn tvmaze_found(shows: &[Value]) -> Value {
+    shows
+        .iter()
+        .map(|show| json!({ "score": 0.9, "show": show }))
+        .collect()
+}
+
+/// A show as TVmaze's search finds it.
+pub fn tvmaze_hit(id: i64, name: &str, premiered: &str) -> Value {
+    json!({
+        "id": id, "name": name, "type": "Scripted", "language": "English", "genres": [],
+        "status": "Ended", "premiered": premiered, "rating": { "average": null },
+        "image": tvmaze_image(id), "summary": "<p>A <b>show</b>.</p>"
+    })
+}
+
+fn tvmaze_image(id: i64) -> Value {
+    let at = |size: &str| format!("https://static.tvmaze.com/uploads/images/{size}/0/{id}.jpg");
+    json!({ "medium": at("medium_portrait"), "original": at("original_untouched") })
+}
+
+/// What TVmaze says of a show, with all video keeps of it; its seasons and episodes — season,
+/// number, name and day — are embedded in the same answer.
+pub fn tvmaze_show(id: i64, name: &str, episodes: &[(i64, Option<i64>, &str, &str)]) -> Value {
+    let mut seasons: Vec<(i64, &str)> = Vec::new();
+    for (season, _, _, day) in episodes {
+        if seasons.iter().all(|(known, _)| known != season) {
+            seasons.push((*season, day));
+        }
+    }
+    json!({
+        "id": id, "name": name, "type": "Scripted", "language": "English",
+        "genres": ["Drama", "Crime", "Medical"], "status": "Ended",
+        "premiered": "2008-01-20", "ended": "2013-09-29",
+        "rating": { "average": 9.2 }, "weight": 100,
+        "network": { "id": 20, "name": "AMC" }, "webChannel": null,
+        "externals": { "tvrage": 18164, "thetvdb": 81189, "imdb": "tt0903747" },
+        "image": tvmaze_image(id), "summary": format!("<p>About <b>{name}</b> &amp; more.</p>"),
+        "_embedded": {
+            "cast": [
+                { "person": { "id": 1, "name": "Bryan Cranston", "image": tvmaze_image(101) },
+                  "character": { "id": 5, "name": "Walter White" } },
+                { "person": { "id": 1, "name": "Bryan Cranston", "image": tvmaze_image(101) },
+                  "character": { "id": 6, "name": "Heisenberg" } },
+                { "person": { "id": 2, "name": "Anna Gunn", "image": null },
+                  "character": { "id": 7, "name": "Skyler White" } }
+            ],
+            "crew": [
+                { "type": "Producer", "person": { "id": 9, "name": "Someone", "image": null } },
+                { "type": "Creator", "person": { "id": 3, "name": "Vince Gilligan", "image": null } }
+            ],
+            "images": [
+                { "type": "poster", "main": true,
+                  "resolutions": { "original": { "url": tvmaze_image(id)["original"] } } },
+                { "type": "background", "main": false,
+                  "resolutions": { "original": { "url": tvmaze_image(102)["original"] } } }
+            ],
+            "seasons": seasons.iter().map(|(number, day)| json!({
+                "id": number + 700, "number": number, "name": "", "premiereDate": day,
+                "image": tvmaze_image(number + 200), "summary": null
+            })).collect::<Vec<_>>(),
+            "episodes": episodes.iter().map(|(season, number, name, day)| json!({
+                "id": 1, "season": season, "number": number, "name": name, "type": "regular",
+                "airdate": day, "rating": { "average": 8.2 }, "image": tvmaze_image(300),
+                "summary": format!("<p>In {name}.</p>")
+            })).collect::<Vec<_>>()
+        }
     })
 }

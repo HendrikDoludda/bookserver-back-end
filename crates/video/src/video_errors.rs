@@ -35,7 +35,7 @@ impl ModuleError for WatchRoomError {
     }
 }
 
-/// Looking a movie or a show up on TMDB.
+/// Looking a movie or a show up online.
 #[derive(Error, Debug)]
 pub enum VideoMetadataError {
     #[error(transparent)]
@@ -44,9 +44,11 @@ pub enum VideoMetadataError {
     SensitiveLibrary,
     #[error("TMDB answers only with a key, and none is set")]
     KeyMissing,
+    #[error("TVmaze is switched off")]
+    SwitchedOff,
     #[error("A search needs 1 to 200 characters")]
     InvalidQuery,
-    #[error("TMDB has no such entry")]
+    #[error("The source has no such entry")]
     NotFound,
     #[error("A bulk pass runs already")]
     PassInProgress,
@@ -58,6 +60,7 @@ impl ModuleError for VideoMetadataError {
             VideoMetadataError::Provider(err) => err.status_and_key(),
             VideoMetadataError::SensitiveLibrary => (StatusCode::CONFLICT, "sensitive_library"),
             VideoMetadataError::KeyMissing => (StatusCode::CONFLICT, "provider_key_missing"),
+            VideoMetadataError::SwitchedOff => (StatusCode::CONFLICT, "provider_switched_off"),
             VideoMetadataError::InvalidQuery => (StatusCode::BAD_REQUEST, "invalid_query"),
             VideoMetadataError::NotFound => (StatusCode::NOT_FOUND, "candidate_not_found"),
             VideoMetadataError::PassInProgress => {
@@ -179,6 +182,11 @@ pub fn client_error_cases() -> Vec<(
             VideoMetadataError::KeyMissing.into(),
             StatusCode::CONFLICT,
             "provider_key_missing",
+        ),
+        (
+            VideoMetadataError::SwitchedOff.into(),
+            StatusCode::CONFLICT,
+            "provider_switched_off",
         ),
         (
             VideoMetadataError::InvalidQuery.into(),

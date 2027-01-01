@@ -12,7 +12,6 @@ pub mod merge;
 pub mod metadata_jobs;
 mod metron;
 mod openlibrary;
-pub(crate) mod plain_text;
 pub mod volumes;
 mod wikidata;
 
@@ -23,6 +22,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use bookserver_core::providers::plain_text;
 pub use bookserver_core::providers::{
     cache::Kept,
     contact,

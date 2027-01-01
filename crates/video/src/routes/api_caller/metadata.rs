@@ -1,4 +1,4 @@
-//! The handlers about what TMDB says of movies and shows, all for admins.
+//! The handlers about what TMDB and TVmaze say of movies and shows, all for admins.
 
 use std::{sync::Arc, time::SystemTime};
 
@@ -12,8 +12,8 @@ use crate::{
     data_models::{
         browse_model::{MovieEntry, WithDetails, WithFiles},
         metadata_model::{
-            CandidateQuery, Candidates, ChosenEntry, Details, MetadataSettings, PassStatus,
-            UnmatchedTitle,
+            CandidateQuery, Candidates, ChangedSettings, ChosenEntry, Details, MetadataSettings,
+            PassStatus, UnmatchedTitle,
         },
     },
     metadata::{VideoMetadata, WorkId},
@@ -59,7 +59,8 @@ pub async fn get_movie_candidates(
     Ok(Json(found.await?))
 }
 
-/// `GET /api/v1/video/shows/{id}/metadata/candidates?query=`, as for a movie.
+/// `GET /api/v1/video/shows/{id}/metadata/candidates?query=&source=`, as for a movie, of the source
+/// `source` names, TMDB without one; 409 `provider_switched_off` for TVmaze while it is off.
 pub async fn get_show_candidates(
     _admin: AdminSession,
     desk: Desk,
@@ -70,8 +71,8 @@ pub async fn get_show_candidates(
     Ok(Json(found.await?))
 }
 
-/// `PUT /api/v1/video/movies/{id}/metadata_source` with `{"tmdb_id"}`: the movie matched to that
-/// entry, as `GET /video/movies/{id}` answers it; its portraits follow in the background. 404
+/// `PUT /api/v1/video/movies/{id}/metadata_source` with `{"source", "entry_id"}`, or `{"tmdb_id"}`
+/// as apps before version 38 send it: the movie matched to that entry, as `GET /video/movies/{id}` answers it; its portraits follow in the background. 404
 /// `candidate_not_found` for an entry TMDB doesn't have, otherwise as the candidates refuse.
 pub async fn choose_movie_entry(
     AdminSession(admin): AdminSession,
@@ -79,7 +80,7 @@ pub async fn choose_movie_entry(
     PathParams(id): PathParams<i64>,
     JsonBody(chosen): JsonBody<ChosenEntry>,
 ) -> Result<Json<WithFiles<MovieEntry, Details>>, AppErrors> {
-    desk.choose(WorkId::Movie(id), chosen.tmdb_id, SystemTime::now())
+    desk.choose(WorkId::Movie(id), chosen, SystemTime::now())
         .await?;
     Ok(Json(browse::movie(desk.db, admin.user_id, id).await?))
 }
@@ -91,12 +92,12 @@ pub async fn choose_show_entry(
     PathParams(id): PathParams<i64>,
     JsonBody(chosen): JsonBody<ChosenEntry>,
 ) -> Result<Json<WithDetails>, AppErrors> {
-    desk.choose(WorkId::Show(id), chosen.tmdb_id, SystemTime::now())
+    desk.choose(WorkId::Show(id), chosen, SystemTime::now())
         .await?;
     Ok(Json(browse::show(desk.db, admin.user_id, id).await?))
 }
 
-/// `DELETE /api/v1/video/movies/{id}/metadata_source`: all TMDB said of the movie is forgotten, and
+/// `DELETE /api/v1/video/movies/{id}/metadata_source`: all that was said of the movie is forgotten, and
 /// no pass looks it up again until an admin chooses an entry; answers the movie as it is now.
 pub async fn forget_movie_entry(
     AdminSession(admin): AdminSession,
@@ -127,7 +128,7 @@ pub async fn get_unmatched(
 }
 
 /// `POST /api/v1/video/metadata/scan`: 202 with the status of the bulk pass started; 409
-/// `provider_key_missing` without a key, `metadata_scan_in_progress` while a pass runs.
+/// `provider_key_missing` while no source may be asked, `metadata_scan_in_progress` while a pass runs.
 pub async fn scan_videos(
     _admin: AdminSession,
     desk: Desk,
@@ -143,7 +144,8 @@ pub async fn video_scan_status(
     Json(metadata.jobs.status())
 }
 
-/// `GET /api/v1/video/metadata/settings`: the language TMDB is asked in.
+/// `GET /api/v1/video/metadata/settings`: the language TMDB is asked in, whether TVmaze is on, and
+/// the sources that can be asked for a show now.
 pub async fn get_metadata_settings(
     _admin: AdminSession,
     State(db): State<Arc<Database>>,
@@ -151,15 +153,15 @@ pub async fn get_metadata_settings(
     Ok(Json(metadata::settings(db).await?))
 }
 
-/// `PUT /api/v1/video/metadata/settings` with `{"language"}`: TMDB is asked in it from now on, and
-/// all is fetched again in the background; 400 `invalid_request` for what is neither like `de` nor
+/// `PUT /api/v1/video/metadata/settings` with `{"language", "tvmaze"}`: TMDB is asked in it from now
+/// on, and all is fetched again in the background; without `tvmaze`, its switch stays; 400 `invalid_request` for what is neither like `de` nor
 /// like `pt-BR`.
 pub async fn set_metadata_settings(
     _admin: AdminSession,
     desk: Desk,
-    JsonBody(settings): JsonBody<MetadataSettings>,
+    JsonBody(changed): JsonBody<ChangedSettings>,
 ) -> Result<Json<MetadataSettings>, AppErrors> {
-    Ok(Json(desk.change_settings(settings).await?))
+    Ok(Json(desk.change_settings(changed).await?))
 }
 
 #[cfg(test)]
@@ -173,7 +175,7 @@ mod tests {
         test_support::{
             ask, episode, found, library_with_directory, listed_ids, movie, movie_answer,
             movie_hit, season, season_answer, set_tmdb_key, show, show_answer, signed_in,
-            video_app_asking, video_modules, TmdbStub,
+            tvmaze_found, tvmaze_hit, tvmaze_show, video_app_asking, video_modules, SourceStub,
         },
     };
     use bookserver_core::{
@@ -181,11 +183,12 @@ mod tests {
         test_support::{encoded_image, TempDatabase},
     };
 
-    /// A server with an admin, a member, a film and a show, TMDB being a stand-in.
+    /// A server with an admin, a member, a film and a show, TMDB and TVmaze being stand-ins.
     struct Served {
         temp: TempDatabase,
         app: Router,
-        tmdb: TmdbStub,
+        tmdb: SourceStub,
+        tvmaze: SourceStub,
         metadata: VideoMetadata,
         films: i64,
         film: i64,
@@ -212,18 +215,24 @@ mod tests {
                     Ok((films, film, series, episode(conn, one, 1, None)))
                 })
                 .unwrap();
-            let tmdb = TmdbStub::start().await;
+            let tmdb = SourceStub::start().await;
             tmdb.says("/movie/949", movie_answer(949, "Heat"))
                 .says("/tv/1396", show_answer(1396, "Breaking Bad", &[]))
                 .says(
                     "/tv/1396/season/1",
                     season_answer(1, &[(1, "Pilot", "He cooks.", "2008-01-20")]),
                 );
-            let metadata = tmdb.metadata();
+            let tvmaze = SourceStub::start().await;
+            tvmaze.says(
+                "/shows/169",
+                tvmaze_show(169, "Breaking Bad", &[(1, Some(1), "Pilot", "2008-01-20")]),
+            );
+            let metadata = tmdb.metadata().with_tvmaze_at(&tvmaze.stub.url);
             Served {
                 app: video_app_asking(&temp, metadata.clone()),
                 temp,
                 tmdb,
+                tvmaze,
                 metadata,
                 films,
                 film,
@@ -306,6 +315,7 @@ mod tests {
         assert_eq!(
             answer,
             json!({ "query": "Hitze", "candidates": [{
+                "source": "tmdb", "entry_id": 949,
                 "tmdb_id": 949, "title": "Heat", "original_title": "Heat", "year": 1995,
                 "overview": "A film.",
                 "poster_url": "https://image.tmdb.org/t/p/w342/hit.jpg"
@@ -395,10 +405,15 @@ mod tests {
         assert_eq!(seen.get("matched"), None, "a member isn't told");
         let tag = seen["details"]["people"][2]["portrait_tag"].as_str();
         assert_eq!(tag.map(str::len), Some(16), "the pass fetched the portrait");
-        let (status, _) = ask(&served.app, "member", "GET", "/people/1158/portrait", None).await;
-        assert_eq!(status, StatusCode::OK);
-        let (status, _) = ask(&served.app, "member", "GET", "/people/638/portrait", None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "there is none of him");
+        for (at, expected) in [
+            (2, StatusCode::OK),
+            // There is none of the director.
+            (0, StatusCode::NOT_FOUND),
+        ] {
+            let portrait = format!("/people/{}/portrait", seen["details"]["people"][at]["id"]);
+            let (status, _) = ask(&served.app, "member", "GET", &portrait, None).await;
+            assert_eq!(status, expected);
+        }
         for word in ["hitze", "heat"] {
             let found = served.get("member", &format!("/search?query={word}")).await;
             assert_eq!(listed_ids(&found["movies"]), [served.film], "{word}");
@@ -522,7 +537,10 @@ mod tests {
             .says("/movie/949?de", movie_answer(949, "Auf Deutsch"));
         let settings = "/metadata/settings";
         let (_, before) = served.admin("GET", settings, None).await;
-        assert_eq!(before, json!({ "language": "en" }));
+        assert_eq!(
+            before,
+            json!({ "language": "en", "tvmaze": false, "shows_from": ["tmdb"] })
+        );
 
         for wrong in ["", "german", "de&x=y", "DE"] {
             assert_eq!(
@@ -532,8 +550,9 @@ mod tests {
                 refused(StatusCode::BAD_REQUEST, "invalid_request")
             );
         }
-        let german = json!({ "language": "de" });
-        let (status, answer) = served.admin("PUT", settings, Some(german.clone())).await;
+        let body = Some(json!({ "language": "de" }));
+        let (status, answer) = served.admin("PUT", settings, body).await;
+        let german = json!({ "language": "de", "tvmaze": false, "shows_from": ["tmdb"] });
         assert_eq!((status, answer), (StatusCode::OK, german.clone()));
         assert_eq!(served.admin("GET", settings, None).await.1, german);
         served.metadata.jobs.idle().await;
@@ -631,5 +650,136 @@ mod tests {
             })
             .unwrap();
         assert_eq!(shown.as_deref(), Some("0123456789abcdef0123.png"));
+    }
+
+    #[tokio::test]
+    async fn tvmaze_is_asked_only_once_an_admin_switched_it_on() {
+        let served = Served::new().await;
+        let settings = "/metadata/settings";
+        let show = format!("/shows/{}", served.series);
+        let candidates = format!("{show}/metadata/candidates?source=tvmaze");
+        let source = format!("{show}/metadata_source");
+        let entry = json!({ "source": "tvmaze", "entry_id": 169 });
+        let off = refused(StatusCode::CONFLICT, "provider_switched_off");
+        assert_eq!(served.admin("GET", &candidates, None).await, off);
+        assert_eq!(served.admin("PUT", &source, Some(entry.clone())).await, off);
+        served.admin("POST", "/metadata/scan", None).await;
+        served.metadata.jobs.idle().await;
+        assert!(served.tvmaze.asked().is_empty());
+
+        let on = Some(json!({ "language": "de", "tvmaze": true }));
+        let (_, answer) = served.admin("PUT", settings, on).await;
+        assert_eq!(
+            answer,
+            json!({ "language": "de", "tvmaze": true, "shows_from": ["tmdb", "tvmaze"] })
+        );
+        // An app that knows no switch leaves it as it is.
+        let old = Some(json!({ "language": "en" }));
+        let (_, answer) = served.admin("PUT", settings, old).await;
+        assert_eq!(answer["tvmaze"], true);
+        served.metadata.jobs.idle().await;
+        served.tvmaze.asked();
+
+        served.tvmaze.says(
+            "/search/shows?q=Bad",
+            tvmaze_found(&[tvmaze_hit(169, "Breaking Bad", "2008-01-20")]),
+        );
+        let (status, answer) = served
+            .admin("GET", &format!("{candidates}&query=Bad"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["candidates"],
+            json!([{
+                "source": "tvmaze", "entry_id": 169, "tmdb_id": null, "title": "Breaking Bad",
+                "original_title": null, "year": 2008, "overview": "A show.",
+                "poster_url": "https://static.tvmaze.com/uploads/images/medium_portrait/0/169.jpg"
+            }])
+        );
+
+        let (status, answer) = served.admin("PUT", &source, Some(entry)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["rating"], 9.2, "though nobody knows of how many");
+        assert_eq!(answer["has_poster"], true);
+        let details = &answer["details"];
+        assert_eq!(details["source"], "tvmaze");
+        assert_eq!(details["entry_id"], 169);
+        assert_eq!(details["tmdb_id"], Value::Null);
+        served.metadata.jobs.idle().await;
+        let uri = format!("/episodes/{}", served.episode);
+        let episode = served.get("member", &uri).await;
+        assert_eq!(episode["title"], "Pilot");
+        assert_eq!(episode["rating"], 8.2);
+        assert_eq!(episode["has_still"], true);
+        assert_eq!(episode["details"]["source"], "tvmaze");
+
+        served.tvmaze.refuse(Some(StatusCode::TOO_MANY_REQUESTS));
+        let (status, answer) = served
+            .admin("GET", &format!("{candidates}&query=More"), None)
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer["error"], "provider_rate_limited");
+    }
+
+    #[tokio::test]
+    async fn an_entry_is_chosen_by_source_and_number_or_by_tmdbs_number_alone() {
+        let served = Served::new().await;
+        served
+            .sql("INSERT INTO video_metadata_settings (id, language, tvmaze) VALUES (1, 'en', 1)");
+        let film = format!("/movies/{}", served.film);
+        let source = format!("{film}/metadata_source");
+        let invalid = refused(StatusCode::BAD_REQUEST, "invalid_request");
+        for wrong in [
+            json!({}),
+            json!({ "source": "tmdb" }),
+            json!({ "entry_id": 949 }),
+            json!({ "source": "tmdb", "entry_id": 949, "tmdb_id": 5 }),
+            json!({ "source": "elsewhere", "entry_id": 949 }),
+            // It has no movies.
+            json!({ "source": "tvmaze", "entry_id": 169 }),
+        ] {
+            let answer = served.admin("PUT", &source, Some(wrong.clone())).await;
+            assert_eq!(answer, invalid, "{wrong}");
+        }
+        let candidates = format!("{film}/metadata/candidates?source=tvmaze");
+        assert_eq!(served.admin("GET", &candidates, None).await, invalid);
+        for right in [
+            json!({ "source": "tmdb", "entry_id": 949 }),
+            json!({ "tmdb_id": 949 }),
+        ] {
+            let (status, answer) = served.admin("PUT", &source, Some(right)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(answer["details"]["entry_id"], 949);
+            assert_eq!(answer["details"]["tmdb_id"], 949);
+        }
+        assert!(served
+            .tvmaze
+            .asked()
+            .iter()
+            .all(|path| path != "/shows/169"));
+    }
+
+    #[tokio::test]
+    async fn without_tmdbs_key_tvmaze_alone_can_be_asked_and_only_for_shows() {
+        let served = Served::new().await;
+        served.sql(
+            "INSERT INTO video_metadata_settings (id, language, tvmaze) VALUES (1, 'en', 1); \
+             DELETE FROM metadata_provider_keys;",
+        );
+        let (_, settings) = served.admin("GET", "/metadata/settings", None).await;
+        assert_eq!(settings["shows_from"], json!(["tvmaze"]));
+        let missing = refused(StatusCode::CONFLICT, "provider_key_missing");
+        for uri in [
+            format!("/movies/{}/metadata/candidates", served.film),
+            format!("/shows/{}/metadata/candidates", served.series),
+        ] {
+            assert_eq!(served.admin("GET", &uri, None).await, missing, "{uri}");
+        }
+        let (status, _) = served.admin("POST", "/metadata/scan", None).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        served.metadata.jobs.idle().await;
+        let (_, ended) = served.admin("GET", "/metadata/scan/status", None).await;
+        assert_eq!(ended["last"]["titles"], 1, "the show, not the film");
+        assert!(served.tmdb.asked().is_empty());
     }
 }

@@ -1,4 +1,4 @@
-//! The pictures TMDB's answers name: fetched into the cover folder once, and deleted when nothing
+//! The pictures the sources' answers name: fetched into the cover folder once, and deleted when nothing
 //! names them any more.
 
 use std::{sync::Arc, time::SystemTime};
@@ -6,7 +6,10 @@ use std::{sync::Arc, time::SystemTime};
 use futures::future::join_all;
 
 use super::{look_up::LookUp, WorkId};
-use crate::database_related_scripts::db_video_metadata::{self, PictureSlot, Wanted};
+use crate::{
+    database_related_scripts::db_video_metadata::{self, PictureSlot, Wanted},
+    video_models::Source,
+};
 use bookserver_core::{
     db::{convert_system_time_to_unix_time, Database},
     error_types::{AppErrors, DatabaseError},
@@ -22,7 +25,7 @@ const AT_ONCE: usize = 4;
 const FAILURES_IN_A_ROW: usize = 20;
 
 impl LookUp {
-    /// Fetches each picture TMDB has of `work`, its seasons and its episodes that isn't here yet
+    /// Fetches each picture its source has of `work`, its seasons and its episodes that isn't here yet
     /// and that no picture beside the files stands for. One that can't be had is logged, and tried
     /// again by the next pass.
     pub async fn fetch_missing(&self, work: WorkId, now: SystemTime) -> Result<(), AppErrors> {
@@ -59,7 +62,12 @@ impl LookUp {
         self.fetch(wanted, now).await
     }
 
-    async fn fetch(&self, wanted: Vec<Wanted>, now: SystemTime) -> Result<(), AppErrors> {
+    /// Fetches those of `wanted` whose source may be asked now.
+    async fn fetch(&self, mut wanted: Vec<Wanted>, now: SystemTime) -> Result<(), AppErrors> {
+        let askable = Arc::clone(&self.db)
+            .read(|conn| Ok(db_video_metadata::askable(conn)?))
+            .await?;
+        wanted.retain(|(_, path)| askable.contains(&path.source()));
         let now = convert_system_time_to_unix_time(now);
         let mut failures_in_a_row = 0;
         for some in wanted.chunks(AT_ONCE) {
@@ -72,7 +80,7 @@ impl LookUp {
             }
             if failures_in_a_row >= FAILURES_IN_A_ROW {
                 tracing::warn!(
-                    "TMDB's image host failed {failures_in_a_row} pictures in a row; the rest waits for the next pass"
+                    "{failures_in_a_row} pictures in a row couldn't be had; the rest waits for the next pass"
                 );
                 break;
             }
@@ -82,7 +90,11 @@ impl LookUp {
 
     /// Whether the picture could be had.
     async fn fetch_one(&self, (slot, path): &Wanted, now: i64) -> Result<bool, AppErrors> {
-        let Some(fetched) = self.tmdb.picture(path, slot.size()).await else {
+        let fetched = match path.source() {
+            Source::Tmdb => self.tmdb.picture(path, slot.size()).await,
+            Source::TvMaze => self.tvmaze.picture(path).await,
+        };
+        let Some(fetched) = fetched else {
             return Ok(false);
         };
         let naming = self.covers.hold_naming().await;
@@ -103,8 +115,8 @@ impl LookUp {
     }
 }
 
-/// Deletes the people and genres no title names any more, and then each picture file fetched from
-/// TMDB that no row of `modules` names.
+/// Deletes the people and genres no title names any more, and then each fetched picture file that no
+/// row of `modules` names.
 pub async fn remove_unused(
     db: &Arc<Database>,
     covers: &Covers,
@@ -121,7 +133,7 @@ pub async fn remove_unused(
     })
     .await
     .map_err(|err| {
-        tracing::error!("Deleting TMDB's unused pictures panicked: {err}");
+        tracing::error!("Deleting unused pictures panicked: {err}");
         DatabaseError::TransactionFailure
     })??;
     if removed.is_empty() {

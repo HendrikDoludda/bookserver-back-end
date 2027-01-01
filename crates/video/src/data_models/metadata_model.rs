@@ -2,14 +2,20 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::video_models::{CreditKind, ShowStatus};
+use crate::{
+    metadata::described::EntryId,
+    video_models::{CreditKind, ShowStatus, Source},
+};
 
-/// What TMDB says of a movie or a show, beyond its list entry.
+/// What its source says of a movie or a show, beyond its list entry.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Details {
     /// Who says it, which its page has to name.
-    pub source: &'static str,
-    pub tmdb_id: i64,
+    pub source: Source,
+    /// Its number there.
+    pub entry_id: i64,
+    /// The same when that is TMDB, for apps that know no other source.
+    pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
     pub original_title: Option<String>,
     pub overview: Option<String>,
@@ -27,10 +33,10 @@ pub struct Details {
     pub people: Vec<Person>,
 }
 
-/// What TMDB says of an episode, beyond its list entry.
+/// What its show's source says of an episode, beyond its list entry.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EpisodeDetails {
-    pub source: &'static str,
+    pub source: Source,
     pub overview: Option<String>,
     /// `YYYY-MM-DD`.
     pub released_on: Option<String>,
@@ -60,6 +66,8 @@ pub struct Person {
 #[derive(Debug, Default, Deserialize)]
 pub struct CandidateQuery {
     pub query: Option<String>,
+    /// Who is asked; TMDB without it.
+    pub source: Option<Source>,
 }
 
 /// What a search for a movie's or a show's entry finds: what was searched for, and the entries,
@@ -72,19 +80,36 @@ pub struct Candidates {
 
 #[derive(Debug, Serialize)]
 pub struct Candidate {
-    pub tmdb_id: i64,
+    pub source: Source,
+    pub entry_id: i64,
+    /// As in [`Details`].
+    pub tmdb_id: Option<i64>,
     pub title: String,
     pub original_title: Option<String>,
     pub year: Option<i64>,
     pub overview: Option<String>,
-    /// A small picture, at TMDB's image host.
+    /// A small picture, at the source's image host.
     pub poster_url: Option<String>,
 }
 
-/// `PUT /video/movies/{id}/metadata_source`'s body.
+/// `PUT /video/movies/{id}/metadata_source`'s body: `source` and `entry_id`, or `tmdb_id` alone,
+/// as apps send it that know no other source.
 #[derive(Debug, Deserialize)]
 pub struct ChosenEntry {
-    pub tmdb_id: i64,
+    source: Option<Source>,
+    entry_id: Option<i64>,
+    tmdb_id: Option<i64>,
+}
+
+impl ChosenEntry {
+    /// `None` for a body that names none, or two.
+    pub fn entry(&self) -> Option<EntryId> {
+        match (self.source, self.entry_id, self.tmdb_id) {
+            (Some(source), Some(id), None) => Some(EntryId { source, id }),
+            (None, None, Some(id)) => Some(EntryId::tmdb(id)),
+            _ => None,
+        }
+    }
 }
 
 /// A movie or a show that is matched to no entry.
@@ -106,11 +131,22 @@ pub enum TitleKind {
     Show,
 }
 
-/// `GET` and `PUT /video/metadata/settings`: the language TMDB is asked in, such as `de` or
-/// `pt-BR`.
-#[derive(Debug, Serialize, Deserialize)]
+/// What `GET` and `PUT /video/metadata/settings` answer.
+#[derive(Debug, Serialize)]
 pub struct MetadataSettings {
+    /// What TMDB is asked in, such as `de` or `pt-BR`.
     pub language: String,
+    /// Whether TVmaze is asked for the shows TMDB has no certain entry for.
+    pub tvmaze: bool,
+    /// The sources that can be asked for a show now, in the order a pass does.
+    pub shows_from: Vec<Source>,
+}
+
+/// `PUT /video/metadata/settings`' body; without `tvmaze`, its switch stays.
+#[derive(Debug, Deserialize)]
+pub struct ChangedSettings {
+    pub language: String,
+    pub tvmaze: Option<bool>,
 }
 
 /// How far a bulk pass got. A title deleted, or changed by an admin, while it ran is counted under
@@ -119,11 +155,11 @@ pub struct MetadataSettings {
 pub struct PassProgress {
     /// The movies and shows it has to look up, in libraries that aren't sensitive.
     pub titles: usize,
-    /// What TMDB says of them is here and up to date.
+    /// What their source says of them is here and up to date.
     pub matched: usize,
-    /// TMDB has no entry, or more than one, that may be theirs.
+    /// No source has an entry that is certainly theirs.
     pub unmatched: usize,
-    /// TMDB couldn't be asked, or its answer couldn't be stored.
+    /// A source couldn't be asked, or its answer couldn't be stored.
     pub failed: usize,
 }
 
@@ -142,7 +178,7 @@ pub struct RunningPass {
 pub enum PassOutcome {
     /// It looked up every title it had to.
     Completed,
-    /// TMDB failed five titles in a row, so the pass stopped; the titles left count as failed.
+    /// A source failed five titles in a row, so the pass stopped; the titles left count as failed.
     ProviderUnavailable,
     /// It stopped early: the database couldn't be read, or it panicked.
     Failed,

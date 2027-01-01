@@ -136,7 +136,7 @@ mod tests {
                     "INSERT INTO video_people \
                      (id, name, portrait_path, portrait_image, portrait_fetched_at) \
                      VALUES ({movie}, '{name}', '/a.jpg', 'p.png', 5); \
-                     INSERT INTO video_metadata (movie_id, tmdb_id, matched_by, matched_at, \
+                     INSERT INTO video_metadata (movie_id, entry_id, matched_by, matched_at, \
                      matched_name, fetched_at, language, title) \
                      VALUES ({movie}, 7, 'auto', 5, 'x', 5, 'en', '{name}'); \
                      INSERT INTO video_credits (metadata_id, position, person_id, kind) \

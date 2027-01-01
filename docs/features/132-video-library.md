@@ -3,7 +3,7 @@
 State: in progress
 
 The book server holds movies and shows itself, in time as the only server for them: it scans their
-folders, fetches their details from TMDB and sends each file as it is, for the device to decode
+folders, fetches their details from TMDB, and shows' from TVmaze too, and sends each file as it is, for the device to decode
 ([131](131-video-playback.md)). A server strong enough, such as a Mac mini M4, also converts for a slow
 connection or device; one that isn't, such as a Synology, does without. The app shows them in the
 screens it has for media servers.
@@ -43,7 +43,7 @@ flowchart TD
 - [x] ? h · The app's buffer: 60 s ahead, at most 150 MB on a computer and 64 MB on a phone, instead of media_kit's 32 MB, which is 3 s of an 80 Mbit/s film [FE]
 - [ ] ? h · Check by hand: a real Dolby Vision film is stored with its profile, which no film ffmpeg makes here can show [BE]
 
-### 3 Details from TMDB
+### 3 Details from TMDB and TVmaze
 - [x] ? h · The key store for providers (`ProviderKeyCipher`, its routes) moves from books to the core, books' behaviour unchanged [BE]
 - [ ] ? h · Migration: `video_metadata`, apart from what the files state so a rescan never overwrites it — provider, its id, the IMDb id, texts, genres, rating, when it was fetched — with people and their roles, seasons and episodes [DB]
 - [ ] ? h · TMDB through the core's `providers`, with the admin's key: movies, shows, seasons, episodes, people, pictures, and the IMDb and TVDB ids; a sensitive library never goes online [BE]
@@ -54,6 +54,10 @@ flowchart TD
 - [ ] ? h · A title's pictures are the local ones, else the provider's [BE]
 - [ ] ? h · TMDB's logo and notice where the app shows its details, and a link to the item's IMDb page [FE]
 - [ ] ? h · Manage: the TMDB key, the language, the pass, the titles without a match [FE]
+- [x] ? h · A name without spaces gives its year, a film's at its end and a show's before the episode's number [BE]
+- [x] ? h · Migration: entries, people and pictures kept by their source and its number, for more sources than one [DB]
+- [x] ? h · TVmaze as a source for shows, without a key and off until an admin switches it on: asked where TMDB has no certain entry or no key; TMDB asked again every 30 days [BE]
+- [x] ? h · Manage: the switch for TVmaze; Find details asks TMDB or TVmaze for a show; TVmaze credited with its licence and the show's page [FE]
 - [ ] ? h · Real answers of TMDB, through your key, compared with the field names the tests were written with; until then nothing above that asks TMDB is ticked [BE]
 
 ### 4 Conversion
@@ -80,7 +84,7 @@ flowchart TD
 - [ ] ? h · Check by hand on the Synology: a scan ends, and a 4K film plays as it is on every device while the server's CPU stays flat
 
 ## Open decisions
-- [ ] TVDB as a second provider? Its API needs a paid subscription ($12 a year) of each user, or a negotiated licence — blocks: nothing yet; a yes adds a task. Suggested: once a show turns up that TMDB numbers unlike your files.
+- [ ] Further sources beside TMDB and TVmaze? TVDB's API needs a paid subscription ($12 a year) of each user, or a negotiated licence — blocks: nothing yet; a yes adds a task. Suggested: once titles turn up that neither has, or numbers unlike your files.
 
 ## Missing information
 - [ ] What a DS220+ converts at full speed on its GPU, and whether its 2 GB are enough for a scan — answered by: trying it there

@@ -12,8 +12,8 @@ use crate::{
         metadata_model::{Details, EpisodeDetails, Genre, Person},
         progress_model::{Progress, Watchable},
     },
-    metadata::{tmdb::PROVIDER, WorkId},
-    video_models::{Episode, Movie, Season, Show, VideoFile},
+    metadata::WorkId,
+    video_models::{Episode, Movie, Season, Show, Source, VideoFile},
 };
 use bookserver_core::{
     database_related_scripts::table::Table, error_types::DatabaseError, listing::initial,
@@ -32,23 +32,26 @@ const BEST_FIRST: &str = "(SELECT MAX(tracks.width * tracks.height) FROM video_t
 /// The fewest votes a rating of TMDB's is shown from: a handful says nothing.
 const FEWEST_VOTES: i64 = 10;
 
-/// What TMDB says of `movies`, and of `shows`.
+/// What its source says of `movies`, and of `shows`.
 const MOVIE_KNOWN: &str = "LEFT JOIN video_metadata AS known ON known.movie_id = movies.id";
 const SHOW_KNOWN: &str = "LEFT JOIN video_metadata AS known ON known.show_id = shows.id";
 
-/// What [`show_name`] reads of `shows` and `known`: TMDB's title, and the pictures beside the
-/// files before TMDB's.
+/// What [`show_name`] reads of `shows` and `known`: the source's title, and the pictures beside the
+/// files before the source's.
 const SHOW_NAME: &str = "shows.id, COALESCE(known.title, shows.title), \
     COALESCE(shows.poster_image, known.poster_image), \
     COALESCE(shows.backdrop_image, known.backdrop_image)";
 
-/// The rating of a row of TMDB's called `row`, once enough people gave one.
+/// The rating of a row called `row` of `known` or of its episodes, once enough people gave one;
+/// TVmaze doesn't say how many did.
 fn rating_of(row: &str) -> String {
-    format!("CASE WHEN {row}.votes >= {FEWEST_VOTES} THEN {row}.rating END")
+    format!(
+        "CASE WHEN {row}.votes >= {FEWEST_VOTES} OR known.source = 'tvmaze' THEN {row}.rating END"
+    )
 }
 
 /// Who matched `known`, when the user `?2` is an admin.
-const MATCHED: &str = "CASE WHEN known.tmdb_id IS NOT NULL AND EXISTS \
+const MATCHED: &str = "CASE WHEN known.entry_id IS NOT NULL AND EXISTS \
     (SELECT 1 FROM users WHERE users.id = ?2 AND users.role = 'admin') THEN known.matched_by END";
 
 /// What tells a picture from the one it replaced: the start of its file's name, a hash of its
@@ -351,21 +354,23 @@ fn show_name(row: &Row) -> rusqlite::Result<ShowName> {
     })
 }
 
-// === What TMDB says ==========================================================
+// === What a source says ======================================================
 
-/// What TMDB says of `work` beyond its list entry; `None` while it says nothing.
+/// What its source says of `work` beyond its list entry; `None` while it says nothing.
 pub fn details_of_work(conn: &Connection, work: WorkId) -> Result<Option<Details>, DatabaseError> {
     let query = format!(
-        "SELECT id, tmdb_id, imdb_id, overview, tagline, content_rating, released_on, ended_on, \
-         status, studios, original_title FROM video_metadata \
+        "SELECT id, entry_id, imdb_id, overview, tagline, content_rating, released_on, ended_on, \
+         status, studios, original_title, source FROM video_metadata \
          WHERE {} = ?1 AND fetched_at IS NOT NULL",
         work.column()
     );
     let found = rows(conn, "video_metadata", &query, [work.row()], |row| {
         let studios: String = row.get(9)?;
+        let (source, entry_id) = (row.get(11)?, row.get(1)?);
         let details = Details {
-            source: PROVIDER,
-            tmdb_id: row.get(1)?,
+            source,
+            entry_id,
+            tmdb_id: (source == Source::Tmdb).then_some(entry_id),
             imdb_id: row.get(2)?,
             original_title: row.get(10)?,
             overview: row.get(3)?,
@@ -424,11 +429,16 @@ pub fn details_of_episode(
     let found = rows(
         conn,
         "video_episode_metadata",
-        "SELECT overview, aired_on FROM video_episode_metadata WHERE episode_id = ?1",
+        "SELECT details.overview, details.aired_on, COALESCE(known.source, 'tmdb') \
+         FROM video_episode_metadata AS details \
+         JOIN video_episodes AS episodes ON episodes.id = details.episode_id \
+         JOIN video_seasons AS seasons ON seasons.id = episodes.season_id \
+         LEFT JOIN video_metadata AS known ON known.show_id = seasons.show_id \
+         WHERE details.episode_id = ?1",
         [episode_id],
         |row| {
             Ok(EpisodeDetails {
-                source: PROVIDER,
+                source: row.get(2)?,
                 overview: row.get(0)?,
                 released_on: row.get(1)?,
             })

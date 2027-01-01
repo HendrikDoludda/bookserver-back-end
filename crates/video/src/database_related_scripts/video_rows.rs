@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::data_models::conversion_model::Pictures;
 use crate::video_models::{
     Container, CreditKind, Episode, EpisodeColumns, Hdr, MatchedBy, Movie, Season, SeasonColumns,
-    Show, ShowStatus, TrackKind, VideoFile, VideoFileColumns, Work, WorkColumns,
+    Show, ShowStatus, Source, TrackKind, VideoFile, VideoFileColumns, Work, WorkColumns,
 };
 use bookserver_core::{
     database_related_scripts::{
@@ -59,7 +59,7 @@ macro_rules! stored_as_text {
     )+};
 }
 
-stored_as_text!(Container, TrackKind, Hdr, MatchedBy, ShowStatus, CreditKind, Pictures);
+stored_as_text!(Container, TrackKind, Hdr, MatchedBy, ShowStatus, CreditKind, Source, Pictures);
 
 // === Movies and shows ========================================================
 

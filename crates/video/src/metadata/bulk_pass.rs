@@ -6,9 +6,7 @@ use std::{sync::Arc, time::SystemTime};
 use super::{
     look_up::{LookUp, Outcome},
     pass_jobs::ProgressReporter,
-    pictures,
-    tmdb::PROVIDER,
-    VideoMetadata,
+    pictures, VideoMetadata,
 };
 use crate::{
     data_models::metadata_model::{PassOutcome, PassProgress, PassStatus},
@@ -16,7 +14,6 @@ use crate::{
     video_errors::VideoMetadataError,
 };
 use bookserver_core::{
-    database_related_scripts::db_providers,
     db::{convert_system_time_to_unix_time, Database},
     error_types::AppErrors,
     modules::Modules,
@@ -24,7 +21,7 @@ use bookserver_core::{
     scanner::cover_image_retriever::Covers,
 };
 
-/// TMDB failing this many titles in a row is taken to be down: the pass stops rather than wait
+/// A source failing this many titles in a row is taken to be down: the pass stops rather than wait
 /// out a timeout for each title left.
 const FAILURES_IN_A_ROW: usize = 5;
 
@@ -47,6 +44,7 @@ impl Pass {
                 db: Arc::clone(db),
                 covers: covers.clone(),
                 tmdb: metadata.tmdb.clone(),
+                tvmaze: metadata.tvmaze.clone(),
                 caller: Caller::BulkPass,
             },
             modules: modules.clone(),
@@ -55,14 +53,14 @@ impl Pass {
 }
 
 /// Starts a pass in the background for an admin, and answers the status that shows it running; 409
-/// `provider_key_missing` without a key, `metadata_scan_in_progress` while a pass runs.
+/// `provider_key_missing` while no source may be asked, `metadata_scan_in_progress` while a pass runs.
 pub async fn start(
     metadata: &VideoMetadata,
     db: &Arc<Database>,
     covers: &Covers,
     modules: &Modules,
 ) -> Result<PassStatus, AppErrors> {
-    if !has_key(db).await? {
+    if !may_ask(db).await? {
         return Err(VideoMetadataError::KeyMissing.into());
     }
     let pass = Pass::of(metadata, db, covers, modules);
@@ -72,7 +70,7 @@ pub async fn start(
 }
 
 /// Starts a pass in the background for the server itself — after the one that runs, when one does;
-/// nothing without a key.
+/// nothing while no source may be asked.
 pub async fn queue(
     metadata: &VideoMetadata,
     db: &Arc<Database>,
@@ -80,7 +78,7 @@ pub async fn queue(
     modules: &Modules,
 ) {
     // An error is logged where it became a `DatabaseError`.
-    if has_key(db).await.unwrap_or(false) {
+    if may_ask(db).await.unwrap_or(false) {
         let pass = Pass::of(metadata, db, covers, modules);
         metadata
             .jobs
@@ -88,15 +86,15 @@ pub async fn queue(
     }
 }
 
-async fn has_key(db: &Arc<Database>) -> Result<bool, AppErrors> {
+async fn may_ask(db: &Arc<Database>) -> Result<bool, AppErrors> {
     Arc::clone(db)
-        .read(|conn| Ok(db_providers::sealed_key(conn, PROVIDER)?.is_some()))
+        .read(|conn| Ok(!db_video_metadata::askable(conn)?.is_empty()))
         .await
 }
 
-/// Looks up each title that is due, one after another at TMDB's pace, and reports after each; then
+/// Looks up each title that is due, one after another at its source's pace, and reports after each; then
 /// fetches the portraits, and deletes the pictures and the kept answers nobody needs any more.
-/// TMDB failing `FAILURES_IN_A_ROW` titles in a row stops it: the titles left count as failed.
+/// A source failing `FAILURES_IN_A_ROW` titles in a row stops it: the titles left count as failed.
 async fn run(pass: Pass, reporter: ProgressReporter) -> PassOutcome {
     let Pass { look_up, modules } = pass;
     let db = Arc::clone(&look_up.db);
@@ -109,7 +107,8 @@ async fn run(pass: Pass, reporter: ProgressReporter) -> PassOutcome {
     let listed = Arc::clone(&db)
         .read(move |conn| {
             let language = db_video_metadata::language(conn)?;
-            Ok(db_video_metadata::due(conn, &language, at)?)
+            let askable = db_video_metadata::askable(conn)?;
+            Ok(db_video_metadata::due(conn, &language, &askable, at)?)
         })
         .await;
     let Ok(due) = listed else {
@@ -147,7 +146,7 @@ async fn run(pass: Pass, reporter: ProgressReporter) -> PassOutcome {
             progress.failed += due.len() - done - 1;
             reporter.report(progress);
             tracing::warn!(
-                "Video's bulk pass stopped: TMDB failed {FAILURES_IN_A_ROW} titles in a row"
+                "Video's bulk pass stopped: {FAILURES_IN_A_ROW} titles in a row couldn't be looked up"
             );
             return PassOutcome::ProviderUnavailable;
         }
@@ -174,6 +173,7 @@ mod tests {
     use crate::{
         metadata::{
             clear::clear,
+            described::EntryId,
             look_up::LookUp,
             tmdb::Language,
             upkeep::expire,
@@ -181,17 +181,20 @@ mod tests {
         },
         test_support::{
             episode, found, library_with_directory, movie, movie_answer, movie_hit, season,
-            season_answer, set_tmdb_key, show, show_answer, video_modules, TmdbStub,
+            season_answer, set_tmdb_key, show, show_answer, tvmaze_found, tvmaze_hit, tvmaze_show,
+            video_modules, SourceStub,
         },
     };
     use bookserver_core::test_support::{capture_logs_of, TempDatabase};
 
     const DAY: u64 = 24 * 60 * 60;
 
-    /// A server with a library of films and one of shows, TMDB being a stand-in.
+    /// A server with a library of films and one of shows, TMDB and TVmaze being stand-ins; TVmaze is
+    /// off.
     struct Bench {
         temp: TempDatabase,
-        tmdb: TmdbStub,
+        tmdb: SourceStub,
+        tvmaze: SourceStub,
         metadata: VideoMetadata,
         covers: Covers,
         modules: Modules,
@@ -204,7 +207,8 @@ mod tests {
             let modules = video_modules();
             let temp = TempDatabase::open_with(&modules);
             set_tmdb_key(&temp, "a-long-token-of-tmdbs");
-            let tmdb = TmdbStub::start().await;
+            let tmdb = SourceStub::start().await;
+            let tvmaze = SourceStub::start().await;
             let (films, shows) = temp
                 .db
                 .setup_new_transaction(|conn| {
@@ -215,10 +219,11 @@ mod tests {
                 })
                 .unwrap();
             Bench {
-                metadata: tmdb.metadata(),
+                metadata: tmdb.metadata().with_tvmaze_at(&tvmaze.stub.url),
                 covers: Covers::unmade(temp.db.folder().join("covers")),
                 temp,
                 tmdb,
+                tvmaze,
                 modules,
                 films,
                 shows,
@@ -256,10 +261,39 @@ mod tests {
             (last.outcome, [titles, matched, unmatched, failed])
         }
 
-        /// The TMDB entry `work` is matched to.
-        fn matched(&self, work: WorkId) -> Option<i64> {
+        /// With TVmaze on, and TMDB without a key unless `has_key`.
+        async fn with_tvmaze(has_key: bool) -> Bench {
+            let bench = Bench::new().await;
+            bench.write(|conn| db_video_metadata::set_asks_tvmaze(conn, true).unwrap());
+            if !has_key {
+                bench.sql("DELETE FROM metadata_provider_keys");
+            }
+            bench
+        }
+
+        /// A show in a directory of its own: one holds a title once.
+        fn series(&self, title: &str, year: Option<i64>) -> WorkId {
+            Show(self.write(|conn| {
+                conn.execute(
+                    "INSERT INTO directories (path, library_id) \
+                     SELECT path || '/' || (SELECT COUNT(*) FROM directories), library_id \
+                     FROM directories WHERE id = ?1",
+                    [self.shows],
+                )
+                .unwrap();
+                show(conn, conn.last_insert_rowid(), title, year)
+            }))
+        }
+
+        /// The entry `work` is matched to.
+        fn entry(&self, work: WorkId) -> Option<EntryId> {
             self.write(|conn| db_video_metadata::match_of(conn, work).unwrap())
-                .and_then(|matched| matched.tmdb_id)
+                .and_then(|matched| matched.entry)
+        }
+
+        /// The number of the entry `work` is matched to.
+        fn matched(&self, work: WorkId) -> Option<i64> {
+            self.entry(work).map(|entry| entry.id)
         }
 
         fn text(&self, query: &str) -> Option<String> {
@@ -279,6 +313,7 @@ mod tests {
                 db: Arc::clone(&self.temp.db),
                 covers: self.covers.clone(),
                 tmdb: self.metadata.tmdb.clone(),
+                tvmaze: self.metadata.tvmaze.clone(),
                 caller: Caller::Admin,
             }
         }
@@ -286,7 +321,7 @@ mod tests {
         async fn choose(&self, work: WorkId, tmdb_id: i64) -> Result<(), AppErrors> {
             let cleared = self.write(|conn| clear(conn, work).unwrap());
             self.look_up()
-                .choose(&cleared, tmdb_id, SystemTime::now())
+                .choose(&cleared, EntryId::tmdb(tmdb_id), SystemTime::now())
                 .await
         }
 
@@ -835,7 +870,10 @@ mod tests {
         bench.pass().await;
         let due_in = |days| {
             let at = convert_system_time_to_unix_time(later(days));
-            bench.write(|conn| db_video_metadata::due(conn, &Language::english(), at).unwrap())
+            bench.write(|conn| {
+                let askable = db_video_metadata::askable(conn).unwrap();
+                db_video_metadata::due(conn, &Language::english(), &askable, at).unwrap()
+            })
         };
         assert!(due_in(149).is_empty());
         assert_eq!(due_in(151), [auto, chosen, series]);
@@ -900,5 +938,398 @@ mod tests {
         bench.tmdb.refuse(Some(StatusCode::UNAUTHORIZED));
         let (_, logs) = capture_logs_of(bench.pass()).await;
         assert!(!logs.contains("a-long-token-of-tmdbs"), "{logs}");
+    }
+
+    /// TVmaze knows Breaking Bad.
+    fn tvmaze_knows_it(bench: &Bench) {
+        bench
+            .tvmaze
+            .says(
+                "/search/shows",
+                tvmaze_found(&[tvmaze_hit(169, "Breaking Bad", "2008-01-20")]),
+            )
+            .says("/shows/169", tvmaze_show(169, "Breaking Bad", &[]));
+    }
+
+    fn tmdb_knows_it(bench: &Bench) {
+        let hit = json!({ "id": 1396, "name": "Breaking Bad", "first_air_date": "2008-01-20" });
+        bench
+            .tmdb
+            .says("/search/tv", found(&[hit]))
+            .says("/tv/1396", show_answer(1396, "Breaking Bad", &[]));
+    }
+
+    #[tokio::test]
+    async fn a_show_is_described_by_tvmaze_without_a_key_with_its_episodes_and_pictures() {
+        let bench = Bench::with_tvmaze(false).await;
+        let film = bench.film("Heat", Some(1995));
+        let series = bench.series("Breaking Bad", Some(2008));
+        bench.write(|conn| {
+            let one = season(conn, series.row(), 1);
+            episode(conn, one, 1, None);
+            let specials = season(conn, series.row(), 0);
+            episode(conn, specials, 1, None);
+        });
+        tvmaze_knows_it(&bench);
+        bench.tvmaze.says(
+            "/shows/169",
+            tvmaze_show(
+                169,
+                "Breaking Bad",
+                &[
+                    (1, Some(1), "Pilot", "2008-01-20"),
+                    (1, None, "Extra", "2008-02-01"),
+                ],
+            ),
+        );
+
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [1, 1, 0, 0]));
+
+        assert_eq!(bench.entry(series), Some(EntryId::tvmaze(169)));
+        assert_eq!(bench.entry(film), None, "it knows no movies");
+        let titles = "SELECT group_concat(title) FROM video_episode_metadata";
+        assert_eq!(bench.text(titles).as_deref(), Some("Pilot"));
+        for with_picture in [
+            "video_metadata WHERE poster_image IS NOT NULL AND backdrop_image IS NOT NULL",
+            "video_season_metadata WHERE poster_image IS NOT NULL",
+            "video_episode_metadata WHERE still_image IS NOT NULL",
+            "video_people WHERE portrait_image IS NOT NULL",
+        ] {
+            let query = format!("SELECT COUNT(*) FROM {with_picture}");
+            assert_eq!(bench.number(&query), 1, "{with_picture}");
+        }
+        let asked = bench.tvmaze.asked();
+        let calls = asked.iter().filter(|path| !path.starts_with("/uploads/"));
+        assert_eq!(calls.count(), 3, "{asked:?}");
+        assert!(bench.tmdb.asked().is_empty());
+
+        bench.sql("UPDATE video_season_metadata SET asked_at = asked_at - 90000");
+        bench.pass().await;
+        bench.speak("de");
+        bench.sql("UPDATE video_season_metadata SET asked_at = asked_at + 90000");
+        bench.tvmaze.asked();
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [0, 0, 0, 0]));
+        assert!(
+            bench.tvmaze.asked().is_empty(),
+            "it has no other language to ask for"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_certain_show_of_tvmazes_is_taken() {
+        let old = tvmaze_hit(1, "Battlestar Galactica", "1978-09-17");
+        let new = tvmaze_hit(2, "Battlestar Galactica", "2003-12-08");
+        let twin = tvmaze_hit(3, "Battlestar: Galactica!", "2003-01-01");
+        let other = tvmaze_hit(4, "Battlestar Galactica: Razor", "2003-10-05");
+        let many: Vec<_> = (5..14)
+            .map(|id| tvmaze_hit(id, "Else", "2003-01-01"))
+            .chain([new.clone()])
+            .collect();
+        for (why, year, hits, expected) in [
+            ("its year", Some(2003), vec![&old, &new, &other], Some(2)),
+            ("another year", Some(2010), vec![&old, &new], None),
+            ("two of one year", Some(2003), vec![&new, &twin], None),
+            ("two without a year", None, vec![&old, &new], None),
+            (
+                "the only one without a year",
+                None,
+                vec![&new, &other],
+                Some(2),
+            ),
+            (
+                "maybe more without a year",
+                None,
+                many.iter().collect(),
+                None,
+            ),
+            ("nothing", Some(2003), vec![], None),
+        ] {
+            let bench = Bench::with_tvmaze(false).await;
+            let series = bench.series("Battlestar Galactica", year);
+            let hits: Vec<_> = hits.into_iter().cloned().collect();
+            bench
+                .tvmaze
+                .says("/search/shows", tvmaze_found(&hits))
+                .says("/shows/2", tvmaze_show(2, "Battlestar Galactica", &[]));
+            assert_eq!(bench.pass().await.0, PassOutcome::Completed);
+            let entry = expected.map(EntryId::tvmaze);
+            assert_eq!(bench.entry(series), entry, "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_in_the_name_leads_to_tvmazes_show_before_any_search() {
+        let bench = Bench::with_tvmaze(false).await;
+        let (by_tvdb, by_imdb) = (bench.series("One", None), bench.series("Two", None));
+        bench.sql(&format!(
+            "UPDATE video_shows SET tvdb_id = 11 WHERE id = {}; \
+             UPDATE video_shows SET imdb_id = 'tt0000022' WHERE id = {};",
+            by_tvdb.row(),
+            by_imdb.row()
+        ));
+        bench
+            .tvmaze
+            .says(
+                "/lookup/shows?thetvdb=11",
+                json!("https://api.tvmaze.com/shows/1"),
+            )
+            .says(
+                "/lookup/shows?imdb=tt0000022",
+                json!("https://api.tvmaze.com/shows/2"),
+            )
+            .says("/shows/1", tvmaze_show(1, "Eleven", &[]))
+            .says("/shows/2", tvmaze_show(2, "Twenty-two", &[]));
+        bench.pass().await;
+        assert_eq!(bench.entry(by_tvdb), Some(EntryId::tvmaze(1)));
+        assert_eq!(bench.entry(by_imdb), Some(EntryId::tvmaze(2)));
+        let asked = bench.tvmaze.asked();
+        assert!(!asked.contains(&"/search/shows".to_string()), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_german_name_is_found_among_the_titles_of_a_show_of_its_year() {
+        let bench = Bench::with_tvmaze(false).await;
+        let series = bench.series("Haus des Geldes", Some(2017));
+        let undated = bench.series("Haus des Geldes", None);
+        let papel = tvmaze_hit(27436, "La Casa de Papel", "2017-05-02");
+        let of_year = |id| tvmaze_hit(id, "Something", "2017-01-01");
+        let hits = [
+            tvmaze_hit(1, "Older", "2001-01-01"),
+            papel,
+            of_year(2),
+            of_year(3),
+            of_year(4),
+        ];
+        bench
+            .tvmaze
+            .says("/search/shows", tvmaze_found(&hits))
+            .says(
+                "/shows/27436/akas",
+                json!([
+                    { "name": "Money Heist", "country": null },
+                    { "name": "Haus des Geldes", "country": { "code": "DE" } }
+                ]),
+            )
+            .says("/shows/27436", tvmaze_show(27436, "La Casa de Papel", &[]));
+        bench.pass().await;
+        assert_eq!(bench.entry(series), Some(EntryId::tvmaze(27436)));
+        assert_eq!(bench.entry(undated), None, "a title alone isn't certain");
+        let mut asked = bench.tvmaze.asked();
+        asked.retain(|path| path.ends_with("/akas"));
+        assert_eq!(
+            asked,
+            ["/shows/27436/akas", "/shows/2/akas", "/shows/3/akas"],
+            "three at most, of its year"
+        );
+        bench.pass().await;
+        let again = bench.tvmaze.asked();
+        assert!(again.is_empty(), "its answers are kept: {again:?}");
+    }
+
+    #[tokio::test]
+    async fn tvmaze_gets_only_what_tmdb_has_no_certain_entry_for() {
+        let bench = Bench::with_tvmaze(true).await;
+        let series = bench.series("Breaking Bad", Some(2008));
+        tvmaze_knows_it(&bench);
+
+        // It is down: the show waits.
+        bench.tmdb.refuse(Some(StatusCode::BAD_GATEWAY));
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [1, 0, 0, 1]));
+        assert!(bench.tvmaze.asked().is_empty());
+
+        bench.tmdb.refuse(None);
+        tmdb_knows_it(&bench);
+        bench.pass().await;
+        assert_eq!(bench.entry(series), Some(EntryId::tmdb(1396)));
+        assert!(bench.tvmaze.asked().is_empty());
+
+        let other = bench.series("Breaking Bad", Some(2008));
+        bench.tmdb.says("/search/tv", found(&[]));
+        bench.sql("DELETE FROM metadata_cache");
+        bench.pass().await;
+        assert_eq!(bench.entry(other), Some(EntryId::tvmaze(169)));
+        assert_eq!(bench.entry(series), Some(EntryId::tmdb(1396)));
+    }
+
+    #[tokio::test]
+    async fn a_show_goes_back_to_tmdb_once_it_has_it_unless_an_admin_chose() {
+        let bench = Bench::with_tvmaze(false).await;
+        let auto = bench.series("Breaking Bad", Some(2008));
+        let chosen = bench.series("Breaking Bad", Some(2008));
+        tvmaze_knows_it(&bench);
+        let cleared = bench.write(|conn| clear(conn, chosen).unwrap());
+        let entry = EntryId::tvmaze(169);
+        let look_up = bench.look_up();
+        look_up
+            .choose(&cleared, entry, SystemTime::now())
+            .await
+            .unwrap();
+        bench.pass().await;
+        assert_eq!(
+            (bench.entry(auto), bench.entry(chosen)),
+            (Some(entry), Some(entry))
+        );
+
+        // A key is entered: TMDB is asked at once, then once in 30 days.
+        set_tmdb_key(&bench.temp, "a-long-token-of-tmdbs");
+        bench.tmdb.says("/search/tv", found(&[]));
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [1, 1, 0, 0]));
+        assert_eq!(bench.entry(auto), Some(entry), "TMDB has none");
+        bench.tmdb.asked();
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [0, 0, 0, 0]));
+        assert!(bench.tmdb.asked().is_empty());
+
+        bench.sql(
+            "UPDATE video_metadata SET tmdb_asked_at = tmdb_asked_at - 31 * 86400; \
+             DELETE FROM metadata_cache;",
+        );
+        tmdb_knows_it(&bench);
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [1, 1, 0, 0]));
+        assert_eq!(bench.entry(auto), Some(EntryId::tmdb(1396)));
+        assert_eq!(bench.entry(chosen), Some(entry));
+        assert_eq!(
+            bench.text("SELECT title FROM video_metadata WHERE source = 'tmdb'"),
+            Some("Breaking Bad".to_string())
+        );
+        bench.sql("UPDATE video_metadata SET tmdb_asked_at = NULL");
+        assert_eq!(bench.pass().await.1, [0, 0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn switched_off_again_tvmaze_is_asked_nothing_and_its_details_stay() {
+        let bench = Bench::with_tvmaze(true).await;
+        let series = bench.series("Breaking Bad", Some(2008));
+        bench.tmdb.says("/search/tv", found(&[]));
+        tvmaze_knows_it(&bench);
+        bench.pass().await;
+        bench.sql(
+            "UPDATE video_metadata_settings SET tvmaze = 0; \
+             UPDATE video_metadata SET fetched_at = 1, poster_image = NULL, tmdb_asked_at = 1; \
+             UPDATE video_people SET portrait_image = NULL, portrait_fetched_at = NULL;",
+        );
+        bench.tvmaze.asked();
+
+        assert_eq!(bench.pass().await, (PassOutcome::Completed, [1, 0, 0, 0]));
+        assert!(!bench.tmdb.asked().is_empty(), "TMDB still is");
+        assert!(bench.tvmaze.asked().is_empty());
+        assert_eq!(bench.entry(series), Some(EntryId::tvmaze(169)));
+        assert_eq!(
+            bench.text("SELECT overview FROM video_metadata").as_deref(),
+            Some("About Breaking Bad & more.")
+        );
+        assert_eq!(bench.pass().await.1, [0, 0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn nothing_of_a_sensitive_library_goes_to_tvmaze() {
+        let bench = Bench::with_tvmaze(false).await;
+        let series = bench.series("Diary", None);
+        bench.sql("UPDATE video_shows SET tvdb_id = 5; UPDATE library SET is_sensitive = 1;");
+        assert_eq!(bench.pass().await.1, [0, 0, 0, 0]);
+        let refused = bench.look_up().refresh(series, SystemTime::now()).await;
+        assert!(matches!(
+            refused.unwrap_err().module(),
+            Some(VideoMetadataError::SensitiveLibrary)
+        ));
+        assert!(bench.tvmaze.asked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_tvmaze_said_is_fetched_again_after_five_months_and_never_deleted() {
+        let bench = Bench::with_tvmaze(true).await;
+        let (at_tmdb, at_tvmaze) = (
+            bench.series("Breaking Bad", Some(2008)),
+            bench.series("Lost", Some(2004)),
+        );
+        bench.write(|conn| {
+            for work in [at_tmdb, at_tvmaze] {
+                let one = season(conn, work.row(), 1);
+                episode(conn, one, 1, None);
+            }
+        });
+        tmdb_knows_it(&bench);
+        let pilot = season_answer(1, &[(1, "Pilot", "He cooks.", "2008-01-20")]);
+        bench.tmdb.says("/tv/1396/season/1", pilot);
+        bench
+            .tvmaze
+            .says(
+                "/search/shows",
+                tvmaze_found(&[tvmaze_hit(123, "Lost", "2004-09-22")]),
+            )
+            .says(
+                "/shows/123",
+                tvmaze_show(123, "Lost", &[(1, Some(1), "Crash", "2004-09-22")]),
+            );
+        bench.pass().await;
+        assert_eq!(bench.entry(at_tvmaze), Some(EntryId::tvmaze(123)));
+
+        let at = convert_system_time_to_unix_time(later(151));
+        let due = bench.write(|conn| {
+            let askable = db_video_metadata::askable(conn).unwrap();
+            db_video_metadata::due(conn, &Language::english(), &askable, at).unwrap()
+        });
+        assert_eq!(due, [at_tmdb, at_tvmaze]);
+
+        expire(&bench.temp.db, &bench.covers, &bench.modules, later(400))
+            .await
+            .unwrap();
+        assert_eq!(bench.entry(at_tmdb), None);
+        assert_eq!(bench.entry(at_tvmaze), Some(EntryId::tvmaze(123)));
+        for (query, left) in [
+            (
+                "SELECT group_concat(title) FROM video_episode_metadata",
+                "Crash",
+            ),
+            ("SELECT group_concat(title) FROM video_metadata", "Lost"),
+            (
+                "SELECT group_concat(DISTINCT source) FROM video_people \
+                 WHERE portrait_image IS NOT NULL",
+                "tvmaze",
+            ),
+        ] {
+            assert_eq!(bench.text(query).as_deref(), Some(left), "{query}");
+        }
+        assert_eq!(
+            bench.number("SELECT COUNT(*) FROM video_season_metadata"),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_episode_that_goes_by_date_is_found_at_tvmaze_too() {
+        let bench = Bench::with_tvmaze(false).await;
+        let series = bench.series("The Daily Show", None);
+        bench.write(|conn| {
+            let year = season(conn, series.row(), 2024);
+            for day in ["2024-02-12", "2024-11-05"] {
+                conn.execute(
+                    "INSERT INTO video_episodes (season_id, aired_on) VALUES (?1, ?2)",
+                    params![year, day],
+                )
+                .unwrap();
+            }
+        });
+        bench
+            .tvmaze
+            .says(
+                "/search/shows",
+                tvmaze_found(&[tvmaze_hit(249, "The Daily Show", "1996-07-22")]),
+            )
+            .says(
+                "/shows/249",
+                tvmaze_show(
+                    249,
+                    "The Daily Show",
+                    &[
+                        (28, Some(1), "Last year", "2023-01-17"),
+                        (29, Some(14), "Jon is back", "2024-02-12"),
+                        (29, Some(90), "Election I", "2024-11-05"),
+                        (29, Some(91), "Election II", "2024-11-05"),
+                    ],
+                ),
+            );
+        bench.pass().await;
+        let titles = "SELECT group_concat(title) FROM video_episode_metadata";
+        assert_eq!(bench.text(titles).as_deref(), Some("Jon is back"));
     }
 }

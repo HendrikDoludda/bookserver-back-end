@@ -1,7 +1,7 @@
 //! A book's title as its file states it — an EPUB's `dc:title`, a ComicInfo.xml's `<Title>` —
 //! tidied for the catalog.
 
-use crate::metadata::plain_text::plain_text;
+use bookserver_core::providers::plain_text::plain_text;
 
 /// Far longer than a book's title gets; a file stating more holds something else there.
 pub(crate) const MAX_TITLE_CHARS: usize = 500;

@@ -1,20 +1,24 @@
-//! What TMDB says of movies, shows, seasons and episodes, as it is stored: written and forgotten
+//! What the sources say of movies, shows, seasons and episodes, as it is stored: written and forgotten
 //! by the passes and an admin, and aged out by the upkeep. Each table hangs on another's row, so it
 //! gets these dedicated functions instead of the generic traits.
 
 use std::collections::HashSet;
 
-use rusqlite::{params, Connection, OptionalExtension, Params};
+use rusqlite::{params, Connection, OptionalExtension, Params, Row};
 
 use super::db_video::{change, rows};
 use crate::{
     metadata::{
-        tmdb::{Details, EpisodeDetails, Language, PicturePath, SeasonDetails, Size},
+        described::{Details, EntryId, EpisodeDetails, PicturePath, SeasonDetails},
+        tmdb::{self, Language, Size},
         WorkId,
     },
-    video_models::MatchedBy,
+    video_models::{MatchedBy, Source},
 };
-use bookserver_core::{database_related_scripts::db::logged, error_types::DatabaseError};
+use bookserver_core::{
+    database_related_scripts::{db::logged, db_providers},
+    error_types::DatabaseError,
+};
 
 const TABLE: &str = "video_metadata";
 const SEASONS: &str = "video_season_metadata";
@@ -27,6 +31,8 @@ const DAY: i64 = 24 * 60 * 60;
 pub const REFRESHED_AFTER: i64 = 150 * DAY;
 /// TMDB allows nothing to be kept longer than 6 months, the shortest of which are 181 days.
 pub const KEPT_AT_MOST: i64 = 175 * DAY;
+/// How often TMDB is asked again for a show only another source had an entry for.
+pub const TMDB_ASKED_AGAIN_AFTER: i64 = 30 * DAY;
 /// How often a season is asked for again while an episode of it lacks its details.
 const ASKED_AGAIN_AFTER: i64 = DAY;
 /// How long after it aired an episode's description is waited for; some never get one.
@@ -56,9 +62,50 @@ pub fn portrait(conn: &Connection, person_id: i64) -> Result<Option<String>, Dat
     Ok(found.into_iter().next().flatten())
 }
 
-// === The language ============================================================
+// === The settings ============================================================
 
-/// The language an admin chose for what TMDB says; English without a choice.
+/// TMDB's key, sealed; `None` while it has none.
+pub fn sealed_tmdb_key(conn: &Connection) -> Result<Option<String>, DatabaseError> {
+    db_providers::sealed_key(conn, tmdb::PROVIDER)
+}
+
+/// Whether an admin switched TVmaze on.
+pub fn asks_tvmaze(conn: &Connection) -> Result<bool, DatabaseError> {
+    let on: Vec<bool> = rows(
+        conn,
+        "video_metadata_settings",
+        "SELECT tvmaze FROM video_metadata_settings",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(on.first().copied().unwrap_or(false))
+}
+
+pub fn set_asks_tvmaze(conn: &Connection, on: bool) -> Result<(), DatabaseError> {
+    change(
+        conn,
+        "video_metadata_settings",
+        "INSERT INTO video_metadata_settings (id, language, tvmaze) VALUES (1, ?1, ?2) \
+         ON CONFLICT (id) DO UPDATE SET tvmaze = excluded.tvmaze",
+        params![Language::english().as_str(), on],
+    )?;
+    Ok(())
+}
+
+/// The sources that may be asked now, in the order they are.
+pub fn askable(conn: &Connection) -> Result<Vec<Source>, DatabaseError> {
+    let has_key = sealed_tmdb_key(conn)?.is_some();
+    let asks_tvmaze = asks_tvmaze(conn)?;
+    Ok(Source::ALL
+        .into_iter()
+        .filter(|source| match source {
+            Source::Tmdb => has_key,
+            Source::TvMaze => asks_tvmaze,
+        })
+        .collect())
+}
+
+/// The language an admin chose for what a source says; English without a choice.
 pub fn language(conn: &Connection) -> Result<Language, DatabaseError> {
     let stored: Option<String> = conn
         .query_row("SELECT language FROM video_metadata_settings", [], |row| {
@@ -88,26 +135,38 @@ pub fn set_language(conn: &Connection, language: &Language) -> Result<(), Databa
 
 // === Matches =================================================================
 
-/// The TMDB entry a movie or a show is matched to.
+/// The entry a movie or a show is matched to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
     /// `None` for one an admin keeps unmatched.
-    pub tmdb_id: Option<i64>,
+    pub entry: Option<EntryId>,
     pub matched_by: MatchedBy,
     /// The name its files had.
     pub name: String,
+    /// When TMDB, asked first, had no certain entry for a show that is matched to another source's.
+    pub tmdb_asked_at: Option<i64>,
+}
+
+/// The entry a row names in the columns `source` and `entry_id` from `column` on; `None` for one
+/// that is kept unmatched.
+fn entry_at(row: &Row, column: usize) -> rusqlite::Result<Option<EntryId>> {
+    let source = row.get(column)?;
+    let id: Option<i64> = row.get(column + 1)?;
+    Ok(id.map(|id| EntryId { source, id }))
 }
 
 pub fn match_of(conn: &Connection, work: WorkId) -> Result<Option<Match>, DatabaseError> {
     let query = format!(
-        "SELECT tmdb_id, matched_by, matched_name FROM video_metadata WHERE {} = ?1",
+        "SELECT source, entry_id, matched_by, matched_name, tmdb_asked_at FROM video_metadata \
+         WHERE {} = ?1",
         work.column()
     );
     let found = rows(conn, TABLE, &query, [work.row()], |row| {
         Ok(Match {
-            tmdb_id: row.get(0)?,
-            matched_by: row.get(1)?,
-            name: row.get(2)?,
+            entry: entry_at(row, 0)?,
+            matched_by: row.get(2)?,
+            name: row.get(3)?,
+            tmdb_asked_at: row.get(4)?,
         })
     })?;
     Ok(found.into_iter().next())
@@ -124,17 +183,18 @@ pub fn store(
     language: &Language,
     now: i64,
 ) -> Result<(), DatabaseError> {
-    let before = match_of(conn, work)?;
-    if before.is_some_and(|before| before.tmdb_id != Some(details.tmdb_id)) {
+    // Also without one before: it may have expired before its episodes did.
+    let before = match_of(conn, work)?.and_then(|before| before.entry);
+    if before != Some(details.entry) {
         forget_episodes(conn, work)?;
     }
     remove(conn, work)?;
     let query = format!(
-        "INSERT INTO video_metadata ({}, tmdb_id, matched_by, matched_at, matched_name, \
+        "INSERT INTO video_metadata ({}, entry_id, matched_by, matched_at, matched_name, \
          fetched_at, language, imdb_id, tvdb_id, title, original_title, overview, tagline, \
          content_rating, released_on, ended_on, status, rating, votes, studios, poster_path, \
-         backdrop_path) VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-         ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+         backdrop_path, source, tmdb_asked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7, ?8, ?9, \
+         ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         work.column()
     );
     change(
@@ -143,7 +203,7 @@ pub fn store(
         &query,
         params![
             work.row(),
-            details.tmdb_id,
+            details.entry.id,
             matched.matched_by,
             now,
             matched.name,
@@ -163,15 +223,24 @@ pub fn store(
             serde_json::Value::from(details.studios.clone()).to_string(),
             details.poster.as_ref().map(PicturePath::as_str),
             details.backdrop.as_ref().map(PicturePath::as_str),
+            details.entry.source,
+            matched.tmdb_asked_at,
         ],
     )?;
     let metadata_id = conn.last_insert_rowid();
+    // TMDB's names are in the admin's language, others' only in English.
+    let known_genre = match details.entry.source {
+        Source::Tmdb => "UPDATE SET name = excluded.name",
+        Source::TvMaze => "NOTHING",
+    };
     for (position, (id, name)) in details.genres.iter().enumerate() {
         change(
             conn,
             "video_genres",
-            "INSERT INTO video_genres (id, name) VALUES (?1, ?2) \
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+            &format!(
+                "INSERT INTO video_genres (id, name) VALUES (?1, ?2) \
+                 ON CONFLICT (id) DO {known_genre}"
+            ),
             params![id, name],
         )?;
         change(
@@ -185,17 +254,18 @@ pub fn store(
     for (position, credit) in details.credits.iter().enumerate() {
         let portrait = credit.portrait.as_ref().map(PicturePath::as_str);
         // The portrait stays while it is the same picture: the person may be in other titles.
-        change(
+        let person: Vec<i64> = rows(
             conn,
             PEOPLE,
-            "INSERT INTO video_people (id, name, portrait_path) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
+            "INSERT INTO video_people (source, source_id, name, portrait_path) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (source, source_id) DO UPDATE SET name = excluded.name, \
              portrait_image = CASE WHEN portrait_path IS excluded.portrait_path \
              THEN portrait_image END, \
              portrait_fetched_at = CASE WHEN portrait_path IS excluded.portrait_path \
              THEN portrait_fetched_at END, \
-             portrait_path = excluded.portrait_path",
-            params![credit.person_id, credit.name, portrait],
+             portrait_path = excluded.portrait_path RETURNING id",
+            params![details.entry.source, credit.person_id, credit.name, portrait],
+            |row| row.get(0),
         )?;
         change(
             conn,
@@ -205,12 +275,22 @@ pub fn store(
             params![
                 metadata_id,
                 position as i64,
-                credit.person_id,
+                person[0],
                 credit.kind,
                 credit.role
             ],
         )?;
     }
+    Ok(())
+}
+
+/// TMDB, asked at `now`, had no certain entry for `work`, which keeps its match to another source's.
+pub fn tmdb_had_none(conn: &Connection, work: WorkId, now: i64) -> Result<(), DatabaseError> {
+    let query = format!(
+        "UPDATE video_metadata SET tmdb_asked_at = ?2 WHERE {} = ?1",
+        work.column()
+    );
+    change(conn, TABLE, &query, [work.row(), now])?;
     Ok(())
 }
 
@@ -229,14 +309,15 @@ pub fn keep_unmatched(
 ) -> Result<(), DatabaseError> {
     forget(conn, work)?;
     let left_alone = Match {
-        tmdb_id: None,
+        entry: None,
         matched_by: MatchedBy::Admin,
         name: name.to_string(),
+        tmdb_asked_at: None,
     };
     insert_match(conn, work, &left_alone, now)
 }
 
-/// A match of which nothing TMDB says is here.
+/// A match of which nothing its source says is here.
 fn insert_match(
     conn: &Connection,
     work: WorkId,
@@ -244,16 +325,18 @@ fn insert_match(
     now: i64,
 ) -> Result<(), DatabaseError> {
     let query = format!(
-        "INSERT INTO video_metadata ({}, tmdb_id, matched_by, matched_at, matched_name) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO video_metadata ({}, entry_id, matched_by, matched_at, matched_name, source, \
+         tmdb_asked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         work.column()
     );
     let values = params![
         work.row(),
-        matched.tmdb_id,
+        matched.entry.map(|entry| entry.id),
         matched.matched_by,
         now,
-        matched.name
+        matched.name,
+        matched.entry.map_or(Source::Tmdb, |entry| entry.source),
+        matched.tmdb_asked_at,
     ];
     change(conn, TABLE, &query, values)?;
     Ok(())
@@ -290,7 +373,7 @@ fn forget_episodes(conn: &Connection, work: WorkId) -> Result<(), DatabaseError>
 
 // === What a pass has to do ===================================================
 
-/// Over `episodes` and their `details`, `?1` being now: one TMDB may describe by now.
+/// Over `episodes` and their `details`, `?1` being now: one its source may describe by now.
 fn lacking() -> String {
     format!(
         "(details.episode_id IS NULL OR (details.overview IS NULL \
@@ -298,12 +381,17 @@ fn lacking() -> String {
     )
 }
 
+/// The condition on a row of `seasons`: its show is matched to TVmaze, which has one language.
+const SEASON_OF_TVMAZE: &str = "EXISTS (SELECT 1 FROM video_metadata AS of_show \
+    WHERE of_show.show_id = seasons.show_id AND of_show.source = 'tvmaze')";
+
 /// The condition on a row of `seasons`, `?1` being now and `?2` the language: it is to be asked
 /// for.
 fn season_is_due() -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM video_season_metadata AS asked \
-         WHERE asked.season_id = seasons.id AND asked.language = ?2 \
+         WHERE asked.season_id = seasons.id \
+         AND (asked.language = ?2 OR {SEASON_OF_TVMAZE}) \
          AND asked.fetched_at > ?1 - {REFRESHED_AFTER} \
          AND (asked.asked_at > ?1 - {ASKED_AGAIN_AFTER} OR NOT EXISTS \
          (SELECT 1 FROM video_episodes AS episodes LEFT JOIN video_episode_metadata AS details \
@@ -313,36 +401,53 @@ fn season_is_due() -> String {
     )
 }
 
-/// The condition on a row of `known`, `?1` being now and `?2` the language: what TMDB says of it is
-/// here, recent and in the language.
-fn is_current() -> String {
-    format!("COALESCE(known.language = ?2 AND known.fetched_at > ?1 - {REFRESHED_AFTER}, 0)")
+/// The condition on a row of `known`, `?1` being now and `?2` the language: what its source says of
+/// it is here, recent and in the language, unless `in_any_language` holds.
+fn is_current(in_any_language: &str) -> String {
+    format!(
+        "COALESCE((known.language = ?2 OR {in_any_language}) \
+         AND known.fetched_at > ?1 - {REFRESHED_AFTER}, 0)"
+    )
 }
 
-/// What a pass at `now` has to look up: each movie and show in no sensitive library that was never
-/// matched, whose files changed their name since it was matched automatically, of which something
-/// TMDB says is missing, old or in another language than `language`, or that lacks a picture.
-pub fn due(conn: &Connection, language: &Language, now: i64) -> Result<Vec<WorkId>, DatabaseError> {
-    let (current, season_is_due) = (is_current(), season_is_due());
-    let query = |table: &str, column: &str, also: &str| {
+/// The condition on a row of `known` that [`is_current`] takes.
+const WORK_OF_TVMAZE: &str = "known.source = 'tvmaze'";
+
+/// What a pass at `now` has to look up, asking only `askable`: each movie and show in no sensitive
+/// library that was never matched, whose files changed their name since it was matched
+/// automatically, of which something its source says is missing, old or in another language than
+/// `language`, that lacks a picture, or that TMDB is to be asked for again.
+pub fn due(
+    conn: &Connection,
+    language: &Language,
+    askable: &[Source],
+    now: i64,
+) -> Result<Vec<WorkId>, DatabaseError> {
+    let (current, season_is_due) = (is_current(WORK_OF_TVMAZE), season_is_due());
+    // `?3` is whether TMDB may be asked, `?4` whether TVmaze may.
+    let query = |table: &str, column: &str, any: &str, also: &str| {
         format!(
             "SELECT works.id FROM {table} AS works \
              JOIN directories ON directories.id = works.directory_id \
              LEFT JOIN library ON library.id = directories.library_id \
              LEFT JOIN video_metadata AS known ON known.{column} = works.id \
-             WHERE COALESCE(library.is_sensitive, 0) = 0 AND (known.id IS NULL \
-             OR (known.matched_by = 'auto' AND known.matched_name <> {NAME}) \
-             OR (known.tmdb_id IS NOT NULL AND (NOT {current} \
+             WHERE COALESCE(library.is_sensitive, 0) = 0 AND (({any} AND (known.id IS NULL \
+             OR (known.matched_by = 'auto' AND known.matched_name <> {NAME}))) \
+             OR (?3 AND known.source = 'tvmaze' AND known.matched_by = 'auto' \
+             AND COALESCE(known.tmdb_asked_at, 0) <= ?1 - {TMDB_ASKED_AGAIN_AFTER}) \
+             OR (known.entry_id IS NOT NULL \
+             AND CASE known.source WHEN 'tmdb' THEN ?3 ELSE ?4 END AND (NOT {current} \
              OR (works.poster_image IS NULL AND known.poster_image IS NULL \
              AND known.poster_path IS NOT NULL) \
              OR (works.backdrop_image IS NULL AND known.backdrop_image IS NULL \
              AND known.backdrop_path IS NOT NULL) {also}))) ORDER BY works.id"
         )
     };
-    let movies = query("video_movies", "movie_id", "");
+    let movies = query("video_movies", "movie_id", "?3", "");
     let shows = query(
         "video_shows",
         "show_id",
+        "(?3 OR ?4)",
         &format!(
             "OR EXISTS (SELECT 1 FROM video_seasons AS seasons \
              WHERE seasons.show_id = works.id AND {season_is_due}) \
@@ -357,7 +462,8 @@ pub fn due(conn: &Connection, language: &Language, now: i64) -> Result<Vec<WorkI
              AND details.still_image IS NULL AND details.still_path IS NOT NULL)"
         ),
     );
-    let values = params![now, language.as_str()];
+    let [tmdb, tvmaze] = Source::ALL.map(|source| askable.contains(&source));
+    let values = params![now, language.as_str(), tmdb, tvmaze];
     let mut due = rows(conn, "video_movies", &movies, values, |row| {
         row.get(0).map(WorkId::Movie)
     })?;
@@ -367,7 +473,7 @@ pub fn due(conn: &Connection, language: &Language, now: i64) -> Result<Vec<WorkI
     Ok(due)
 }
 
-/// Whether what TMDB says of `work` itself is here, recent and in `language` at `now`.
+/// Whether what its source says of `work` itself is here, recent and in `language` at `now`.
 pub fn is_current_at(
     conn: &Connection,
     work: WorkId,
@@ -376,7 +482,7 @@ pub fn is_current_at(
 ) -> Result<bool, DatabaseError> {
     let query = format!(
         "SELECT {} FROM video_metadata AS known WHERE known.{} = ?3",
-        is_current(),
+        is_current(WORK_OF_TVMAZE),
         work.column()
     );
     let values = params![now, language.as_str(), work.row()];
@@ -384,13 +490,13 @@ pub fn is_current_at(
     Ok(found.first().copied().unwrap_or(false))
 }
 
-/// A season to ask TMDB for.
+/// A season to ask a source for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueSeason {
     pub id: i64,
     pub number: i64,
     /// Everything known of it is old, in another language, or not there yet: all is replaced. Else
-    /// only what TMDB says of its `episodes` is.
+    /// only what is said of its `episodes` is.
     pub whole: bool,
     pub episodes: Vec<DueEpisode>,
 }
@@ -403,7 +509,7 @@ pub struct DueEpisode {
     pub aired_on: Option<String>,
 }
 
-/// The seasons of the show `show_id` to ask TMDB for at `now`.
+/// The seasons of the show `show_id` to ask its source for at `now`.
 pub fn due_seasons(
     conn: &Connection,
     show_id: i64,
@@ -414,7 +520,7 @@ pub fn due_seasons(
         "SELECT seasons.id, seasons.number, NOT EXISTS (SELECT 1 \
          FROM video_season_metadata AS known WHERE known.season_id = seasons.id AND {}) \
          FROM video_seasons AS seasons WHERE seasons.show_id = ?3 AND {} ORDER BY seasons.number",
-        is_current(),
+        is_current(SEASON_OF_TVMAZE),
         season_is_due()
     );
     let values = params![now, language.as_str(), show_id];
@@ -447,7 +553,7 @@ pub fn due_seasons(
         .collect()
 }
 
-/// Stores what TMDB said of `season` in `language` at `now`: of the season itself when it is
+/// Stores what a source said of `season` in `language` at `now`: of the season itself when it is
 /// asked for whole, and of each of `episodes`, by its row; what a scan deleted meanwhile is left
 /// out. Meant for one transaction.
 pub fn store_season(
@@ -534,7 +640,7 @@ pub fn store_season(
 
 // === Pictures ================================================================
 
-/// A row's picture at TMDB.
+/// A row's picture at its source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureSlot {
     WorkPoster(WorkId),
@@ -567,8 +673,8 @@ impl PictureSlot {
     }
 }
 
-/// The file in the cover folder that is shown for `slot`: the picture beside the files, else
-/// TMDB's.
+/// The file in the cover folder that is shown for `slot`: the picture beside the files, else its
+/// source's.
 pub fn shown_picture(
     conn: &Connection,
     slot: PictureSlot,
@@ -591,7 +697,7 @@ pub fn shown_picture(
 /// A picture to fetch.
 pub type Wanted = (PictureSlot, PicturePath);
 
-/// The pictures TMDB has of `work`, its seasons and its episodes that aren't here yet and that no
+/// The pictures its source has of `work`, its seasons and its episodes that aren't here yet and that no
 /// picture beside the files stands for.
 pub fn missing_pictures(conn: &Connection, work: WorkId) -> Result<Vec<Wanted>, DatabaseError> {
     let mut wanted = Vec::new();
@@ -661,7 +767,7 @@ fn wanted_by(
     params: impl Params,
     slot: impl Fn(i64) -> PictureSlot,
 ) -> Result<Vec<Wanted>, DatabaseError> {
-    let found: Vec<(i64, String)> = rows(conn, "video's pictures at TMDB", query, params, |row| {
+    let found: Vec<(i64, String)> = rows(conn, "video's pictures online", query, params, |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?;
     Ok(found
@@ -671,7 +777,7 @@ fn wanted_by(
 }
 
 /// Names `image`, written to the cover folder at `now`, as the picture of `slot` that lies at
-/// `path`; `false` when the row is gone or has another picture by now. The file is one of TMDB's
+/// `path`; `false` when the row is gone or has another picture by now. The file is a fetched one
 /// either way, which [`unnamed_pictures`] finds again.
 pub fn name_picture(
     conn: &Connection,
@@ -709,11 +815,11 @@ pub fn name_picture(
     Ok(named? > 0)
 }
 
-/// Every cover file that is a picture of TMDB's.
+/// Every cover file that is a source's picture.
 pub fn picture_names(conn: &Connection) -> Result<HashSet<String>, DatabaseError> {
     let names = rows(
         conn,
-        "video's pictures from TMDB",
+        "video's fetched pictures",
         "SELECT poster_image AS name FROM video_metadata WHERE name IS NOT NULL \
          UNION SELECT backdrop_image AS name FROM video_metadata WHERE name IS NOT NULL \
          UNION SELECT poster_image AS name FROM video_season_metadata WHERE name IS NOT NULL \
@@ -765,20 +871,28 @@ pub fn expire(conn: &Connection, now: i64) -> Result<(), DatabaseError> {
     change(
         conn,
         EPISODES,
-        "DELETE FROM video_episode_metadata WHERE fetched_at <= ?1",
+        "DELETE FROM video_episode_metadata WHERE fetched_at <= ?1 AND episode_id NOT IN \
+         (SELECT episodes.id FROM video_metadata AS known \
+         JOIN video_seasons AS seasons ON seasons.show_id = known.show_id \
+         JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
+         WHERE known.source <> 'tmdb')",
         [oldest],
     )?;
     change(
         conn,
         SEASONS,
-        "DELETE FROM video_season_metadata WHERE fetched_at <= ?1",
+        "DELETE FROM video_season_metadata WHERE fetched_at <= ?1 AND season_id NOT IN \
+         (SELECT seasons.id FROM video_metadata AS known \
+         JOIN video_seasons AS seasons ON seasons.show_id = known.show_id \
+         WHERE known.source <> 'tmdb')",
         [oldest],
     )?;
     let by_admin = rows(
         conn,
         TABLE,
-        "SELECT movie_id, show_id, tmdb_id, matched_by, matched_name FROM video_metadata \
-         WHERE fetched_at <= ?1 AND matched_by = 'admin'",
+        "SELECT movie_id, show_id, source, entry_id, matched_by, matched_name, tmdb_asked_at \
+         FROM video_metadata \
+         WHERE fetched_at <= ?1 AND source = 'tmdb' AND matched_by = 'admin'",
         [oldest],
         |row| {
             let work = match row.get(0)? {
@@ -786,9 +900,10 @@ pub fn expire(conn: &Connection, now: i64) -> Result<(), DatabaseError> {
                 None => WorkId::Show(row.get(1)?),
             };
             let matched = Match {
-                tmdb_id: row.get(2)?,
-                matched_by: row.get(3)?,
-                name: row.get(4)?,
+                entry: entry_at(row, 2)?,
+                matched_by: row.get(4)?,
+                name: row.get(5)?,
+                tmdb_asked_at: row.get(6)?,
             };
             Ok((work, matched))
         },
@@ -796,7 +911,7 @@ pub fn expire(conn: &Connection, now: i64) -> Result<(), DatabaseError> {
     change(
         conn,
         TABLE,
-        "DELETE FROM video_metadata WHERE fetched_at <= ?1",
+        "DELETE FROM video_metadata WHERE fetched_at <= ?1 AND source = 'tmdb'",
         [oldest],
     )?;
     for (work, matched) in by_admin {
@@ -806,7 +921,7 @@ pub fn expire(conn: &Connection, now: i64) -> Result<(), DatabaseError> {
         conn,
         PEOPLE,
         "UPDATE video_people SET portrait_image = NULL, portrait_fetched_at = NULL \
-         WHERE portrait_fetched_at <= ?1",
+         WHERE portrait_fetched_at <= ?1 AND source = 'tmdb'",
         [now - REFRESHED_AFTER],
     )?;
     Ok(())
@@ -833,7 +948,7 @@ pub fn remove_unused(conn: &Connection) -> Result<(), DatabaseError> {
 
 // === What an admin is shown ==================================================
 
-/// A movie or a show without an entry at TMDB.
+/// A movie or a show without an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmatched {
     pub work: WorkId,
@@ -861,7 +976,7 @@ pub fn unmatched(conn: &Connection) -> Result<Vec<Unmatched>, DatabaseError> {
              JOIN directories ON directories.id = works.directory_id \
              LEFT JOIN library ON library.id = directories.library_id \
              LEFT JOIN video_metadata AS known ON known.{column} = works.id \
-             WHERE COALESCE(library.is_sensitive, 0) = 0 AND known.tmdb_id IS NULL \
+             WHERE COALESCE(library.is_sensitive, 0) = 0 AND known.entry_id IS NULL \
              ORDER BY works.match_key, works.id"
         );
         found.extend(rows(conn, table, &query, [], |row| {
@@ -890,7 +1005,7 @@ mod tests {
             episode, library_with_directory, movie, season, show, video_connection, video_modules,
         },
         video_models::{CreditKind, Episode, Movie, Show},
-        video_module::migrations_before_metadata,
+        video_module::{migrations_before_metadata, migrations_before_sources},
     };
     use bookserver_core::{
         database_related_scripts::migrations::{self, Migration},
@@ -915,9 +1030,10 @@ mod tests {
 
     fn auto(name: &str) -> Match {
         Match {
-            tmdb_id: None,
+            entry: None,
             matched_by: MatchedBy::Auto,
             name: name.to_string(),
+            tmdb_asked_at: None,
         }
     }
 
@@ -941,8 +1057,8 @@ mod tests {
         db_video_search::hits::<T>(conn, user, &format!("\"{word}\""), 10).unwrap()
     }
 
-    /// Video as it was before it knew TMDB.
-    struct EarlierVideo;
+    /// Video as it was with these migrations alone.
+    struct EarlierVideo(&'static [Migration]);
 
     impl Module for EarlierVideo {
         fn id(&self) -> ModuleId {
@@ -954,13 +1070,163 @@ mod tests {
         }
 
         fn migrations(&self) -> &'static [Migration] {
-            migrations_before_metadata()
+            self.0
+        }
+    }
+
+    fn before(migrations: &'static [Migration]) -> Connection {
+        migrated_with(&Modules::new(vec![Arc::new(EarlierVideo(migrations))]).unwrap())
+    }
+
+    #[test]
+    fn a_database_filled_by_tmdb_alone_keeps_all_of_it() {
+        let mut conn = before(migrations_before_sources());
+        let user = insert_user(&conn, "alice");
+        let (_, films) = library_with_directory(&conn, "Films", "movies", "/films");
+        let (_, shows) = library_with_directory(&conn, "Shows", "shows", "/shows");
+        let film = movie(&conn, films, "Hitze", Some(1995));
+        let left_alone = movie(&conn, films, "Home video", None);
+        let series = show(&conn, shows, "Ordner", None);
+        conn.execute_batch(&format!(
+            "INSERT INTO video_metadata (movie_id, tmdb_id, matched_by, matched_at, matched_name, \
+             fetched_at, language, title) VALUES ({film}, 949, 'admin', 1, 'x', 1, 'de', 'Heat'); \
+             INSERT INTO video_people (id, name, portrait_path, portrait_image, \
+             portrait_fetched_at) VALUES (1158, 'Al Pacino', '/a.jpg', 'a.jpg', 5); \
+             INSERT INTO video_credits VALUES (1, 0, 1158, 'actor', 'Vincent'); \
+             INSERT INTO video_metadata (movie_id, tmdb_id, matched_by, matched_at, matched_name) \
+             VALUES ({left_alone}, NULL, 'admin', 1, 'x'); \
+             INSERT INTO video_metadata (show_id, tmdb_id, matched_by, matched_at, matched_name, \
+             fetched_at, language, title) VALUES ({series}, 1396, 'auto', 1, 'x', 1, 'de', 'Haus'); \
+             INSERT INTO video_metadata_settings (id, language) VALUES (1, 'de');"
+        ))
+        .unwrap();
+
+        migrations::run(&mut conn, &video_modules()).unwrap();
+
+        let entry = |work| match_of(&conn, work).unwrap().unwrap().entry;
+        assert_eq!(entry(WorkId::Movie(film)), Some(EntryId::tmdb(949)));
+        assert_eq!(entry(WorkId::Movie(left_alone)), None);
+        assert_eq!(entry(WorkId::Show(series)), Some(EntryId::tmdb(1396)));
+        assert_eq!(language(&conn).unwrap().as_str(), "de");
+        assert!(
+            !asks_tvmaze(&conn).unwrap(),
+            "off until an admin asks for it"
+        );
+        assert_eq!(portrait(&conn, 1158).unwrap().as_deref(), Some("a.jpg"));
+        assert_eq!(hits::<Movie>(&conn, user, "heat"), [film]);
+        assert_eq!(hits::<Show>(&conn, user, "haus"), [series]);
+        // The person is still the same one to what TMDB says next.
+        let mut known = details(949, "Heat", "Heat");
+        known.credits[0].person_id = 1158;
+        known.credits[0].portrait = Some(path("/a.jpg"));
+        stored(&conn, WorkId::Movie(film), &known);
+        assert_eq!(count(&conn, PEOPLE), 1);
+        assert_eq!(portrait(&conn, 1158).unwrap().as_deref(), Some("a.jpg"));
+    }
+
+    /// As [`details`], said by TVmaze.
+    fn tvmazes(id: i64, title: &str) -> Details {
+        Details {
+            entry: EntryId::tvmaze(id),
+            ..details(id, title, title)
+        }
+    }
+
+    #[test]
+    fn one_number_at_two_sources_is_two_people_and_two_entries() {
+        let conn = video_connection();
+        let (_, shows) = library_with_directory(&conn, "Shows", "shows", "/shows");
+        let one = WorkId::Show(show(&conn, shows, "One", None));
+        let two = WorkId::Show(show(&conn, shows, "Two", None));
+        stored(&conn, one, &details(5, "One", "One"));
+        let mut other = tvmazes(5, "Two");
+        other.credits[0].name = "Bob".to_string();
+        other.genres = vec![(18, "Not TMDB's name".to_string())];
+        stored(&conn, two, &other);
+
+        let names: Vec<String> = rows(
+            &conn,
+            PEOPLE,
+            "SELECT people.name FROM video_credits AS credits \
+             JOIN video_people AS people ON people.id = credits.person_id \
+             ORDER BY credits.metadata_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(names, ["Ann", "Bob"]);
+        let genre = "SELECT name FROM video_genres WHERE id = 18";
+        let named = || conn.query_row(genre, [], |row| row.get::<_, String>(0));
+        assert_eq!(named().unwrap(), "Drama");
+
+        // The same number elsewhere is another entry, whose seasons are others.
+        let WorkId::Show(series) = one else { panic!() };
+        season(&conn, series, 1);
+        let english = Language::english();
+        let due = due_seasons(&conn, series, &english, 1_000).unwrap();
+        store_season(
+            &conn,
+            &due[0],
+            &SeasonDetails::default(),
+            &[],
+            &english,
+            1_000,
+        )
+        .unwrap();
+        stored(&conn, one, &tvmazes(5, "One"));
+        assert_eq!(count(&conn, SEASONS), 0);
+    }
+
+    #[test]
+    fn tvmaze_has_no_movies() {
+        let conn = video_connection();
+        let (_, films) = library_with_directory(&conn, "Films", "movies", "/films");
+        let film = WorkId::Movie(movie(&conn, films, "Film", None));
+        let refused = store(
+            &conn,
+            film,
+            &tvmazes(1, "Film"),
+            &auto("x"),
+            &Language::english(),
+            1,
+        );
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn a_language_asks_only_tmdb_again() {
+        let conn = video_connection();
+        let (_, shows) = library_with_directory(&conn, "Shows", "shows", "/shows");
+        let (one, two) = (
+            show(&conn, shows, "One", None),
+            show(&conn, shows, "Two", None),
+        );
+        let (english, german) = (Language::english(), Language::parse("de").unwrap());
+        for (series, known) in [(one, details(1, "One", "One")), (two, tvmazes(2, "Two"))] {
+            season(&conn, series, 1);
+            stored(&conn, WorkId::Show(series), &known);
+            let due = due_seasons(&conn, series, &english, 1_000).unwrap();
+            store_season(
+                &conn,
+                &due[0],
+                &SeasonDetails::default(),
+                &[],
+                &english,
+                1_000,
+            )
+            .unwrap();
+        }
+        for (series, is_due) in [(one, true), (two, false)] {
+            let work = WorkId::Show(series);
+            assert_eq!(!is_current_at(&conn, work, &german, 2_000).unwrap(), is_due);
+            let seasons = due_seasons(&conn, series, &german, 2_000).unwrap();
+            assert_eq!(!seasons.is_empty(), is_due);
         }
     }
 
     #[test]
     fn a_filled_database_gains_the_metadata_and_its_titles_are_still_found() {
-        let mut conn = migrated_with(&Modules::new(vec![Arc::new(EarlierVideo)]).unwrap());
+        let mut conn = before(migrations_before_metadata());
         let user = insert_user(&conn, "alice");
         let (_, films) = library_with_directory(&conn, "Films", "movies", "/films");
         let film = movie(&conn, films, "Hitze", Some(1995));

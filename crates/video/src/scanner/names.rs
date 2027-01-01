@@ -140,13 +140,14 @@ pub fn movie(relative: &Path, latest_year: i64) -> MovieName {
         // A file with a year of its own in a folder of another is one movie of several in it.
         .filter(|folder| file.work.year.is_none() || file.work.year == folder.year);
     let Some(folder) = folder else {
+        let version = file.version(None);
         return MovieName {
-            version: file.version(None),
-            movie: file.work,
+            version,
+            movie: file.named_alone(),
         };
     };
     MovieName {
-        version: file.version(Some(&folder.title)),
+        version: file.version(Some(&folder)),
         movie: WorkName {
             tmdb_id: folder.tmdb_id.or(file.work.tmdb_id),
             tvdb_id: folder.tvdb_id.or(file.work.tvdb_id),
@@ -162,18 +163,27 @@ struct Parsed {
     edition: Option<String>,
     /// What follows the title and the year.
     rest: String,
+    /// The title and year of a name like `Heat.1995`, which nothing says more surely. With a space
+    /// before it the year stays in the title, as in "Wonder Woman 1984".
+    ends_in_year: Option<(String, i64)>,
 }
 
 impl Parsed {
     fn of(name: &str, latest_year: i64) -> Parsed {
+        Parsed::of_spaced(&spaced(name), name.contains(' '), latest_year)
+    }
+
+    /// `name`, given [`spaced`], `had_spaces` telling whether it had any of its own.
+    fn of_spaced(name: &str, had_spaces: bool, latest_year: i64) -> Parsed {
         static IDS: LazyLock<Regex> = LazyLock::new(|| {
             regex(r"[{\[](?:(tmdb|tvdb|imdb)(?:id)?[-=]([a-z0-9]+)|edition-([^{}\[\]]+))[}\]]")
         });
 
-        let name = spaced(name);
+        static LAST: LazyLock<Regex> = LazyLock::new(|| regex(r"^(.+) (\d{4}) *$"));
+
         let mut work = WorkName::default();
         let mut edition = None;
-        for found in IDS.captures_iter(&name) {
+        for found in IDS.captures_iter(name) {
             let id = found.get(2).map(|id| id.as_str());
             let number = id.and_then(|id| id.parse().ok()).filter(|id: &i64| *id > 0);
             match found.get(1).map(|of| of.as_str().to_lowercase()).as_deref() {
@@ -187,7 +197,7 @@ impl Parsed {
                 }
             }
         }
-        let name = IDS.replace_all(&name, " ");
+        let name = IDS.replace_all(name, " ");
         let name = without_group(&name);
 
         let year = year_in(name, latest_year);
@@ -201,17 +211,43 @@ impl Parsed {
         if work.title.is_empty() {
             work.title = title_of(name);
         }
+        let last = LAST
+            .captures(name)
+            .filter(|_| !had_spaces && year.is_none() && rest.is_empty());
+        let ends_in_year = last.and_then(|found| {
+            let year = number(found.get(2)?).filter(|year| is_year(*year, latest_year))?;
+            let title = title_of(found.get(1)?.as_str());
+            (!title.is_empty()).then_some((title, year))
+        });
         Parsed {
             work,
             edition,
             rest: rest.to_string(),
+            ends_in_year,
         }
     }
 
-    /// What tells the file apart from others of its movie: its edition and what follows the title,
-    /// which is the folder's, `of_folder`, when that named the movie.
-    fn version(&self, of_folder: Option<&str>) -> Option<String> {
-        let after_title = of_folder.and_then(|title| after_title(&self.work.title, title));
+    /// The movie or show, when no other name says more surely which it is.
+    fn named_alone(self) -> WorkName {
+        match self.ends_in_year {
+            Some((title, year)) => WorkName {
+                title,
+                year: Some(year),
+                ..self.work
+            },
+            None => self.work,
+        }
+    }
+
+    /// What tells the file apart from others of its movie: its edition and what follows the title
+    /// and the year, which are the folder's, `of_folder`, when that named the movie.
+    fn version(&self, of_folder: Option<&WorkName>) -> Option<String> {
+        let after_title = of_folder.and_then(|folder| {
+            let rest = after_title(&self.work.title, &folder.title)?;
+            let year = folder.year.map(|year| year.to_string());
+            year.and_then(|year| after_title(rest.trim_start(), &year))
+                .or(Some(rest))
+        });
         let parts = [
             self.edition.as_deref(),
             after_title,
@@ -228,11 +264,12 @@ impl Parsed {
 /// name doesn't say which episode it is.
 pub fn episode(relative: &Path, latest_year: i64) -> Option<EpisodeName> {
     let folders = folders_of(relative);
-    let stem = spaced(&text(relative.file_stem()));
+    let raw = text(relative.file_stem());
+    let stem = spaced(&raw);
     let stem = without_group(&stem);
     let of_folder = folders
         .first()
-        .map(|folder| show(folder, latest_year))
+        .map(|folder| show(&spaced(folder), folder.contains(' '), latest_year))
         .filter(|show| !show.title.is_empty());
     let title = of_folder.as_ref().map(|show| show.title.as_str());
     let season = folders.iter().rev().find_map(|folder| season_in(folder));
@@ -240,7 +277,8 @@ pub fn episode(relative: &Path, latest_year: i64) -> Option<EpisodeName> {
     let show = match of_folder {
         Some(show) => show,
         None => {
-            Some(show(&stem[..found.start], latest_year)).filter(|show| !show.title.is_empty())?
+            let named = show(&stem[..found.start], raw.contains(' '), latest_year);
+            Some(named).filter(|show| !show.title.is_empty())?
         }
     };
 
@@ -255,17 +293,16 @@ pub fn episode(relative: &Path, latest_year: i64) -> Option<EpisodeName> {
     })
 }
 
-/// The show `name` names; without a title when it names a season alone.
-fn show(name: &str, latest_year: i64) -> WorkName {
-    let name = spaced(name);
-    let Some(season) = SEASON.find(&name) else {
-        return Parsed::of(&name, latest_year).work;
+/// The show `name` names, given [`spaced`]; without a title when it names a season alone.
+fn show(name: &str, had_spaces: bool, latest_year: i64) -> WorkName {
+    let before = match SEASON.find(name) {
+        Some(season) => &name[..season.start()],
+        None => name,
     };
-    let before = &name[..season.start()];
     if title_of(before).is_empty() {
         return WorkName::default();
     }
-    Parsed::of(before, latest_year).work
+    Parsed::of_spaced(before, had_spaces, latest_year).named_alone()
 }
 
 static SEASON: LazyLock<Regex> = LazyLock::new(|| {
@@ -487,7 +524,7 @@ fn year_in(name: &str, latest_year: i64) -> Option<(i64, std::ops::Range<usize>)
     static BARE: LazyLock<Regex> = LazyLock::new(|| regex(r"\b\d{4}\b"));
 
     let accepted = |digits: Match, whole: Match| {
-        let year = number(digits).filter(|year| (1880..=latest_year).contains(year))?;
+        let year = number(digits).filter(|year| is_year(*year, latest_year))?;
         let titled = !title_of(&name[..whole.start()]).is_empty();
         titled.then_some((year, whole.range()))
     };
@@ -500,6 +537,11 @@ fn year_in(name: &str, latest_year: i64) -> Option<(i64, std::ops::Range<usize>)
             .filter_map(|found| accepted(found, found))
             .last()
     })
+}
+
+/// Whether a film can be of `year`.
+fn is_year(year: i64, latest_year: i64) -> bool {
+    (1880..=latest_year).contains(&year)
 }
 
 /// Where what a release group says of a file begins in `name`: its picture's size, its source, its
@@ -720,6 +762,54 @@ mod tests {
     }
 
     #[test]
+    fn a_name_without_spaces_may_end_in_its_year() {
+        assert_movies(&[
+            ("Heat.1995.mp4", "Heat", Some(1995), None),
+            ("Heat_1995.mp4", "Heat", Some(1995), None),
+            ("The.Big.Sleep.1946.mkv", "The Big Sleep", Some(1946), None),
+            ("Crime/Heat.1995.mp4", "Heat", Some(1995), None),
+            (
+                "Heat.1995.{edition-Final}.mkv",
+                "Heat",
+                Some(1995),
+                Some("Final"),
+            ),
+            ("Blade.Runner.2049.mkv", "Blade Runner 2049", None, None),
+            ("Wonder Woman 1984.mkv", "Wonder Woman 1984", None, None),
+            ("Heat 1995.mkv", "Heat 1995", None, None),
+            ("1917.mkv", "1917", None, None),
+            ("Heat.19950.mkv", "Heat 19950", None, None),
+        ]);
+    }
+
+    #[test]
+    fn the_year_of_its_folder_is_no_version() {
+        assert_movies(&[
+            ("Heat (1995)/Heat.1995.mp4", "Heat", Some(1995), None),
+            ("Heat (1995)/Heat 1995.mp4", "Heat", Some(1995), None),
+            (
+                "Heat (1995)/Heat.1995.Extended.mp4",
+                "Heat",
+                Some(1995),
+                Some("Extended"),
+            ),
+            (
+                "Wonder Woman 1984 (2020)/Wonder.Woman.1984.mkv",
+                "Wonder Woman 1984",
+                Some(2020),
+                None,
+            ),
+            ("2012 (2009)/2012.2009.mkv", "2012", Some(2009), None),
+            (
+                "Heat (1995)/Heat 1080.mkv",
+                "Heat",
+                Some(1995),
+                Some("1080"),
+            ),
+        ]);
+    }
+
+    #[test]
     fn versions_of_a_movie_are_told_apart() {
         assert_movies(&[
             (
@@ -910,6 +1000,55 @@ mod tests {
             "Lost - 04.mkv",
         ] {
             assert_eq!(episode_at(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_show_named_without_spaces_may_end_in_its_year() {
+        for (path, title, year) in [
+            (
+                "Battlestar.Galactica.2003.S01E01.mkv",
+                "Battlestar Galactica",
+                Some(2003),
+            ),
+            (
+                "Battlestar_Galactica_2003_S01E01_1080p.mkv",
+                "Battlestar Galactica",
+                Some(2003),
+            ),
+            (
+                "Battlestar.Galactica.2003.S01.1080p/Battlestar.Galactica.2003.S01E01.mkv",
+                "Battlestar Galactica",
+                Some(2003),
+            ),
+            (
+                "Battlestar.Galactica.2003/Season 1/S01E01.mkv",
+                "Battlestar Galactica",
+                Some(2003),
+            ),
+            // A folder's name goes before the file's.
+            (
+                "Galactica (2004)/Battlestar.Galactica.2003.S01E01.mkv",
+                "Galactica",
+                Some(2004),
+            ),
+            (
+                "Battlestar Galactica 2003 S01E01.mkv",
+                "Battlestar Galactica 2003",
+                None,
+            ),
+            ("Show.2077.S01E01.mkv", "Show 2077", None),
+            ("1899.S01E01.mkv", "1899", None),
+            ("1923.S01E01.mkv", "1923", None),
+        ] {
+            let named = episode(Path::new(path), LATEST).unwrap();
+            assert_eq!(
+                (named.show.title.as_str(), named.show.year),
+                (title, year),
+                "{path}"
+            );
+            assert_eq!(named.season, 1, "{path}");
+            assert_eq!(named.episodes, Episodes::Numbers(vec![1]), "{path}");
         }
     }
 

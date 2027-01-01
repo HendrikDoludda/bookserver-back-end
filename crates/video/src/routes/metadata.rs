@@ -1,23 +1,25 @@
-//! What an admin does about TMDB: finding a movie's or a show's entry, choosing and forgetting it,
-//! the titles without one, the bulk pass and the language.
+//! What an admin does about the sources of details: finding a movie's or a show's entry, choosing
+//! and forgetting it, the titles without one, the bulk pass and the settings.
 
 use std::{sync::Arc, time::SystemTime};
 
 use crate::{
     data_models::metadata_model::{
-        Candidate, CandidateQuery, Candidates, MetadataSettings, PassStatus, TitleKind,
-        UnmatchedTitle,
+        Candidate, CandidateQuery, Candidates, ChangedSettings, ChosenEntry, MetadataSettings,
+        PassStatus, TitleKind, UnmatchedTitle,
     },
     database_related_scripts::db_video_metadata,
     metadata::{
         bulk_pass,
         clear::{clear, ClearedWork},
+        described::{EntryId, Hits, PicturePath},
         look_up::LookUp,
         pictures,
-        tmdb::{Hits, Language},
+        tmdb::Language,
         VideoMetadata, WorkId,
     },
     video_errors::VideoMetadataError,
+    video_models::Source,
 };
 use bookserver_core::{
     db::{convert_system_time_to_unix_time, Database},
@@ -30,7 +32,7 @@ use bookserver_core::{
 /// The most characters an admin's search holds.
 const MAX_QUERY_CHARS: usize = 200;
 
-/// What every request about TMDB works with.
+/// What every request about the sources works with.
 pub struct Desk {
     pub db: Arc<Database>,
     pub covers: Covers,
@@ -44,6 +46,7 @@ impl Desk {
             db: Arc::clone(&self.db),
             covers: self.covers.clone(),
             tmdb: self.metadata.tmdb.clone(),
+            tvmaze: self.metadata.tvmaze.clone(),
             caller: Caller::Admin,
         }
     }
@@ -54,17 +57,30 @@ impl Desk {
             .await
     }
 
-    /// The entries TMDB finds for `work`, best first: for the words of `asked`, else for the title
-    /// and year of its files, and for the title alone when that finds nothing. 404 `not_found` for
-    /// an unknown one, 409 `sensitive_library` in a sensitive library and `provider_key_missing`
-    /// without a key, 400 `invalid_query` for words of no or more than 200 characters once trimmed.
+    /// `work`, cleared to be looked up at `source`.
+    async fn cleared_for(&self, work: WorkId, source: Source) -> Result<ClearedWork, AppErrors> {
+        if matches!((work, source), (WorkId::Movie(_), Source::TvMaze)) {
+            return Err(AppErrors::InvalidRequest);
+        }
+        let cleared = self.cleared(work).await?;
+        cleared.check(source)?;
+        Ok(cleared)
+    }
+
+    /// The entries the source `asked` names, TMDB without one, finds for `work`, best first: for its
+    /// words, else for the title and year of the files, and for the title alone when that finds
+    /// nothing. 404 `not_found` for an unknown one, 409 `sensitive_library` in a sensitive library,
+    /// `provider_key_missing` without TMDB's key and `provider_switched_off` while TVmaze is off,
+    /// 400 `invalid_request` for a movie at TVmaze and `invalid_query` for words of no or more than
+    /// 200 characters once trimmed.
     pub async fn candidates(
         &self,
         work: WorkId,
         asked: CandidateQuery,
         now: SystemTime,
     ) -> Result<Candidates, AppErrors> {
-        let work = self.cleared(work).await?;
+        let source = asked.source.unwrap_or(Source::Tmdb);
+        let work = self.cleared_for(work, source).await?;
         let words = asked.query.as_deref().map(str::trim);
         let (query, year) = match words {
             Some(words) if words.is_empty() || words.chars().count() > MAX_QUERY_CHARS => {
@@ -73,19 +89,24 @@ impl Desk {
             Some(words) => (words, None),
             None => (work.title(), work.year()),
         };
-        let mut found = self.search(&work, query, year, now).await?;
+        let mut found = self.search(&work, source, query, year, now).await?;
         if found.hits.is_empty() && year.is_some() {
-            found = self.search(&work, query, None, now).await?;
+            found = self.search(&work, source, query, None, now).await?;
         }
-        let tmdb = &self.metadata.tmdb;
+        let thumbnail = |poster: &PicturePath| match source {
+            Source::Tmdb => self.metadata.tmdb.thumbnail(poster),
+            Source::TvMaze => self.metadata.tvmaze.thumbnail(poster),
+        };
         Ok(Candidates {
             query: query.to_string(),
             candidates: found
                 .hits
                 .into_iter()
                 .map(|hit| Candidate {
-                    poster_url: hit.poster.as_ref().map(|poster| tmdb.thumbnail(poster)),
-                    tmdb_id: hit.tmdb_id,
+                    poster_url: hit.poster.as_ref().map(thumbnail),
+                    source,
+                    entry_id: hit.id,
+                    tmdb_id: (source == Source::Tmdb).then_some(hit.id),
                     title: hit.title,
                     original_title: hit.original_title,
                     year: hit.year,
@@ -95,49 +116,50 @@ impl Desk {
         })
     }
 
+    /// Only TMDB can be asked for the shows of one `year`; TVmaze's hits say theirs.
     async fn search(
         &self,
         work: &ClearedWork,
+        source: Source,
         query: &str,
         year: Option<i64>,
         now: SystemTime,
     ) -> Result<Hits, AppErrors> {
-        let language = work.language();
-        self.metadata
-            .tmdb
-            .search(
-                &self.db,
-                work,
-                query,
-                year,
-                language,
-                Caller::Admin,
-                Kept::Use,
-                now,
-            )
-            .await
+        let (db, caller) = (&self.db, Caller::Admin);
+        match source {
+            Source::Tmdb => {
+                let (tmdb, language) = (&self.metadata.tmdb, work.language());
+                tmdb.search(db, work, query, year, language, caller, Kept::Use, now)
+                    .await
+            }
+            Source::TvMaze => {
+                let tvmaze = &self.metadata.tvmaze;
+                tvmaze.search(db, work, query, caller, now).await
+            }
+        }
     }
 
-    /// Matches `work` to TMDB's entry `tmdb_id` in place of any match before: what TMDB says of
+    /// Matches `work` to the entry `chosen` in place of any match before: what its source says of
     /// the title and its poster are here when it returns, its seasons and portraits follow in the
-    /// background. 404 `candidate_not_found` for an entry TMDB doesn't have, otherwise as
+    /// background. 404 `candidate_not_found` for an entry the source doesn't have, otherwise as
     /// [`Desk::candidates`] refuses.
     pub async fn choose(
         &self,
         work: WorkId,
-        tmdb_id: i64,
+        chosen: ChosenEntry,
         now: SystemTime,
     ) -> Result<(), AppErrors> {
-        let cleared = self.cleared(work).await?;
+        let entry: EntryId = chosen.entry().ok_or(AppErrors::InvalidRequest)?;
+        let cleared = self.cleared_for(work, entry.source).await?;
         let look_up = self.look_up();
-        look_up.choose(&cleared, tmdb_id, now).await?;
+        look_up.choose(&cleared, entry, now).await?;
         look_up.fetch_missing_of_title(work, now).await?;
-        tracing::info!("{work:?} was matched by an admin to TMDB's entry {tmdb_id}");
+        tracing::info!("{work:?} was matched by an admin to {entry}");
         self.queue_pass().await;
         Ok(())
     }
 
-    /// Forgets `work`'s match and all TMDB said of it, and keeps every pass from looking it up
+    /// Forgets `work`'s match and all its source said of it, and keeps every pass from looking it up
     /// again; 404 `not_found` for an unknown one.
     pub async fn forget(&self, work: WorkId, now: SystemTime) -> Result<(), AppErrors> {
         let at = convert_system_time_to_unix_time(now);
@@ -151,7 +173,7 @@ impl Desk {
     }
 
     /// Starts a pass, and answers the status that shows it running; 409 `provider_key_missing`
-    /// without a key, `metadata_scan_in_progress` while one runs.
+    /// while no source may be asked, `metadata_scan_in_progress` while one runs.
     pub async fn scan(&self) -> Result<PassStatus, AppErrors> {
         bulk_pass::start(&self.metadata, &self.db, &self.covers, &self.modules).await
     }
@@ -160,28 +182,36 @@ impl Desk {
         bulk_pass::queue(&self.metadata, &self.db, &self.covers, &self.modules).await;
     }
 
-    /// Has TMDB asked in `settings`' language from now on, and all fetched again in it; 400
-    /// `invalid_request` for what names no language.
+    /// Has TMDB asked in the language of `changed` from now on, all fetched again in it, and TVmaze
+    /// asked or not; 400 `invalid_request` for what names no language.
     pub async fn change_settings(
         &self,
-        settings: MetadataSettings,
+        changed: ChangedSettings,
     ) -> Result<MetadataSettings, AppErrors> {
-        let language = Language::parse(&settings.language).ok_or(AppErrors::InvalidRequest)?;
+        let language = Language::parse(&changed.language).ok_or(AppErrors::InvalidRequest)?;
         Arc::clone(&self.db)
-            .transact(move |conn| Ok(db_video_metadata::set_language(conn, &language)?))
+            .transact(move |conn| {
+                db_video_metadata::set_language(conn, &language)?;
+                if let Some(on) = changed.tvmaze {
+                    db_video_metadata::set_asks_tvmaze(conn, on)?;
+                }
+                Ok(())
+            })
             .await?;
         self.queue_pass().await;
-        Ok(settings)
+        settings(Arc::clone(&self.db)).await
     }
 }
 
 pub async fn settings(db: Arc<Database>) -> Result<MetadataSettings, AppErrors> {
-    let language = db
-        .read(|conn| Ok(db_video_metadata::language(conn)?))
-        .await?;
-    Ok(MetadataSettings {
-        language: language.as_str().to_string(),
+    db.read(|conn| {
+        Ok(MetadataSettings {
+            language: db_video_metadata::language(conn)?.as_str().to_string(),
+            tvmaze: db_video_metadata::asks_tvmaze(conn)?,
+            shows_from: db_video_metadata::askable(conn)?,
+        })
     })
+    .await
 }
 
 /// The movies, then the shows that are matched to no entry, by title; those in a sensitive library

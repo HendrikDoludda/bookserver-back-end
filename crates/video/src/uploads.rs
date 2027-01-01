@@ -612,7 +612,7 @@ mod tests {
             .db
             .setup_new_transaction(|conn| {
                 conn.execute(
-                    "INSERT INTO video_metadata (movie_id, tmdb_id, matched_by, matched_at, \
+                    "INSERT INTO video_metadata (movie_id, entry_id, matched_by, matched_at, \
                      matched_name, title) VALUES (1, 593, 'admin', 1, 'Solaris', 'Solyaris')",
                     [],
                 )

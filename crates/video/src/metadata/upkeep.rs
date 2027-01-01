@@ -1,5 +1,6 @@
 //! The upkeep TMDB's terms demand: nothing it said is kept longer than 6 months. It runs whether
-//! or not video is switched on and a key is set, as the terms ask for neither.
+//! or not video is switched on and a key is set, as the terms ask for neither. What TVmaze said may
+//! stay.
 
 use std::{
     sync::Arc,

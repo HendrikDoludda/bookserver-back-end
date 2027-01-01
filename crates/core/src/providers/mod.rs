@@ -1,13 +1,14 @@
 //! What every module's online lookups share: the HTTP client's rules and each provider's pace
 //! (`http`, `rate_limit`), the contact the providers that ask for one are told (`contact`), the
-//! keys of those that answer only with one (`keys`), their answers kept for 30 days (`cache`), and
-//! the covers they point to (`cover`).
+//! keys of those that answer only with one (`keys`), their answers kept for 30 days (`cache`), the
+//! covers they point to (`cover`), and their texts without markup (`plain_text`).
 
 pub mod cache;
 pub mod contact;
 pub mod cover;
 pub mod http;
 pub mod keys;
+pub mod plain_text;
 pub mod rate_limit;
 
 use std::time::Duration;

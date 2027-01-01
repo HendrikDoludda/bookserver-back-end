@@ -165,6 +165,8 @@
   "@provider_key_refused": "The source answered that the key an admin entered for it is wrong or no longer valid.",
   "provider_rate_limited": "The online source is busy. Wait a moment, then try again.",
   "@provider_rate_limited": "The source allows only so many requests a minute. The app may show how long to wait next to it.",
+  "provider_switched_off": "This online source is switched off. An admin switches it on under Online sources.",
+  "@provider_switched_off": "TVmaze is asked only once an admin switched it on.",
   "provider_unavailable": "The online source can't be reached right now. Try again later.",
   "@provider_unavailable": "It didn't answer in time, or its answer couldn't be read; the details are in the server's log.",
   "report_changed": "The file was changed since you opened it, so your changes weren't saved. Copy what you want to keep, then load the document again.",

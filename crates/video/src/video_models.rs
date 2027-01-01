@@ -1,7 +1,7 @@
 //! Video's rows: movies, shows, seasons, episodes, and the files they play from with their tracks
 //! and chapters.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// What a movie's and a show's row both hold, in a table each.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -294,7 +294,28 @@ pub struct Chapter {
     pub title: Option<String>,
 }
 
-/// Who matched a movie or a show to its TMDB entry.
+/// Where the details of a movie or a show come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Tmdb,
+    /// Shows only, in English only.
+    TvMaze,
+}
+
+impl Source {
+    /// In the order they are asked.
+    pub const ALL: [Source; 2] = [Source::Tmdb, Source::TvMaze];
+
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Source::Tmdb => "tmdb",
+            Source::TvMaze => "tvmaze",
+        }
+    }
+}
+
+/// Who matched a movie or a show to its entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MatchedBy {

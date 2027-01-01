@@ -98,6 +98,7 @@
   "provider_key_missing": "Diese Online-Quelle antwortet nur mit einem Schlüssel, und es ist keiner eingetragen. Ein Admin trägt ihn unter Online-Quellen ein.",
   "provider_key_refused": "Die Online-Quelle hat ihren Schlüssel abgelehnt. Prüfe ihn in deinem Konto dort und gib ihn dann noch einmal ein.",
   "provider_rate_limited": "Die Online-Quelle ist ausgelastet. Warte einen Moment und versuche es dann noch einmal.",
+  "provider_switched_off": "Diese Online-Quelle ist ausgeschaltet. Ein Admin schaltet sie unter Online-Quellen ein.",
   "provider_unavailable": "Die Online-Quelle ist gerade nicht erreichbar. Versuche es später noch einmal.",
   "report_changed": "Die Datei wurde geändert, seit du sie geöffnet hast. Deine Änderungen sind deshalb nicht gespeichert. Kopiere, was du behalten willst, und lade das Dokument neu.",
   "report_full": "Dieser Bericht ist voll: Er fasst 10.000 Zeilen oder etwa zwei Millionen Zeichen.",

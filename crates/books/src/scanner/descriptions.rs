@@ -1,7 +1,7 @@
 //! A book's description as its file states it — an EPUB's `dc:description`, a ComicInfo.xml's
 //! `<Summary>` — tidied for the catalog.
 
-use crate::metadata::plain_text::plain_text;
+use bookserver_core::providers::plain_text::plain_text;
 use bookserver_core::routes::libraries::MAX_DESCRIPTION_CHARS;
 
 /// The description `stated`, as a file wrote it, as plain text — HTML tags and entities gone — cut
