@@ -1,7 +1,10 @@
 //! The tables the providers' shared parts keep: `metadata_cache`, every provider's answers kept so
-//! a lookup isn't sent twice, whose key is two columns (provider and request), and
-//! `metadata_contact`, the one contact an admin set in the app. Both are queried through these
-//! dedicated functions instead of the generic `Extract` / `Update` traits.
+//! a lookup isn't sent twice, whose key is two columns (provider and request), `metadata_contact`,
+//! the one contact an admin set in the app, and `metadata_provider_keys`, the sealed key of each
+//! provider that takes one, keyed by its name. All are queried through these dedicated functions
+//! instead of the generic `Extract` / `Update` traits.
+
+use std::collections::HashSet;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -117,6 +120,71 @@ pub fn forget_contact(conn: &Connection) -> Result<(), DatabaseError> {
         ))
 }
 
+/// Keeps `sealed` as `provider`'s key, set at `now`, in place of any key before.
+pub fn keep_key(
+    conn: &Connection,
+    provider: &str,
+    sealed: &str,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    conn.execute(
+        "INSERT INTO metadata_provider_keys (provider, sealed_key, set_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (provider) DO UPDATE SET \
+         sealed_key = excluded.sealed_key, set_at = excluded.set_at",
+        params![provider, sealed, now],
+    )
+    .map(|_| ())
+    .map_err(logged(
+        "inserting into",
+        "metadata_provider_keys",
+        DatabaseError::InsertionFailure,
+    ))
+}
+
+/// The key stored for `provider`, sealed; `None` when it has none.
+pub fn sealed_key(conn: &Connection, provider: &str) -> Result<Option<String>, DatabaseError> {
+    conn.query_row(
+        "SELECT sealed_key FROM metadata_provider_keys WHERE provider = ?1",
+        [provider],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(logged(
+        "reading",
+        "metadata_provider_keys",
+        DatabaseError::QueryFailure,
+    ))
+}
+
+/// Forgets `provider`'s key, if it has one.
+pub fn forget_key(conn: &Connection, provider: &str) -> Result<(), DatabaseError> {
+    conn.execute(
+        "DELETE FROM metadata_provider_keys WHERE provider = ?1",
+        [provider],
+    )
+    .map(|_| ())
+    .map_err(logged(
+        "deleting from",
+        "metadata_provider_keys",
+        DatabaseError::OperationFailure,
+    ))
+}
+
+/// The name of every provider that has a key.
+pub fn providers_with_keys(conn: &Connection) -> Result<HashSet<String>, DatabaseError> {
+    conn.prepare("SELECT provider FROM metadata_provider_keys")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()
+        })
+        .map_err(logged(
+            "reading",
+            "metadata_provider_keys",
+            DatabaseError::QueryFailure,
+        ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +295,48 @@ mod tests {
         forget_contact(&conn).unwrap();
         forget_contact(&conn).unwrap();
         assert_eq!(stored_contact(&conn).unwrap(), None);
+    }
+
+    #[test]
+    fn a_providers_key_is_kept_replaced_and_forgotten() {
+        let conn = memory_connection();
+        let keys = |conn: &Connection| -> Vec<(String, String, i64)> {
+            conn.prepare(
+                "SELECT provider, sealed_key, set_at FROM metadata_provider_keys ORDER BY provider",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+
+        keep_key(&conn, "metron", "first", NOW).unwrap();
+        keep_key(&conn, "comicvine", "other", NOW).unwrap();
+        keep_key(&conn, "metron", "second", NOW + 1).unwrap();
+        assert_eq!(
+            keys(&conn),
+            [
+                ("comicvine".to_string(), "other".to_string(), NOW),
+                ("metron".to_string(), "second".to_string(), NOW + 1),
+            ]
+        );
+        assert_eq!(
+            providers_with_keys(&conn).unwrap(),
+            HashSet::from(["comicvine".to_string(), "metron".to_string()])
+        );
+
+        assert_eq!(
+            sealed_key(&conn, "metron").unwrap().as_deref(),
+            Some("second")
+        );
+
+        forget_key(&conn, "metron").unwrap();
+        forget_key(&conn, "metron").unwrap();
+        assert_eq!(sealed_key(&conn, "metron").unwrap(), None);
+        assert_eq!(
+            providers_with_keys(&conn).unwrap(),
+            HashSet::from(["comicvine".to_string()])
+        );
     }
 }

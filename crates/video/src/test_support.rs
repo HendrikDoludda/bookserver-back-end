@@ -1,42 +1,53 @@
 //! Video's test fixtures: a schema with video's tables, and rows to put in them.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, SystemTime},
 };
 
-use axum::{body::to_bytes, http::StatusCode, Router};
+use axum::{body::to_bytes, http::StatusCode, response::IntoResponse, Router};
+use image::ImageFormat;
 use rusqlite::{types::ValueRef, Connection};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use crate::{
     database_related_scripts::db_video,
+    metadata::VideoMetadata,
     routes::watch_rooms::WatchRooms,
     scanner::ffprobe::{stand_in, Ffprobe},
     video_models::{Container, Episode, Movie, Season, Show, VideoFile, Work},
     video_module::VideoModule,
 };
 use bookserver_core::{
+    app_state::CoreState,
     data_models::scan_model::{ScanReport, ScanScope},
+    database_related_scripts::db_providers,
     db::Database,
     models::{Directory, LibraryMetadata, LibraryType},
     modules::{Module, ModuleSwitches, Modules},
+    providers::keys::ProviderKey,
     routes::email_helper::Mailer,
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat, scan},
     test_support::{
-        add_session, authorized, insert_user, migrated_with, unix_now, TempDatabase, TempDir,
+        add_session, authorized, encoded_image, insert_user, migrated_with, test_provider_keys,
+        unix_now, ProviderStub, TempDatabase, TempDir,
     },
 };
 
 /// Video alone.
 pub fn video_modules() -> Modules {
-    Modules::new(vec![Arc::new(VideoModule::new(WatchRooms::new()))]).expect("video registers")
+    Modules::new(vec![Arc::new(VideoModule::new(
+        WatchRooms::new(),
+        VideoMetadata::offline(),
+    ))])
+    .expect("video registers")
 }
 
 /// An in-memory database with the core's and video's migrations, foreign keys on.
@@ -198,7 +209,7 @@ impl ScannedFolder {
 
 /// Video alone, its scans reading through `ffprobe`.
 pub fn scanned_by(ffprobe: Ffprobe) -> Modules {
-    let video = VideoModule::new(WatchRooms::new()).with_ffprobe(ffprobe);
+    let video = VideoModule::new(WatchRooms::new(), VideoMetadata::offline()).with_ffprobe(ffprobe);
     Modules::new(vec![Arc::new(video)]).expect("video registers")
 }
 
@@ -240,8 +251,17 @@ fn answer_for(path: &Path) -> Vec<u8> {
 
 /// Video's routes alone, mounted under `/api/v1` as the server mounts them.
 pub fn video_app(temp: &TempDatabase) -> Router {
-    let video = VideoModule::new(WatchRooms::new());
-    Router::new().nest("/api/v1", video.router(&temp.core_state(Mailer::Disabled)))
+    video_app_asking(temp, VideoMetadata::offline())
+}
+
+/// As [`video_app`], looking up through `metadata`.
+pub fn video_app_asking(temp: &TempDatabase, metadata: VideoMetadata) -> Router {
+    let video = VideoModule::new(WatchRooms::new(), metadata);
+    let core = CoreState {
+        modules: video_modules(),
+        ..temp.core_state(Mailer::Disabled)
+    };
+    Router::new().nest("/api/v1", video.router(&core))
 }
 
 /// A user `name` with a live session whose token is their name; answers their id.
@@ -359,4 +379,161 @@ pub fn episodes_file(conn: &Connection, directory: i64, path: &str, episodes: &[
     let id = file(conn, directory, path, None, Some(6_000_000));
     db_video::set_episodes(conn, id, episodes).unwrap();
     id
+}
+
+/// TMDB's stand-in: what it says of each address, by path and — where the language matters — by
+/// `path?language`. Anything else is a 404; every picture is the same small JPEG.
+pub struct TmdbStub {
+    pub stub: ProviderStub,
+    answers: Arc<Mutex<HashMap<String, Value>>>,
+    down: Arc<Mutex<Option<StatusCode>>>,
+}
+
+impl TmdbStub {
+    pub async fn start() -> Self {
+        let answers: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        let down: Arc<Mutex<Option<StatusCode>>> = Arc::default();
+        let (known, refusing) = (Arc::clone(&answers), Arc::clone(&down));
+        let stub = ProviderStub::routing(move |uri| {
+            if let Some(status) = *refusing.lock().unwrap() {
+                return status.into_response();
+            }
+            let address = reqwest::Url::parse(&format!("http://tmdb{uri}")).unwrap();
+            let path = address.path();
+            if path.starts_with("/t/p/") {
+                return encoded_image(ImageFormat::Jpeg, 2, 3).into_response();
+            }
+            let language = address
+                .query_pairs()
+                .find(|(name, _)| name == "language")
+                .map(|(_, language)| format!("{path}?{language}"))
+                .unwrap_or_default();
+            let known = known.lock().unwrap();
+            match known.get(&language).or_else(|| known.get(path)) {
+                Some(answer) => axum::Json(answer.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        })
+        .await;
+        TmdbStub {
+            stub,
+            answers,
+            down,
+        }
+    }
+
+    /// Answers `answer` at `address` from now on.
+    pub fn says(&self, address: &str, answer: Value) -> &Self {
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(address.to_string(), answer);
+        self
+    }
+
+    /// Answers every request `status` from now on; `None` answers as before.
+    pub fn refuse(&self, status: Option<StatusCode>) {
+        *self.down.lock().unwrap() = status;
+    }
+
+    pub fn metadata(&self) -> VideoMetadata {
+        VideoMetadata::at(&self.stub.url, test_provider_keys())
+    }
+
+    /// The paths asked for since this was last called, in order, without their queries.
+    pub fn asked(&self) -> Vec<String> {
+        self.stub
+            .take_seen()
+            .iter()
+            .map(|request| request.uri.split('?').next().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Gives TMDB the key `key`.
+pub fn set_tmdb_key(temp: &TempDatabase, key: &str) {
+    let sealed = test_provider_keys()
+        .seal("tmdb", &ProviderKey::new(key).unwrap())
+        .unwrap();
+    temp.db
+        .setup_new_transaction(|conn| Ok(db_providers::keep_key(conn, "tmdb", &sealed, 1)?))
+        .unwrap();
+}
+
+/// What TMDB answers to a search that finds `hits`, all of it on one page.
+pub fn found(hits: &[Value]) -> Value {
+    json!({ "page": 1, "total_pages": 1, "total_results": hits.len(), "results": hits })
+}
+
+/// A movie as a search finds it.
+pub fn movie_hit(id: i64, title: &str, original: &str, released: &str) -> Value {
+    json!({
+        "id": id, "title": title, "original_title": original, "release_date": released,
+        "overview": "A film.", "poster_path": "/hit.jpg", "popularity": 3.5
+    })
+}
+
+/// What TMDB says of a movie, with all video keeps of it.
+pub fn movie_answer(id: i64, title: &str) -> Value {
+    json!({
+        "id": id, "title": title, "original_title": title, "original_language": "en",
+        "overview": format!("About {title}."), "tagline": "A tagline.",
+        "release_date": "1995-12-15", "status": "Released",
+        "vote_average": 7.9, "vote_count": 7000, "imdb_id": "tt0113277",
+        "poster_path": format!("/poster{id}.jpg"), "backdrop_path": format!("/backdrop{id}.jpg"),
+        "genres": [{ "id": 28, "name": "Action" }, { "id": 80, "name": "Crime" }],
+        "production_companies": [{ "id": 508, "name": "Regency Enterprises" }],
+        "credits": {
+            "cast": [
+                { "id": 380, "name": "Robert De Niro", "character": "Neil", "order": 1,
+                  "profile_path": "/niro.jpg" },
+                { "id": 1158, "name": "Al Pacino", "character": "Vincent", "order": 0,
+                  "profile_path": "/pacino.jpg" }
+            ],
+            "crew": [
+                { "id": 638, "name": "Michael Mann", "job": "Director", "profile_path": null },
+                { "id": 638, "name": "Michael Mann", "job": "Writer", "profile_path": null },
+                { "id": 99, "name": "Someone", "job": "Gaffer", "profile_path": null }
+            ]
+        },
+        "release_dates": { "results": [
+            { "iso_3166_1": "US", "release_dates": [{ "certification": "R" }] },
+            { "iso_3166_1": "DE", "release_dates": [
+                { "certification": "" }, { "certification": "16" }
+            ] }
+        ] },
+        "translations": { "translations": [] }
+    })
+}
+
+/// What TMDB says of a show of `seasons`, each with the day it began.
+pub fn show_answer(id: i64, name: &str, seasons: &[(i64, &str)]) -> Value {
+    json!({
+        "id": id, "name": name, "original_name": name, "original_language": "en",
+        "overview": format!("About {name}."), "tagline": "",
+        "first_air_date": "2008-01-20", "last_air_date": "2013-09-29", "status": "Ended",
+        "vote_average": 8.9, "vote_count": 12000,
+        "poster_path": format!("/show{id}.jpg"), "backdrop_path": null,
+        "genres": [{ "id": 18, "name": "Drama" }],
+        "networks": [{ "id": 174, "name": "AMC" }],
+        "created_by": [{ "id": 66633, "name": "Vince Gilligan", "profile_path": "/vince.jpg" }],
+        "credits": { "cast": [], "crew": [] },
+        "content_ratings": { "results": [{ "iso_3166_1": "US", "rating": "TV-MA" }] },
+        "external_ids": { "imdb_id": "tt0903747", "tvdb_id": 81189 },
+        "seasons": seasons.iter().map(|(number, day)| json!({
+            "season_number": number, "air_date": day
+        })).collect::<Vec<_>>()
+    })
+}
+
+/// What TMDB says of the season `number`: episodes with their number, name, description and day.
+pub fn season_answer(number: i64, episodes: &[(i64, &str, &str, &str)]) -> Value {
+    json!({
+        "season_number": number, "name": format!("Season {number}"), "overview": "",
+        "poster_path": format!("/season{number}.jpg"), "air_date": "2008-01-20",
+        "episodes": episodes.iter().map(|(number, name, overview, day)| json!({
+            "episode_number": number, "name": name, "overview": overview, "air_date": day,
+            "vote_average": 8.2, "vote_count": 40, "still_path": format!("/still{number}.jpg")
+        })).collect::<Vec<_>>()
+    })
 }

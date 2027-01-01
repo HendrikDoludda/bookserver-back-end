@@ -44,15 +44,17 @@ flowchart TD
 - [ ] ? h · Check by hand: a real Dolby Vision film is stored with its profile, which no film ffmpeg makes here can show [BE]
 
 ### 3 Details from TMDB
-- [ ] ? h · The key store for providers (`ProviderKeyCipher`, its routes) moves from books to the core, books' behaviour unchanged [BE]
-- [ ] ? h · Migration: `video_metadata`, apart from what the files state so a rescan never overwrites it — provider, its id, the IMDb id, texts, genres, rating, when it was fetched — with people and their roles [DB]
+- [x] ? h · The key store for providers (`ProviderKeyCipher`, its routes) moves from books to the core, books' behaviour unchanged [BE]
+- [ ] ? h · Migration: `video_metadata`, apart from what the files state so a rescan never overwrites it — provider, its id, the IMDb id, texts, genres, rating, when it was fetched — with people and their roles, seasons and episodes [DB]
 - [ ] ? h · TMDB through the core's `providers`, with the admin's key: movies, shows, seasons, episodes, people, pictures, and the IMDb and TVDB ids; a sensitive library never goes online [BE]
 - [ ] ? h · People and genres shown, genres as a filter, and the order by rating [BE] [FE]
-- [ ] ? h · A bulk pass after a scan stores only a sure match; an admin picks among candidates, corrects or forgets one [BE] [FE]
+- [ ] ? h · A bulk pass after a scan stores only a sure match; an admin picks among candidates, corrects or forgets one — forgotten, no pass matches it again — and sees the titles without one [BE] [FE]
+- [ ] ? h · One language for the server's details, English where TMDB has none in it; an admin changes it [BE] [FE]
 - [ ] ? h · Details and pictures from TMDB fetched again before they are 6 months old, else deleted: its terms allow no longer cache [BE]
-- [ ] ? h · A title's poster is the provider's, else the local one [BE]
+- [ ] ? h · A title's pictures are the local ones, else the provider's [BE]
 - [ ] ? h · TMDB's logo and notice where the app shows its details, and a link to the item's IMDb page [FE]
-- [ ] ? h · Manage: the TMDB key, matching an item [FE]
+- [ ] ? h · Manage: the TMDB key, the language, the pass, the titles without a match [FE]
+- [ ] ? h · Real answers of TMDB, through your key, compared with the field names the tests were written with; until then nothing above that asks TMDB is ticked [BE]
 
 ### 4 Conversion
 - [ ] ? h · Hardware encoders tried at start and the first that works used: VideoToolbox, NVENC, Quick Sync, VAAPI [BE]

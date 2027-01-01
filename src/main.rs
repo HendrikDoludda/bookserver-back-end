@@ -3,7 +3,7 @@ use bookserver_backend::server::{server_modules, BuiltModules};
 #[cfg(feature = "books")]
 use bookserver_books::{
     book_module::BooksModule,
-    metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
+    metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
     routes::uploads,
     scanner::{pdf_helper, pdf_helpers::PdfHelpers},
 };
@@ -19,6 +19,7 @@ use bookserver_core::listener::{plain_http_warning, Certificate};
 use bookserver_core::models::{MailSource, SmtpTls};
 use bookserver_core::modules::ModuleSwitches;
 use bookserver_core::providers::contact::{get_metadata_contact, Contact};
+use bookserver_core::providers::keys::ProviderKeyCipher;
 use bookserver_core::routes::admin_web::PAGE_PATH;
 use bookserver_core::routes::api_routes::start_server;
 use bookserver_core::routes::email_helper::Mailer;
@@ -38,6 +39,7 @@ use bookserver_photos::photos_module::PhotosModule;
 use bookserver_reports::reports_module::ReportsModule;
 #[cfg(feature = "video")]
 use bookserver_video::{
+    metadata::{upkeep, VideoMetadata},
     routes::watch_rooms::{self, WatchRooms},
     scanner::ffprobe::Ffprobe,
     video_module::VideoModule,
@@ -102,16 +104,16 @@ async fn serve() -> anyhow::Result<()> {
     let metadata_contact = get_metadata_contact()
         .context("The METADATA_CONTACT or OPENLIBRARY_CONTACT setting is invalid")?;
     let contact = Contact::new(metadata_contact, None);
+    let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
     #[cfg(feature = "books")]
     let books = {
-        let provider_keys = ProviderKeyCipher::from_signing_key(&signing_key);
         let metadata = MetadataProviders::new(contact.clone(), provider_keys.clone())
             .context("Failed to set up the HTTP client for the metadata providers")?;
         let pdf_helpers =
             PdfHelpers::of_this_binary().context("The server's own binary can't be found")?;
         let on_trial = pdf_helpers.clone();
         std::thread::spawn(move || on_trial.try_out());
-        BooksModule::new(provider_keys, metadata, MetadataJobs::new())
+        BooksModule::new(metadata, MetadataJobs::new())
             .with_pdf_helpers(pdf_helpers)
             .with_scan_threads(scan_threads)
     };
@@ -121,6 +123,9 @@ async fn serve() -> anyhow::Result<()> {
             .context("Failed to set up the HTTP clients for MusicBrainz")?,
     );
     #[cfg(feature = "video")]
+    let video_metadata = VideoMetadata::new(provider_keys.clone())
+        .context("Failed to set up the HTTP client for TMDB")?;
+    #[cfg(feature = "video")]
     let video = {
         let watch_rooms = WatchRooms::new();
         tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
@@ -129,7 +134,7 @@ async fn serve() -> anyhow::Result<()> {
         let ffprobe = Ffprobe::of(folder);
         let on_trial = ffprobe.clone();
         std::thread::spawn(move || on_trial.try_out());
-        VideoModule::new(watch_rooms)
+        VideoModule::new(watch_rooms, video_metadata.clone())
             .with_ffprobe(ffprobe)
             .with_scan_threads(scan_threads)
     };
@@ -212,6 +217,14 @@ async fn serve() -> anyhow::Result<()> {
     tokio::spawn(auth_limits.clone().sweep_every(SWEEP_INTERVAL));
     let switches = ModuleSwitches::load(&db, &modules)
         .context("Failed to read which modules are switched off")?;
+    #[cfg(feature = "video")]
+    tokio::spawn(upkeep::keep_up(
+        video_metadata,
+        Arc::clone(&db),
+        covers.clone(),
+        modules.clone(),
+        switches.clone(),
+    ));
     let scans = ScanJobs::start(
         Arc::clone(&db),
         covers.clone(),
@@ -234,6 +247,7 @@ async fn serve() -> anyhow::Result<()> {
         modules,
         switches,
         contact,
+        provider_keys,
     };
 
     let stopped = start_server(core, listen_address, admin_page.as_deref(), certificate)

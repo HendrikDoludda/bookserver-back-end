@@ -1,5 +1,6 @@
 pub mod api_caller;
 pub mod browse;
+pub mod metadata;
 pub mod progress;
 pub mod readers;
 pub mod search;

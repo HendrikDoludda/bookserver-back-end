@@ -8,8 +8,11 @@ use std::{
 };
 
 use crate::{
-    database_related_scripts::db_video,
-    video_models::{Container, Episode, Movie, Season, Show, VideoFile, Work},
+    database_related_scripts::{
+        db_video,
+        db_video_metadata::{self, PictureSlot},
+    },
+    video_models::{Container, VideoFile},
 };
 use bookserver_core::{
     db::Database,
@@ -19,41 +22,15 @@ use bookserver_core::{
     stream_reader::inside,
 };
 
-/// A picture of a movie, a show, a season or an episode.
-#[derive(Debug, Clone, Copy)]
-pub enum PictureOf {
-    MoviePoster(i64),
-    MovieBackdrop(i64),
-    ShowPoster(i64),
-    ShowBackdrop(i64),
-    SeasonPoster(i64),
-    EpisodeStill(i64),
-}
-
-/// The picture's file in the cover folder. What has no such picture, and one that is gone or lies
+/// The file in the cover folder of `picture`: the one beside the files, else TMDB's. What has no such picture, and one that is gone or lies
 /// elsewhere, answer `not_found`.
 pub async fn picture_file(
     db: Arc<Database>,
     covers: &Covers,
-    picture: PictureOf,
+    picture: PictureSlot,
 ) -> Result<PathBuf, AppErrors> {
     let name = db
-        .read(move |conn| {
-            let movie = |id| Database::get_entry_with_connection::<Movie>(conn, id).map(Work::from);
-            let show = |id| Database::get_entry_with_connection::<Show>(conn, id).map(Work::from);
-            Ok(match picture {
-                PictureOf::MoviePoster(id) => movie(id)?.poster_image,
-                PictureOf::MovieBackdrop(id) => movie(id)?.backdrop_image,
-                PictureOf::ShowPoster(id) => show(id)?.poster_image,
-                PictureOf::ShowBackdrop(id) => show(id)?.backdrop_image,
-                PictureOf::SeasonPoster(id) => {
-                    Database::get_entry_with_connection::<Season>(conn, id)?.poster_image
-                }
-                PictureOf::EpisodeStill(id) => {
-                    Database::get_entry_with_connection::<Episode>(conn, id)?.still_image
-                }
-            })
-        })
+        .read(move |conn| Ok(db_video_metadata::shown_picture(conn, picture)?))
         .await?
         .ok_or(DatabaseError::EntryNotFound)?;
     Ok(inside(&covers.path_of(&name), &covers.folder)

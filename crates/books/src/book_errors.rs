@@ -314,12 +314,6 @@ pub enum MetadataError {
     BulkPassInProgress,
     #[error("The provider doesn't describe series of this library type")]
     InvalidProvider,
-    #[error("No provider of this name takes a key")]
-    NoKeyedProvider,
-    #[error("A provider's key is 1 to 200 printable ASCII characters")]
-    InvalidProviderKey,
-    #[error("A provider's key could not be sealed")]
-    KeyNotSealed,
     #[error("The provider refused its key")]
     ProviderKeyRefused,
     #[error("The provider answers only with a key, and none is set")]
@@ -356,9 +350,6 @@ impl ModuleError for MetadataError {
             MetadataError::InvalidProvider => {
                 (StatusCode::BAD_REQUEST, "invalid_metadata_provider")
             }
-            MetadataError::NoKeyedProvider => (StatusCode::NOT_FOUND, "not_found"),
-            MetadataError::InvalidProviderKey => (StatusCode::BAD_REQUEST, "invalid_provider_key"),
-            MetadataError::KeyNotSealed => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             MetadataError::ProviderKeyRefused => (StatusCode::BAD_GATEWAY, "provider_key_refused"),
             MetadataError::ProviderKeyMissing => (StatusCode::CONFLICT, "provider_key_missing"),
         }
@@ -614,16 +605,6 @@ pub fn client_error_cases() -> Vec<(
             "invalid_metadata_provider",
         ),
         (
-            MetadataError::NoKeyedProvider.into(),
-            StatusCode::NOT_FOUND,
-            "not_found",
-        ),
-        (
-            MetadataError::InvalidProviderKey.into(),
-            StatusCode::BAD_REQUEST,
-            "invalid_provider_key",
-        ),
-        (
             MetadataError::ProviderKeyRefused.into(),
             StatusCode::BAD_GATEWAY,
             "provider_key_refused",
@@ -679,7 +660,6 @@ mod tests {
             TrackError::TaskFailed.into(),
             TrackError::Unreadable(std::io::ErrorKind::PermissionDenied.into()).into(),
             UploadError::TaskFailed.into(),
-            MetadataError::KeyNotSealed.into(),
         ])
         .await;
     }

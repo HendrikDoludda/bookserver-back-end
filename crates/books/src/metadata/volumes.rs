@@ -328,12 +328,12 @@ mod tests {
     use super::*;
     use crate::{
         book_models::UNKNOWN_AUTHOR,
-        database_related_scripts::db_metadata,
         metadata::{clear_with_provider, request_key, MetadataProvider},
         test_support::ProviderStub,
     };
     use bookserver_core::scanner::scan::match_key;
     use bookserver_core::{
+        database_related_scripts::db_providers,
         db::convert_system_time_to_unix_time,
         test_support::{capture_logs_of, TempDatabase},
     };
@@ -1361,11 +1361,11 @@ mod tests {
     ) -> ClearedSeries {
         temp.db
             .setup_new_transaction(move |conn| {
-                let key = crate::metadata::provider_keys::ProviderKey::new("key").unwrap();
+                let key = bookserver_core::providers::keys::ProviderKey::new("key").unwrap();
                 let sealed = crate::test_support::test_provider_keys()
-                    .seal(provider, &key)
+                    .seal(provider.as_str(), &key)
                     .unwrap();
-                Ok(db_metadata::keep_key(conn, provider, &sealed, 1)?)
+                Ok(db_providers::keep_key(conn, provider.as_str(), &sealed, 1)?)
             })
             .unwrap();
         named_series_in(

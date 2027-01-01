@@ -103,7 +103,7 @@
   "room_full": "Dieser Raum ist voll: Er hat Platz für zehn Personen.",
   "scan_in_progress": "Ein Scan läuft bereits oder wartet. Versuche es noch einmal, wenn er fertig ist.",
   "sensitive_item": "Diese Serie oder eine ihrer Bibliotheken ist als sensibel markiert, deshalb wird die Serie nie online nachgeschlagen.",
-  "sensitive_library": "Diese Bibliothek oder die Bibliothek dieses Albums ist als sensibel markiert, deshalb wird darin nichts online nachgeschlagen.",
+  "sensitive_library": "Diese Bibliothek ist als sensibel markiert, deshalb wird darin nichts online nachgeschlagen.",
   "series_not_empty": "Diese Serie enthält noch Bücher und kann deshalb nicht gelöscht werden.",
   "sheet_in_use": "Etwas anderes in dieser Datei braucht das Blatt, zum Beispiel eine Formel, ein Diagramm oder eine Pivot-Tabelle, deshalb wurde nichts geändert. Ändere das zuerst oder mach es in Excel.",
   "sheet_name_invalid": "Der Name eines Blatts hat 1 bis 31 Zeichen. Er darf [ ] : * ? / \\ nicht enthalten, nicht mit ' beginnen oder enden und nicht History heißen.",

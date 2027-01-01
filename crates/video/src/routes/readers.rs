@@ -32,6 +32,27 @@ pub type EpisodeReader = Reader<Episode>;
 pub type FileReader = Reader<VideoFile>;
 pub type SubtitleReader = Reader<Track>;
 
+/// The caller sees a movie or a show that the person `{id}` is credited in.
+pub struct PersonReader {
+    pub id: i64,
+}
+
+impl<S> FromRequestParts<S> for PersonReader
+where
+    S: Send + Sync,
+    Arc<Database>: FromRef<S>,
+{
+    type Rejection = AppErrors;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let (_, PathId { id }) = caller_seeing(parts, state, |conn, user_id, path: &PathId| {
+            db_visibility::sees_person(conn, user_id, path.id)
+        })
+        .await?;
+        Ok(PersonReader { id })
+    }
+}
+
 impl<T, S> FromRequestParts<S> for Reader<T>
 where
     T: InDirectory,
@@ -110,8 +131,23 @@ mod tests {
                      UPDATE video_episodes SET still_image = 'p.png';",
                 )
                 .unwrap();
+                // Someone credited in this shelf's movie alone.
+                conn.execute_batch(&format!(
+                    "INSERT INTO video_people \
+                     (id, name, portrait_path, portrait_image, portrait_fetched_at) \
+                     VALUES ({movie}, '{name}', '/a.jpg', 'p.png', 5); \
+                     INSERT INTO video_metadata (movie_id, tmdb_id, matched_by, matched_at, \
+                     matched_name, fetched_at, language, title) \
+                     VALUES ({movie}, 7, 'auto', 5, 'x', 5, 'en', '{name}'); \
+                     INSERT INTO video_credits (metadata_id, position, person_id, kind) \
+                     VALUES (last_insert_rowid(), 0, {movie}, 'actor');",
+                ))
+                .unwrap();
                 let mut routes: Vec<_> = [
                     format!("/libraries/{films}/movies"),
+                    format!("/libraries/{films}/genres"),
+                    format!("/libraries/{series}/genres"),
+                    format!("/people/{movie}/portrait"),
                     format!("/libraries/{series}/shows"),
                     format!("/movies/{movie}"),
                     format!("/movies/{movie}/poster"),
@@ -245,6 +281,8 @@ mod tests {
             "/seasons/9/episodes",
             "/episodes/9",
             "/files/9/file",
+            "/people/9/portrait",
+            "/libraries/9/genres",
         ] {
             let (status, _) = ask(&app, "child", "GET", uri, None).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");

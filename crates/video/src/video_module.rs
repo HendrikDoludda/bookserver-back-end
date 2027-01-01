@@ -5,7 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use axum::{
     extract::FromRef,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use rusqlite::Connection;
@@ -13,15 +13,22 @@ use serde_json::{Map, Value};
 
 use crate::{
     database_related_scripts::db_video,
+    metadata::{bulk_pass, tmdb, VideoMetadata},
     routes::{
         api_caller::{
             browse::{
-                get_episode, get_library_movies, get_library_shows, get_movie, get_season_episodes,
-                get_show, get_show_episodes, get_show_seasons, search_video,
+                get_episode, get_library_genres, get_library_movies, get_library_shows, get_movie,
+                get_season_episodes, get_show, get_show_episodes, get_show_seasons, search_video,
             },
             files::{
-                get_episode_still, get_movie_backdrop, get_movie_poster, get_season_poster,
-                get_show_backdrop, get_show_poster, get_subtitle_file, get_video_file,
+                get_episode_still, get_movie_backdrop, get_movie_poster, get_portrait,
+                get_season_poster, get_show_backdrop, get_show_poster, get_subtitle_file,
+                get_video_file,
+            },
+            metadata::{
+                choose_movie_entry, choose_show_entry, forget_movie_entry, forget_show_entry,
+                get_metadata_settings, get_movie_candidates, get_show_candidates, get_unmatched,
+                scan_videos, set_metadata_settings, video_scan_status,
             },
             progress::{
                 get_continue_watching, get_next_episode, set_episode_progress, set_movie_progress,
@@ -44,7 +51,8 @@ use bookserver_core::{
     db::Database,
     error_types::{AppErrors, LibraryError},
     models::LibraryType,
-    modules::{Module, ModuleId},
+    modules::{Module, ModuleId, Modules},
+    providers::OfferedProvider,
     scanner::{
         cover_image_retriever::Covers,
         heartbeat::Heartbeat,
@@ -57,6 +65,7 @@ use bookserver_core::{
 pub struct VideoState {
     pub core: CoreState,
     pub rooms: WatchRooms,
+    pub metadata: VideoMetadata,
 }
 
 impl FromRef<VideoState> for Arc<Database> {
@@ -77,6 +86,18 @@ impl FromRef<VideoState> for WatchRooms {
     }
 }
 
+impl FromRef<VideoState> for VideoMetadata {
+    fn from_ref(state: &VideoState) -> Self {
+        state.metadata.clone()
+    }
+}
+
+impl FromRef<VideoState> for Modules {
+    fn from_ref(state: &VideoState) -> Self {
+        state.core.modules.clone()
+    }
+}
+
 fn video_routes() -> Router<VideoState> {
     Router::new()
         .route("/watch_rooms", post(start_watch_room))
@@ -87,11 +108,28 @@ fn video_routes() -> Router<VideoState> {
         .route("/watch_room_memberships", post(join_watch_room))
         .route("/video/libraries/{id}/movies", get(get_library_movies))
         .route("/video/libraries/{id}/shows", get(get_library_shows))
+        .route("/video/libraries/{id}/genres", get(get_library_genres))
         .route("/video/movies/{id}", get(get_movie))
+        .route(
+            "/video/movies/{id}/metadata/candidates",
+            get(get_movie_candidates),
+        )
+        .route(
+            "/video/movies/{id}/metadata_source",
+            put(choose_movie_entry).delete(forget_movie_entry),
+        )
         .route("/video/movies/{id}/progress", patch(set_movie_progress))
         .route("/video/movies/{id}/poster", get(get_movie_poster))
         .route("/video/movies/{id}/backdrop", get(get_movie_backdrop))
         .route("/video/shows/{id}", get(get_show))
+        .route(
+            "/video/shows/{id}/metadata/candidates",
+            get(get_show_candidates),
+        )
+        .route(
+            "/video/shows/{id}/metadata_source",
+            put(choose_show_entry).delete(forget_show_entry),
+        )
         .route("/video/shows/{id}/seasons", get(get_show_seasons))
         .route("/video/shows/{id}/episodes", get(get_show_episodes))
         .route("/video/shows/{id}/next_episode", get(get_next_episode))
@@ -104,6 +142,14 @@ fn video_routes() -> Router<VideoState> {
         .route("/video/episodes/{id}", get(get_episode))
         .route("/video/episodes/{id}/progress", patch(set_episode_progress))
         .route("/video/episodes/{id}/still", get(get_episode_still))
+        .route("/video/people/{id}/portrait", get(get_portrait))
+        .route("/video/metadata/unmatched", get(get_unmatched))
+        .route("/video/metadata/scan", post(scan_videos))
+        .route("/video/metadata/scan/status", get(video_scan_status))
+        .route(
+            "/video/metadata/settings",
+            get(get_metadata_settings).put(set_metadata_settings),
+        )
         .route("/video/files/{id}/file", get(get_video_file))
         .route("/video/subtitles/{id}/file", get(get_subtitle_file))
         .route("/video/continue_watching", get(get_continue_watching))
@@ -124,19 +170,34 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0002_progress.sql"),
         step: None,
     },
+    Migration {
+        version: 3,
+        name: "metadata",
+        sql: include_str!("../migrations/0003_metadata.sql"),
+        step: None,
+    },
 ];
+
+/// Those of a database from before video knew TMDB.
+#[cfg(test)]
+pub(crate) fn migrations_before_metadata() -> &'static [Migration] {
+    &MIGRATIONS[..2]
+}
 
 pub struct VideoModule {
     rooms: WatchRooms,
+    metadata: VideoMetadata,
     ffprobe: Ffprobe,
     scan_threads: usize,
 }
 
 impl VideoModule {
-    /// Video with the ffprobe this computer has, a scan reading one video at a time.
-    pub fn new(rooms: WatchRooms) -> Self {
+    /// Video with the ffprobe this computer has, a scan reading one video at a time; `metadata`
+    /// describes what it finds.
+    pub fn new(rooms: WatchRooms, metadata: VideoMetadata) -> Self {
         VideoModule {
             rooms,
+            metadata,
             ffprobe: Ffprobe::of(None),
             scan_threads: 1,
         }
@@ -169,6 +230,7 @@ impl Module for VideoModule {
         video_routes().with_state(VideoState {
             core: core.clone(),
             rooms: self.rooms.clone(),
+            metadata: self.metadata.clone(),
         })
     }
 
@@ -194,6 +256,22 @@ impl Module for VideoModule {
 
     fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
         Ok(db_video::cover_names(conn)?)
+    }
+
+    fn metadata_providers(&self) -> Vec<OfferedProvider> {
+        vec![OfferedProvider {
+            name: tmdb::PROVIDER,
+            library_types: self.library_types().to_vec(),
+            needs_key: true,
+        }]
+    }
+
+    fn may_look_up(&self, db: &Arc<Database>, covers: &Covers, modules: &Modules) {
+        let (metadata, db) = (self.metadata.clone(), Arc::clone(db));
+        let (covers, modules) = (covers.clone(), modules.clone());
+        tokio::spawn(async move {
+            bulk_pass::queue(&metadata, &db, &covers, &modules).await;
+        });
     }
 
     fn scanner(&self) -> Option<&dyn Scanner> {
@@ -248,14 +326,17 @@ mod tests {
 
     use super::*;
     use bookserver_core::{
-        modules::Modules,
         routes::email_helper::Mailer,
         test_support::{add_session, authorized, call, insert_user, json, unix_now, TempDatabase},
     };
 
     #[test]
     fn video_owns_movie_and_show_libraries_alone() {
-        let modules = Modules::new(vec![Arc::new(VideoModule::new(WatchRooms::new()))]).unwrap();
+        let modules = Modules::new(vec![Arc::new(VideoModule::new(
+            WatchRooms::new(),
+            VideoMetadata::offline(),
+        ))])
+        .unwrap();
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());
             let expected = matches!(library_type, LibraryType::Movies | LibraryType::Shows)
@@ -374,7 +455,10 @@ mod tests {
     async fn two_people_start_join_steer_and_leave_a_room() {
         let temp = TempDatabase::open();
         let ids = viewers(&temp, &["alice", "bob"], 600);
-        let app = video_app(&temp, &VideoModule::new(WatchRooms::new()));
+        let app = video_app(
+            &temp,
+            &VideoModule::new(WatchRooms::new(), VideoMetadata::offline()),
+        );
 
         let request = authorized(
             "POST",
@@ -479,7 +563,10 @@ mod tests {
             "mallory",
         ];
         viewers(&temp, &names, 600);
-        let app = video_app(&temp, &VideoModule::new(WatchRooms::new()));
+        let app = video_app(
+            &temp,
+            &VideoModule::new(WatchRooms::new(), VideoMetadata::offline()),
+        );
         let (id, code) = start_room(&app, "alice").await;
 
         for (method, uri, body) in [
@@ -514,7 +601,10 @@ mod tests {
     async fn wrong_room_codes_answer_404_then_429_with_retry_after() {
         let temp = TempDatabase::open();
         viewers(&temp, &["alice", "mallory"], 600);
-        let app = video_app(&temp, &VideoModule::new(WatchRooms::new()));
+        let app = video_app(
+            &temp,
+            &VideoModule::new(WatchRooms::new(), VideoMetadata::offline()),
+        );
         let (_, code) = start_room(&app, "alice").await;
         let wrong = if code == "AAAAAAAA" {
             "BBBBBBBB"
@@ -564,7 +654,7 @@ mod tests {
         let temp = TempDatabase::open();
         viewers(&temp, &["alice"], 25);
         viewers(&temp, &["bob"], 600);
-        let video = VideoModule::new(WatchRooms::new());
+        let video = VideoModule::new(WatchRooms::new(), VideoMetadata::offline());
         let app = video_app(&temp, &video);
         let (id, code) = start_room(&app, "alice").await;
 
@@ -652,7 +742,7 @@ mod tests {
 
         let temp = TempDatabase::open();
         viewers(&temp, &["alice"], 600);
-        let video = VideoModule::new(WatchRooms::new());
+        let video = VideoModule::new(WatchRooms::new(), VideoMetadata::offline());
         let app = video_app(&temp, &video);
         let (id, _) = start_room(&app, "alice").await;
         let uri = format!("/api/v1/watch_rooms/{id}/events");
@@ -679,7 +769,7 @@ mod tests {
 
         let temp = TempDatabase::open();
         viewers(&temp, &["alice"], 600);
-        let video = VideoModule::new(WatchRooms::new());
+        let video = VideoModule::new(WatchRooms::new(), VideoMetadata::offline());
         let app = video_app(&temp, &video);
         let (id, _) = start_room(&app, "alice").await;
         let uri = format!("/api/v1/watch_rooms/{id}/events");

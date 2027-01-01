@@ -5,9 +5,12 @@ use std::sync::Arc;
 use axum::{extract::State, Json};
 
 use crate::{
-    data_models::browse_model::{
-        EpisodeEntry, MovieEntry, MovieListQuery, SearchQuery, SearchResults, SeasonEntry,
-        ShowEntry, ShowListQuery, WithFiles,
+    data_models::{
+        browse_model::{
+            EpisodeEntry, MovieEntry, MovieListQuery, SearchQuery, SearchResults, SeasonEntry,
+            ShowEntry, ShowListQuery, WithDetails, WithFiles,
+        },
+        metadata_model::{Details, EpisodeDetails, Genre},
     },
     routes::{
         browse,
@@ -22,9 +25,9 @@ use bookserver_core::{
     routes::api_caller::extractors::{AuthSession, LibraryReader, QueryParams},
 };
 
-/// `GET /api/v1/video/libraries/{id}/movies?sort=&direction=&watched=&limit=&offset=`: the
-/// library's movies with the caller's progress — by title unless `sort` is `year` or `added`,
-/// `direction` `asc` or `desc`, every one unless `limit` asks for a page; 404 `not_found` for a
+/// `GET /api/v1/video/libraries/{id}/movies?sort=&direction=&watched=&genre=&limit=&offset=`: the
+/// library's movies with the caller's progress — by title unless `sort` is `year`, `added` or
+/// `rating`, `direction` `asc` or `desc`, every one unless `limit` asks for a page; 404 `not_found` for a
 /// library that holds no movies.
 pub async fn get_library_movies(
     library: LibraryReader,
@@ -36,7 +39,7 @@ pub async fn get_library_movies(
     ))
 }
 
-/// `GET /api/v1/video/libraries/{id}/shows?sort=&direction=&watched=&limit=&offset=`: the
+/// `GET /api/v1/video/libraries/{id}/shows?sort=&direction=&watched=&genre=&limit=&offset=`: the
 /// library's shows, as the movies, also by `latest_episode`.
 pub async fn get_library_shows(
     library: LibraryReader,
@@ -48,20 +51,29 @@ pub async fn get_library_shows(
     ))
 }
 
-/// `GET /api/v1/video/movies/{id}`: the movie with its files, the best picture first, each with
-/// its tracks and chapters.
+/// `GET /api/v1/video/libraries/{id}/genres`: the genres TMDB gives the library's movies or shows,
+/// by name; 404 `not_found` for a library of another type.
+pub async fn get_library_genres(
+    library: LibraryReader,
+    State(db): State<Arc<Database>>,
+) -> Result<Json<Vec<Genre>>, AppErrors> {
+    Ok(Json(browse::genres_of_library(db, library.id).await?))
+}
+
+/// `GET /api/v1/video/movies/{id}`: the movie with what TMDB says of it — its people, genres and
+/// texts — and its files, the best picture first, each with its tracks and chapters.
 pub async fn get_movie(
     movie: MovieReader,
     State(db): State<Arc<Database>>,
-) -> Result<Json<WithFiles<MovieEntry>>, AppErrors> {
+) -> Result<Json<WithFiles<MovieEntry, Details>>, AppErrors> {
     Ok(Json(browse::movie(db, movie.user_id, movie.id).await?))
 }
 
-/// `GET /api/v1/video/shows/{id}`.
+/// `GET /api/v1/video/shows/{id}`: the show with what TMDB says of it, as a movie.
 pub async fn get_show(
     show: ShowReader,
     State(db): State<Arc<Database>>,
-) -> Result<Json<WithId<ShowEntry>>, AppErrors> {
+) -> Result<Json<WithDetails>, AppErrors> {
     Ok(Json(browse::show(db, show.user_id, show.id).await?))
 }
 
@@ -99,7 +111,7 @@ pub async fn get_season_episodes(
 pub async fn get_episode(
     episode: EpisodeReader,
     State(db): State<Arc<Database>>,
-) -> Result<Json<WithFiles<EpisodeEntry>>, AppErrors> {
+) -> Result<Json<WithFiles<EpisodeEntry, EpisodeDetails>>, AppErrors> {
     Ok(Json(
         browse::episode(db, episode.user_id, episode.id).await?,
     ))
@@ -267,8 +279,9 @@ mod tests {
         assert_eq!(
             one,
             json!({
-                "id": first, "title": "Archer", "initial": "A", "year": 2009, "has_poster": false,
-                "has_backdrop": false, "episode_count": 2, "watched_count": 1
+                "id": first, "title": "Archer", "initial": "A", "year": 2009, "rating": null,
+                "has_poster": false, "has_backdrop": false, "poster_tag": null,
+                "backdrop_tag": null, "episode_count": 2, "watched_count": 1, "details": null
             })
         );
     }
@@ -400,10 +413,12 @@ mod tests {
             json!({
                 "id": episodes[1],
                 "show": {
-                    "id": one, "title": "Archer", "has_poster": false, "has_backdrop": false
+                    "id": one, "title": "Archer", "has_poster": false, "has_backdrop": false,
+                    "poster_tag": null, "backdrop_tag": null
                 },
                 "season_id": seasons[1], "season_number": 1, "number": 9, "aired_on": null,
                 "title": "Mole Hunt", "duration_ms": 6_000_000, "has_still": false,
+                "rating": null, "still_tag": null,
                 "file_ids": [double], "position_ms": null, "watched": false
             })
         );

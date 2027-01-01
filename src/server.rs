@@ -80,17 +80,16 @@ pub fn server_modules(built: BuiltModules) -> Result<Modules, ModuleConflict> {
 pub(crate) fn test_app(state: bookserver_books::book_module::BooksState) -> Router {
     use bookserver_books::book_module::BooksState;
     use bookserver_core::{app_state::CoreState, routes::api_routes::app};
-    use bookserver_video::routes::watch_rooms::WatchRooms;
+    use bookserver_video::{metadata::VideoMetadata, routes::watch_rooms::WatchRooms};
     let BooksState {
         core,
-        provider_keys,
         metadata,
         metadata_jobs,
     } = state;
     let built = BuiltModules {
-        books: BooksModule::new(provider_keys, metadata, metadata_jobs),
+        books: BooksModule::new(metadata, metadata_jobs),
         music: music_for_tests(),
-        video: VideoModule::new(WatchRooms::new()),
+        video: VideoModule::new(WatchRooms::new(), VideoMetadata::offline()),
         photos: PhotosModule::default(),
         reports: ReportsModule::default(),
     };
@@ -104,21 +103,21 @@ fn built_for_tests() -> BuiltModules {
     BuiltModules {
         #[cfg(feature = "books")]
         books: {
-            use bookserver_books::{
-                metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
-                test_support::test_provider_keys,
-            };
+            use bookserver_books::metadata::{metadata_jobs::MetadataJobs, MetadataProviders};
             use bookserver_core::test_support::unused_port;
             let metadata = MetadataProviders::at(
                 &format!("http://127.0.0.1:{}", unused_port()),
                 std::time::Duration::from_secs(5),
             );
-            BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new())
+            BooksModule::new(metadata, MetadataJobs::new())
         },
         #[cfg(feature = "music")]
         music: music_for_tests(),
         #[cfg(feature = "video")]
-        video: VideoModule::new(bookserver_video::routes::watch_rooms::WatchRooms::new()),
+        video: VideoModule::new(
+            bookserver_video::routes::watch_rooms::WatchRooms::new(),
+            bookserver_video::metadata::VideoMetadata::offline(),
+        ),
         #[cfg(feature = "photos")]
         photos: PhotosModule::default(),
         #[cfg(feature = "reports")]
@@ -308,6 +307,9 @@ mod tests {
         ("GET", "/api/v1/metadata/contact"),
         ("PUT", "/api/v1/metadata/contact"),
         ("DELETE", "/api/v1/metadata/contact"),
+        ("GET", "/api/v1/metadata/providers"),
+        ("PUT", "/api/v1/metadata/providers/metron/key"),
+        ("DELETE", "/api/v1/metadata/providers/metron/key"),
         ("GET", "/api/v1/account"),
         ("PUT", "/api/v1/account/password"),
         ("GET", "/api/v1/account/sessions"),
@@ -404,9 +406,6 @@ mod tests {
         ),
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
-        ("GET", "/api/v1/metadata/providers"),
-        ("PUT", "/api/v1/metadata/providers/metron/key"),
-        ("DELETE", "/api/v1/metadata/providers/metron/key"),
         ("GET", "/api/v1/search"),
     ];
 
@@ -469,7 +468,20 @@ mod tests {
         ("POST", "/api/v1/watch_room_memberships"),
         ("GET", "/api/v1/video/libraries/1/movies"),
         ("GET", "/api/v1/video/libraries/1/shows"),
+        ("GET", "/api/v1/video/libraries/1/genres"),
         ("GET", "/api/v1/video/movies/1"),
+        ("GET", "/api/v1/video/movies/1/metadata/candidates"),
+        ("PUT", "/api/v1/video/movies/1/metadata_source"),
+        ("DELETE", "/api/v1/video/movies/1/metadata_source"),
+        ("GET", "/api/v1/video/shows/1/metadata/candidates"),
+        ("PUT", "/api/v1/video/shows/1/metadata_source"),
+        ("DELETE", "/api/v1/video/shows/1/metadata_source"),
+        ("GET", "/api/v1/video/people/1/portrait"),
+        ("GET", "/api/v1/video/metadata/unmatched"),
+        ("POST", "/api/v1/video/metadata/scan"),
+        ("GET", "/api/v1/video/metadata/scan/status"),
+        ("GET", "/api/v1/video/metadata/settings"),
+        ("PUT", "/api/v1/video/metadata/settings"),
         ("PATCH", "/api/v1/video/movies/1/progress"),
         ("GET", "/api/v1/video/movies/1/poster"),
         ("GET", "/api/v1/video/movies/1/backdrop"),
@@ -537,20 +549,26 @@ mod tests {
     async fn each_guarded_route_is_answered_by_the_core_or_by_its_own_module_only() {
         use bookserver_books::book_module::BooksModule;
         use bookserver_core::modules::{Module, Modules};
-        use bookserver_video::{routes::watch_rooms::WatchRooms, video_module::VideoModule};
+        use bookserver_video::{
+            metadata::VideoMetadata, routes::watch_rooms::WatchRooms, video_module::VideoModule,
+        };
         use std::sync::Arc;
 
         let temp = TempDatabase::open();
         let books = || -> Arc<dyn Module> {
             let BooksState {
-                provider_keys,
                 metadata,
                 metadata_jobs,
                 ..
             } = temp.state(Mailer::Disabled);
-            Arc::new(BooksModule::new(provider_keys, metadata, metadata_jobs))
+            Arc::new(BooksModule::new(metadata, metadata_jobs))
         };
-        let video = || -> Arc<dyn Module> { Arc::new(VideoModule::new(WatchRooms::new())) };
+        let video = || -> Arc<dyn Module> {
+            Arc::new(VideoModule::new(
+                WatchRooms::new(),
+                VideoMetadata::offline(),
+            ))
+        };
         let music = || -> Arc<dyn Module> { Arc::new(super::music_for_tests()) };
 
         let photos = || -> Arc<dyn Module> {

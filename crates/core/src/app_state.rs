@@ -1,7 +1,7 @@
 //! The core's state, which every module's state builds on. A core handler asks for just the part
 //! it needs — `State<Arc<Database>>`, `State<Mailer>`, `State<MailSettings>`, `State<SetupCode>`,
 //! `State<TotpCipher>`, `State<Covers>`, `State<ScanJobs>`, `State<FolderWatch>`, `State<Modules>`,
-//! `State<ModuleSwitches>`, `State<Contact>` or the `AuthLimits` `AuthPace` counts against — and
+//! `State<ModuleSwitches>`, `State<Contact>`, `State<ProviderKeyCipher>` or the `AuthLimits` `AuthPace` counts against — and
 //! the `FromRef` impls hand it over.
 
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use axum::extract::FromRef;
 use crate::{
     db::Database,
     modules::{ModuleSwitches, Modules},
-    providers::contact::Contact,
+    providers::{contact::Contact, keys::ProviderKeyCipher},
     routes::{
         email_helper::Mailer, email_settings::MailSettings, rate_limit::AuthLimits,
         registration::SetupCode, totp_cipher::TotpCipher,
@@ -35,6 +35,14 @@ pub struct CoreState {
     pub switches: ModuleSwitches,
     /// The contact the providers that ask for one are told, shared with every module's.
     pub contact: Contact,
+    /// Seals the keys an admin gives the providers that answer only with one.
+    pub provider_keys: ProviderKeyCipher,
+}
+
+impl FromRef<CoreState> for ProviderKeyCipher {
+    fn from_ref(state: &CoreState) -> Self {
+        state.provider_keys.clone()
+    }
 }
 
 impl FromRef<CoreState> for Contact {

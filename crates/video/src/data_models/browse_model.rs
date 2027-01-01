@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    data_models::progress_model::Progress,
-    video_models::{Chapter, Container, Hdr, TrackKind},
+    data_models::{metadata_model::Details, progress_model::Progress},
+    video_models::{Chapter, Container, Hdr, MatchedBy, TrackKind},
 };
 use bookserver_core::{listing::SortDirection, models::WithId};
 
@@ -20,6 +20,8 @@ pub enum MovieOrder {
     Year,
     /// By when they were found.
     Added,
+    /// By TMDB's rating, those without one last.
+    Rating,
 }
 
 /// How `GET /video/libraries/{id}/shows` orders them: as [`MovieOrder`], or by when their newest
@@ -32,6 +34,7 @@ pub enum ShowOrder {
     Year,
     Added,
     LatestEpisode,
+    Rating,
 }
 
 /// `GET /video/libraries/{id}/movies`' query string: a field left out takes its default — by
@@ -43,6 +46,8 @@ pub struct MovieListQuery {
     pub direction: Option<SortDirection>,
     /// Only those watched, or only those not.
     pub watched: Option<bool>,
+    /// Only those of this genre, by its id.
+    pub genre: Option<i64>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -55,6 +60,8 @@ pub struct ShowListQuery {
     pub direction: Option<SortDirection>,
     /// Only those whose every episode is watched, or only the others.
     pub watched: Option<bool>,
+    /// Only those of this genre, by its id.
+    pub genre: Option<i64>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -74,8 +81,17 @@ pub struct MovieEntry {
     pub year: Option<i64>,
     /// How long the file runs that plays by default.
     pub duration_ms: Option<i64>,
+    /// TMDB's, 0 to 10, once enough people gave one.
+    pub rating: Option<f64>,
     pub has_poster: bool,
     pub has_backdrop: bool,
+    /// Another one once the picture is another: an app asks for the picture with it, and keeps
+    /// what it got.
+    pub poster_tag: Option<String>,
+    pub backdrop_tag: Option<String>,
+    /// Who matched it to its TMDB entry: answered to an admin alone, once it is matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched: Option<MatchedBy>,
     #[serde(flatten)]
     pub progress: Progress,
 }
@@ -86,10 +102,15 @@ pub struct ShowEntry {
     pub title: String,
     pub initial: char,
     pub year: Option<i64>,
+    pub rating: Option<f64>,
     pub has_poster: bool,
     pub has_backdrop: bool,
+    pub poster_tag: Option<String>,
+    pub backdrop_tag: Option<String>,
     pub episode_count: i64,
     pub watched_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched: Option<MatchedBy>,
 }
 
 /// The show a season or an episode belongs to.
@@ -99,6 +120,8 @@ pub struct ShowName {
     pub title: String,
     pub has_poster: bool,
     pub has_backdrop: bool,
+    pub poster_tag: Option<String>,
+    pub backdrop_tag: Option<String>,
 }
 
 /// A season as its show lists it; its id is beside it.
@@ -107,7 +130,10 @@ pub struct SeasonEntry {
     pub show: ShowName,
     /// 0 for the specials, the year for a show whose episodes go by date.
     pub number: i64,
+    /// Its own name, when it has one.
+    pub title: Option<String>,
     pub has_poster: bool,
+    pub poster_tag: Option<String>,
     pub episode_count: i64,
     pub watched_count: i64,
 }
@@ -124,7 +150,9 @@ pub struct EpisodeEntry {
     pub title: Option<String>,
     /// How long the file runs that plays by default, with every episode it holds.
     pub duration_ms: Option<i64>,
+    pub rating: Option<f64>,
     pub has_still: bool,
+    pub still_tag: Option<String>,
     /// The files it plays from, the best picture first: two episodes naming one share it.
     pub file_ids: Vec<i64>,
     #[serde(flatten)]
@@ -147,12 +175,22 @@ pub struct SearchResults {
     pub episodes: Vec<WithId<EpisodeEntry>>,
 }
 
-/// A movie or an episode, `T` being how a list shows it, with its files, the best picture first.
+/// A movie or an episode, `T` being how a list shows it and `D` what TMDB says of it — `None`
+/// while it says nothing — with its files, the best picture first.
 #[derive(Debug, Clone, Serialize)]
-pub struct WithFiles<T: Serialize> {
+pub struct WithFiles<T: Serialize, D> {
     #[serde(flatten)]
     pub entry: WithId<T>,
+    pub details: Option<D>,
     pub files: Vec<WithId<FileEntry>>,
+}
+
+/// A show with what TMDB says of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct WithDetails {
+    #[serde(flatten)]
+    pub entry: WithId<ShowEntry>,
+    pub details: Option<Details>,
 }
 
 /// A file a movie or an episode plays from; its id is beside it.

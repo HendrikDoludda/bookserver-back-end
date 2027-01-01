@@ -13,7 +13,6 @@ pub mod metadata_jobs;
 mod metron;
 mod openlibrary;
 pub(crate) mod plain_text;
-pub mod provider_keys;
 pub mod volumes;
 mod wikidata;
 
@@ -34,19 +33,21 @@ use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
-    book_errors::MetadataError,
-    book_models::BookSeriesMetadata,
-    database_related_scripts::{db_books, db_metadata},
+    book_errors::MetadataError, book_models::BookSeriesMetadata, database_related_scripts::db_books,
 };
 use bookserver_core::providers::{
     cache,
     cover::{CoverHost, FetchedCover},
     http::Endpoint,
+    keys::{ProviderKey, ProviderKeyCipher, SealedKey},
+    OfferedProvider,
 };
 use bookserver_core::scanner::scan::match_key;
-use bookserver_core::{db::Database, error_types::AppErrors, models::LibraryType};
+use bookserver_core::{
+    database_related_scripts::db_providers, db::Database, error_types::AppErrors,
+    models::LibraryType,
+};
 use contact::Contact;
-use provider_keys::{ProviderKey, ProviderKeyCipher, SealedKey};
 use volumes::{VolumeDetails, VolumesWanted};
 
 /// An online source of series metadata, stored and sent under its name (`as_str`).
@@ -235,16 +236,17 @@ pub fn provider_of_library(
         .or_else(|| providers.first().copied())
 }
 
-/// Every provider, each with the library types it may describe.
-pub fn provider_list() -> Vec<(MetadataProvider, Vec<LibraryType>)> {
+/// Every provider as books offers it to the core, the most specialised first.
+pub fn provider_list() -> Vec<OfferedProvider> {
     MetadataProvider::ALL
         .into_iter()
-        .map(|provider| {
-            let types = LibraryType::ALL
+        .map(|provider| OfferedProvider {
+            name: provider.as_str(),
+            library_types: LibraryType::ALL
                 .into_iter()
                 .filter(|library_type| providers_for(*library_type).contains(&provider))
-                .collect();
-            (provider, types)
+                .collect(),
+            needs_key: provider.needs_key(),
         })
         .collect()
 }
@@ -389,7 +391,7 @@ fn clear_through(
         })
         .collect();
     let sealed_key = if provider.needs_key() {
-        let sealed = db_metadata::sealed_key(conn, provider)?;
+        let sealed = db_providers::sealed_key(conn, provider.as_str())?;
         Some(SealedKey::new(
             sealed.ok_or(MetadataError::ProviderKeyMissing)?,
         ))
@@ -1082,7 +1084,7 @@ impl MetadataProviders {
     fn key(&self, series: &ClearedSeries) -> Result<ProviderKey, MetadataError> {
         series
             .sealed_key()
-            .and_then(|sealed| self.keys.open(series.provider(), sealed.as_str()))
+            .and_then(|sealed| self.keys.open(series.provider().as_str(), sealed.as_str()))
             .ok_or(MetadataError::ProviderKeyMissing)
     }
 }
@@ -1353,29 +1355,31 @@ mod tests {
 
     #[test]
     fn the_provider_list_names_each_provider_once_with_the_types_it_describes() {
+        let offered = |provider: MetadataProvider, library_types: &[LibraryType], needs_key| {
+            OfferedProvider {
+                name: provider.as_str(),
+                library_types: library_types.to_vec(),
+                needs_key,
+            }
+        };
+        let (books, comics, manga) = (
+            [LibraryType::Books, LibraryType::Audiobooks],
+            LibraryType::Comics,
+            LibraryType::Manga,
+        );
         assert_eq!(
             provider_list(),
             [
-                (MetadataProvider::AniList, vec![LibraryType::Manga]),
-                (MetadataProvider::MangaDex, vec![LibraryType::Manga]),
-                (MetadataProvider::MangaUpdates, vec![LibraryType::Manga]),
-                (MetadataProvider::Metron, vec![LibraryType::Comics]),
-                (
-                    MetadataProvider::ComicVine,
-                    vec![LibraryType::Comics, LibraryType::Manga]
-                ),
-                (
-                    MetadataProvider::OpenLibrary,
-                    vec![LibraryType::Books, LibraryType::Audiobooks]
-                ),
-                (
+                offered(MetadataProvider::AniList, &[manga], false),
+                offered(MetadataProvider::MangaDex, &[manga], false),
+                offered(MetadataProvider::MangaUpdates, &[manga], false),
+                offered(MetadataProvider::Metron, &[comics], true),
+                offered(MetadataProvider::ComicVine, &[comics, manga], true),
+                offered(MetadataProvider::OpenLibrary, &books, false),
+                offered(
                     MetadataProvider::Wikidata,
-                    vec![
-                        LibraryType::Books,
-                        LibraryType::Audiobooks,
-                        LibraryType::Comics,
-                        LibraryType::Manga
-                    ]
+                    &[books[0], books[1], comics, manga],
+                    false
                 ),
             ]
         );
@@ -1551,7 +1555,13 @@ mod tests {
         );
         assert!(own.sealed_key().is_none());
 
-        db_metadata::keep_key(&conn, MetadataProvider::Metron, "c2VhbGVkIGtleQ==", 1).unwrap();
+        db_providers::keep_key(
+            &conn,
+            MetadataProvider::Metron.as_str(),
+            "c2VhbGVkIGtleQ==",
+            1,
+        )
+        .unwrap();
         let cleared = clear_with_provider(&conn, saga, metron).unwrap();
 
         assert_eq!(
@@ -1582,7 +1592,13 @@ mod tests {
             Some(MetadataError::InvalidProvider)
         ));
 
-        db_metadata::keep_key(&conn, MetadataProvider::ComicVine, "c2VhbGVkIGtleQ==", 1).unwrap();
+        db_providers::keep_key(
+            &conn,
+            MetadataProvider::ComicVine.as_str(),
+            "c2VhbGVkIGtleQ==",
+            1,
+        )
+        .unwrap();
         let cleared = clear_with_provider(&conn, vinland, comicvine).unwrap();
 
         assert_eq!(cleared.provider(), MetadataProvider::ComicVine);

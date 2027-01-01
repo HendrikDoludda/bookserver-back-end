@@ -675,7 +675,7 @@ pub enum ApplicationSetUpErrors {
 /// Every error a client can get besides a 500, with its status and key.
 #[cfg(any(test, feature = "test-support"))]
 pub fn client_error_cases() -> Vec<(AppErrors, StatusCode, &'static str)> {
-    use crate::providers::{contact::ContactError, ProviderError};
+    use crate::providers::{contact::ContactError, keys::KeyError, ProviderError};
     use AuthenticationError as Auth;
     vec![
         (
@@ -700,6 +700,16 @@ pub fn client_error_cases() -> Vec<(AppErrors, StatusCode, &'static str)> {
             ContactError::Invalid.into(),
             StatusCode::BAD_REQUEST,
             "invalid_metadata_contact",
+        ),
+        (
+            KeyError::NoKeyedProvider.into(),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            KeyError::Invalid.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_provider_key",
         ),
         (
             Auth::IncorrectCredentials(Some(1)).into(),
@@ -1027,6 +1037,7 @@ mod tests {
             Auth::StringToPasswordHashConversionFailed.into(),
             Auth::TotpFailure.into(),
             Auth::NoClientAddress.into(),
+            crate::providers::keys::KeyError::NotSealed.into(),
             EmailErrors::SMTPConnectionFailed.into(),
             EmailErrors::ClientBuilderFailed.into(),
             EmailErrors::SendingFailure.into(),

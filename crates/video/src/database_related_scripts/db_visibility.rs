@@ -43,6 +43,25 @@ impl InDirectory for Track {
         JOIN video_files AS files ON files.id = tracks.file_id WHERE tracks.id = ?1";
 }
 
+/// Whether the user may see a movie or a show the person `person_id` is credited in.
+pub fn sees_person(conn: &Connection, user_id: i64, person_id: i64) -> Result<bool, DatabaseError> {
+    let query = format!(
+        "SELECT EXISTS (SELECT 1 FROM video_credits AS credits \
+         JOIN video_metadata AS known ON known.id = credits.metadata_id \
+         LEFT JOIN video_movies AS movies ON movies.id = known.movie_id \
+         LEFT JOIN video_shows AS shows ON shows.id = known.show_id \
+         WHERE credits.person_id = ?1 \
+         AND COALESCE(movies.directory_id, shows.directory_id) IN {})",
+        directories_seen_by("?2")
+    );
+    conn.query_row(&query, params![person_id, user_id], |row| row.get(0))
+        .map_err(logged(
+            "reading",
+            "video_credits",
+            DatabaseError::QueryFailure,
+        ))
+}
+
 /// Whether the one of `T` with the id `id` exists and the user may see it.
 pub fn sees<T: InDirectory>(
     conn: &Connection,

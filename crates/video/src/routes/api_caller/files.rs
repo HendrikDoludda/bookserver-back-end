@@ -9,9 +9,16 @@ use axum::{
     http::{Request, Response},
 };
 
-use crate::routes::{
-    readers::{EpisodeReader, FileReader, MovieReader, SeasonReader, ShowReader, SubtitleReader},
-    served_files::{picture_file, subtitle_file, video_file, PictureOf},
+use crate::{
+    database_related_scripts::db_video_metadata::PictureSlot,
+    metadata::WorkId,
+    routes::{
+        readers::{
+            EpisodeReader, FileReader, MovieReader, PersonReader, SeasonReader, ShowReader,
+            SubtitleReader,
+        },
+        served_files::{picture_file, subtitle_file, video_file},
+    },
 };
 use bookserver_core::{
     db::Database, error_types::AppErrors, scanner::cover_image_retriever::Covers,
@@ -47,7 +54,13 @@ pub async fn get_movie_poster(
     State(covers): State<Covers>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    send_picture(db, covers, PictureOf::MoviePoster(movie.id), request).await
+    send_picture(
+        db,
+        covers,
+        PictureSlot::WorkPoster(WorkId::Movie(movie.id)),
+        request,
+    )
+    .await
 }
 
 /// `GET /api/v1/video/movies/{id}/backdrop`.
@@ -57,7 +70,13 @@ pub async fn get_movie_backdrop(
     State(covers): State<Covers>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    send_picture(db, covers, PictureOf::MovieBackdrop(movie.id), request).await
+    send_picture(
+        db,
+        covers,
+        PictureSlot::WorkBackdrop(WorkId::Movie(movie.id)),
+        request,
+    )
+    .await
 }
 
 /// `GET /api/v1/video/shows/{id}/poster`.
@@ -67,7 +86,13 @@ pub async fn get_show_poster(
     State(covers): State<Covers>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    send_picture(db, covers, PictureOf::ShowPoster(show.id), request).await
+    send_picture(
+        db,
+        covers,
+        PictureSlot::WorkPoster(WorkId::Show(show.id)),
+        request,
+    )
+    .await
 }
 
 /// `GET /api/v1/video/shows/{id}/backdrop`.
@@ -77,7 +102,13 @@ pub async fn get_show_backdrop(
     State(covers): State<Covers>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    send_picture(db, covers, PictureOf::ShowBackdrop(show.id), request).await
+    send_picture(
+        db,
+        covers,
+        PictureSlot::WorkBackdrop(WorkId::Show(show.id)),
+        request,
+    )
+    .await
 }
 
 /// `GET /api/v1/video/seasons/{id}/poster`.
@@ -87,7 +118,7 @@ pub async fn get_season_poster(
     State(covers): State<Covers>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    send_picture(db, covers, PictureOf::SeasonPoster(season.id), request).await
+    send_picture(db, covers, PictureSlot::SeasonPoster(season.id), request).await
 }
 
 /// `GET /api/v1/video/episodes/{id}/still`.
@@ -97,13 +128,24 @@ pub async fn get_episode_still(
     State(covers): State<Covers>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
-    send_picture(db, covers, PictureOf::EpisodeStill(episode.id), request).await
+    send_picture(db, covers, PictureSlot::EpisodeStill(episode.id), request).await
+}
+
+/// `GET /api/v1/video/people/{id}/portrait`: TMDB's picture of someone credited in a movie or a
+/// show the caller may see.
+pub async fn get_portrait(
+    person: PersonReader,
+    State(db): State<Arc<Database>>,
+    State(covers): State<Covers>,
+    request: Request<Body>,
+) -> Result<Response<Body>, AppErrors> {
+    send_picture(db, covers, PictureSlot::Portrait(person.id), request).await
 }
 
 async fn send_picture(
     db: Arc<Database>,
     covers: Covers,
-    picture: PictureOf,
+    picture: PictureSlot,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppErrors> {
     let path = picture_file(db, &covers, picture).await?;

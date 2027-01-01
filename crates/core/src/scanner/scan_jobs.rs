@@ -47,7 +47,7 @@ pub struct ScanJobs {
 
 impl ScanJobs {
     /// Starts the worker that runs every scan of `db`'s directories, one at a time, through the
-    /// scanners of `modules` that `switches` has on.
+    /// scanners of `modules` that `switches` has on, and tells those modules after each.
     pub fn start(
         db: Arc<Database>,
         covers: Covers,
@@ -67,15 +67,16 @@ impl ScanJobs {
                 if !asked {
                     return;
                 }
-                let (db, covers) = (Arc::clone(&db), covers.clone());
-                let (modules, switches) = (modules.clone(), switches.clone());
+                let (scanned, written) = (Arc::clone(&db), covers.clone());
+                let (read_by, switched) = (modules.clone(), switches.clone());
                 worker
                     .run_next(STALL_LIMIT, move |scope, heartbeat, progress| {
                         scan::scan(
-                            &db, &covers, &modules, &switches, scope, heartbeat, progress,
+                            &scanned, &written, &read_by, &switched, scope, heartbeat, progress,
                         )
                     })
                     .await;
+                modules.may_look_up(&switches, &db, &covers);
             }
         });
         jobs
@@ -825,5 +826,55 @@ mod tests {
         );
         release_second.send(()).unwrap();
         running.await.unwrap();
+    }
+
+    /// A module that counts how often it is told there may be items to look up.
+    struct Told {
+        id: ModuleId,
+        library_types: &'static [LibraryType],
+        told: tokio::sync::mpsc::UnboundedSender<ModuleId>,
+    }
+
+    impl Module for Told {
+        fn id(&self) -> ModuleId {
+            self.id
+        }
+
+        fn library_types(&self) -> &'static [LibraryType] {
+            self.library_types
+        }
+
+        fn may_look_up(&self, _: &Arc<Database>, _: &Covers, modules: &Modules) {
+            assert!(modules.get(self.id).is_some());
+            self.told.send(self.id).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn each_module_that_is_on_is_told_after_a_scan_that_there_may_be_items_to_look_up() {
+        let temp = TempDatabase::open();
+        let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let module = |id, library_types| -> Arc<dyn Module> {
+            Arc::new(Told {
+                id,
+                library_types,
+                told: told.clone(),
+            })
+        };
+        let modules = Modules::new(vec![
+            module(ModuleId::Music, &[LibraryType::Music]),
+            module(ModuleId::Video, &[LibraryType::Movies]),
+        ])
+        .unwrap();
+        let switches = ModuleSwitches::default();
+        switches.set(ModuleId::Music, false);
+        let covers = Covers::unmade(temp.db.folder().join("covers"));
+        let jobs = ScanJobs::start(Arc::clone(&temp.db), covers, modules, switches);
+
+        jobs.queue(ScanScope::All, ScanTrigger::Request);
+
+        assert_eq!(heard.recv().await, Some(ModuleId::Video));
+        assert!(jobs.status().last.is_some(), "once the scan ended");
+        assert!(heard.try_recv().is_err(), "the other one is off");
     }
 }

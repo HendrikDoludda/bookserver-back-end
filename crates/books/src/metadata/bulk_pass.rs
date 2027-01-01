@@ -475,11 +475,15 @@ mod tests {
     use crate::{
         book_models::UNKNOWN_AUTHOR,
         data_models::metadata_model::FinishedBulkPass,
-        metadata::{provider_keys::ProviderKey, MetadataProvider},
+        metadata::MetadataProvider,
         test_support::{test_provider_keys, ProviderStub},
     };
-    use bookserver_core::test_support::{
-        capture_logs_of, encoded_image, memory_connection, module_error, TempDatabase,
+    use bookserver_core::{
+        database_related_scripts::db_providers,
+        providers::keys::ProviderKey,
+        test_support::{
+            capture_logs_of, encoded_image, memory_connection, module_error, TempDatabase,
+        },
     };
 
     fn library(conn: &Connection, library_type: &str, sensitive: bool) -> i64 {
@@ -1038,11 +1042,11 @@ mod tests {
             .setup_new_transaction(|conn| {
                 let key = ProviderKey::new("refused").unwrap();
                 let sealed = test_provider_keys()
-                    .seal(MetadataProvider::Metron, &key)
+                    .seal(MetadataProvider::Metron.as_str(), &key)
                     .unwrap();
-                Ok(db_metadata::keep_key(
+                Ok(db_providers::keep_key(
                     conn,
-                    MetadataProvider::Metron,
+                    MetadataProvider::Metron.as_str(),
                     &sealed,
                     1,
                 )?)

@@ -40,6 +40,7 @@ use crate::{
             list_managed_locales, save_locale_text, update_locale,
         },
         metadata_contact::{get_metadata_contact, remove_metadata_contact, set_metadata_contact},
+        metadata_providers::{list_metadata_providers, remove_provider_key, set_provider_key},
         modules::{list_modules, switch_module},
         scans::{scan_all_directories, scan_directory, scan_status},
         settings::{get_settings, replace_settings},
@@ -176,6 +177,11 @@ fn core_routes() -> Router<CoreState> {
             get(get_metadata_contact)
                 .put(set_metadata_contact)
                 .delete(remove_metadata_contact),
+        )
+        .route("/metadata/providers", get(list_metadata_providers))
+        .route(
+            "/metadata/providers/{name}/key",
+            put(set_provider_key).delete(remove_provider_key),
         )
         .route("/server", get(server_info))
         .route("/auth/register", post(sign_up))

@@ -50,6 +50,11 @@ impl CoverHost {
         }
     }
 
+    /// The image host's scheme, host and port, as an address starts with them.
+    pub fn origin(&self) -> String {
+        self.origin.origin().ascii_serialization()
+    }
+
     /// Whether `cover_url` has the image host's scheme, host and port.
     pub fn hosts(&self, cover_url: &str) -> bool {
         on_origin(cover_url, &self.origin).is_some()

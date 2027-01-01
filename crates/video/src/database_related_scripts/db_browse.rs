@@ -9,8 +9,10 @@ use super::{db_video::rows, video_rows::WorkRow};
 use crate::{
     data_models::{
         browse_model::{EpisodeEntry, MovieEntry, SeasonEntry, ShowEntry, ShowName},
+        metadata_model::{Details, EpisodeDetails, Genre, Person},
         progress_model::{Progress, Watchable},
     },
+    metadata::{tmdb::PROVIDER, WorkId},
     video_models::{Episode, Movie, Season, Show, VideoFile},
 };
 use bookserver_core::{
@@ -27,23 +29,87 @@ const BEST_FIRST: &str = "(SELECT MAX(tracks.width * tracks.height) FROM video_t
     WHERE tracks.file_id = files.id AND tracks.kind = 'video') DESC NULLS LAST, \
     files.bitrate DESC NULLS LAST, files.id";
 
+/// The fewest votes a rating of TMDB's is shown from: a handful says nothing.
+const FEWEST_VOTES: i64 = 10;
+
+/// What TMDB says of `movies`, and of `shows`.
+const MOVIE_KNOWN: &str = "LEFT JOIN video_metadata AS known ON known.movie_id = movies.id";
+const SHOW_KNOWN: &str = "LEFT JOIN video_metadata AS known ON known.show_id = shows.id";
+
+/// What [`show_name`] reads of `shows` and `known`: TMDB's title, and the pictures beside the
+/// files before TMDB's.
+const SHOW_NAME: &str = "shows.id, COALESCE(known.title, shows.title), \
+    COALESCE(shows.poster_image, known.poster_image), \
+    COALESCE(shows.backdrop_image, known.backdrop_image)";
+
+/// The rating of a row of TMDB's called `row`, once enough people gave one.
+fn rating_of(row: &str) -> String {
+    format!("CASE WHEN {row}.votes >= {FEWEST_VOTES} THEN {row}.rating END")
+}
+
+/// Who matched `known`, when the user `?2` is an admin.
+const MATCHED: &str = "CASE WHEN known.tmdb_id IS NOT NULL AND EXISTS \
+    (SELECT 1 FROM users WHERE users.id = ?2 AND users.role = 'admin') THEN known.matched_by END";
+
+/// What tells a picture from the one it replaced: the start of its file's name, a hash of its
+/// bytes.
+fn tag(image: Option<String>) -> Option<String> {
+    const LENGTH: usize = 16;
+    image.map(|name| {
+        let hash = name.split('.').next().unwrap_or_default();
+        hash.chars().take(LENGTH).collect()
+    })
+}
+
 /// The ids as the JSON array `json_each` reads: a statement takes only so many parameters, and a
 /// library may hold more movies.
 fn listed(ids: &[i64]) -> String {
     serde_json::Value::from(ids).to_string()
 }
 
-/// The movies or the shows of the library `library_id`, in no order.
+/// The movies or the shows of the library `library_id`, only those of TMDB's genre `genre` when
+/// given, in no order.
 pub fn works_in_library<W: WorkRow>(
     conn: &Connection,
     library_id: i64,
+    genre: Option<i64>,
 ) -> Result<Vec<i64>, DatabaseError> {
     let table = W::TABLE;
     let query = format!(
         "SELECT {table}.id FROM {table} JOIN directories ON directories.id = {table}.directory_id \
-         WHERE directories.library_id = ?1"
+         WHERE directories.library_id = ?1 AND (?2 IS NULL OR EXISTS \
+         (SELECT 1 FROM video_metadata AS known \
+         JOIN video_metadata_genres AS genres ON genres.metadata_id = known.id \
+         WHERE known.{} = {table}.id AND genres.genre_id = ?2))",
+        W::IN_METADATA
     );
-    rows(conn, table, &query, [library_id], |row| row.get(0))
+    rows(conn, table, &query, params![library_id, genre], |row| {
+        row.get(0)
+    })
+}
+
+/// The genres of the library `library_id`'s movies and shows, in no order.
+pub fn genres_in_library(conn: &Connection, library_id: i64) -> Result<Vec<Genre>, DatabaseError> {
+    rows(
+        conn,
+        "video_genres",
+        "SELECT DISTINCT genres.id, genres.name FROM video_metadata AS known \
+         JOIN video_metadata_genres AS links ON links.metadata_id = known.id \
+         JOIN video_genres AS genres ON genres.id = links.genre_id \
+         LEFT JOIN video_movies AS movies ON movies.id = known.movie_id \
+         LEFT JOIN video_shows AS shows ON shows.id = known.show_id \
+         JOIN directories ON directories.id = COALESCE(movies.directory_id, shows.directory_id) \
+         WHERE directories.library_id = ?1",
+        [library_id],
+        read_genre,
+    )
+}
+
+fn read_genre(row: &Row) -> rusqlite::Result<Genre> {
+    Ok(Genre {
+        id: row.get(0)?,
+        name: row.get(1)?,
+    })
 }
 
 /// The movies `ids` names, in its order, with the user's progress.
@@ -53,19 +119,26 @@ pub fn movies(
     ids: &[i64],
 ) -> Result<Vec<WithId<MovieEntry>>, DatabaseError> {
     let files = files_of_movies(conn, ids)?;
+    let rating = rating_of("known");
+    let query = format!(
+        "SELECT movies.id, COALESCE(known.title, movies.title), \
+         COALESCE(movies.year, CAST(substr(known.released_on, 1, 4) AS INTEGER)), \
+         COALESCE(movies.poster_image, known.poster_image), \
+         COALESCE(movies.backdrop_image, known.backdrop_image), \
+         progress.position_ms, COALESCE(progress.watched, 0), {rating}, {MATCHED} \
+         FROM json_each(?1) AS asked JOIN video_movies AS movies ON movies.id = asked.value \
+         {MOVIE_KNOWN} LEFT JOIN video_progress AS progress \
+         ON progress.movie_id = movies.id AND progress.user_id = ?2 ORDER BY asked.key"
+    );
     rows(
         conn,
         Movie::TABLE,
-        "SELECT movies.id, movies.title, movies.year, \
-         movies.poster_image IS NOT NULL, movies.backdrop_image IS NOT NULL, \
-         progress.position_ms, COALESCE(progress.watched, 0) \
-         FROM json_each(?1) AS asked JOIN video_movies AS movies ON movies.id = asked.value \
-         LEFT JOIN video_progress AS progress \
-         ON progress.movie_id = movies.id AND progress.user_id = ?2 ORDER BY asked.key",
+        &query,
         params![listed(ids), user_id],
         |row| {
             let id = row.get(0)?;
             let title: String = row.get(1)?;
+            let (poster, backdrop) = (tag(row.get(3)?), tag(row.get(4)?));
             Ok(WithId {
                 id,
                 data: MovieEntry {
@@ -73,8 +146,12 @@ pub fn movies(
                     title,
                     year: row.get(2)?,
                     duration_ms: length_of(files.get(&id)),
-                    has_poster: row.get(3)?,
-                    has_backdrop: row.get(4)?,
+                    rating: row.get(7)?,
+                    has_poster: poster.is_some(),
+                    has_backdrop: backdrop.is_some(),
+                    poster_tag: poster,
+                    backdrop_tag: backdrop,
+                    matched: row.get(8)?,
                     progress: progress_at(row, 5)?,
                 },
             })
@@ -88,11 +165,10 @@ pub fn shows(
     user_id: i64,
     ids: &[i64],
 ) -> Result<Vec<WithId<ShowEntry>>, DatabaseError> {
-    rows(
-        conn,
-        Show::TABLE,
-        "SELECT shows.id, shows.title, shows.year, \
-         shows.poster_image IS NOT NULL, shows.backdrop_image IS NOT NULL, \
+    let rating = rating_of("known");
+    let query = format!(
+        "SELECT {SHOW_NAME}, \
+         COALESCE(shows.year, CAST(substr(known.released_on, 1, 4) AS INTEGER)), \
          (SELECT COUNT(*) FROM video_seasons AS seasons \
          JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
          WHERE seasons.show_id = shows.id), \
@@ -100,22 +176,31 @@ pub fn shows(
          JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
          JOIN video_progress AS progress \
          ON progress.episode_id = episodes.id AND progress.user_id = ?2 AND progress.watched \
-         WHERE seasons.show_id = shows.id) \
+         WHERE seasons.show_id = shows.id), {rating}, {MATCHED} \
          FROM json_each(?1) AS asked JOIN video_shows AS shows ON shows.id = asked.value \
-         ORDER BY asked.key",
+         {SHOW_KNOWN} ORDER BY asked.key"
+    );
+    rows(
+        conn,
+        Show::TABLE,
+        &query,
         params![listed(ids), user_id],
         |row| {
-            let title: String = row.get(1)?;
+            let show = show_name(row)?;
             Ok(WithId {
-                id: row.get(0)?,
+                id: show.id,
                 data: ShowEntry {
-                    initial: initial(&title),
-                    title,
-                    year: row.get(2)?,
-                    has_poster: row.get(3)?,
-                    has_backdrop: row.get(4)?,
+                    initial: initial(&show.title),
+                    title: show.title,
+                    year: row.get(4)?,
+                    rating: row.get(7)?,
+                    has_poster: show.has_poster,
+                    has_backdrop: show.has_backdrop,
+                    poster_tag: show.poster_tag,
+                    backdrop_tag: show.backdrop_tag,
                     episode_count: row.get(5)?,
                     watched_count: row.get(6)?,
+                    matched: row.get(8)?,
                 },
             })
         },
@@ -148,32 +233,32 @@ pub fn seasons(
     user_id: i64,
     show_id: i64,
 ) -> Result<Vec<WithId<SeasonEntry>>, DatabaseError> {
-    rows(
-        conn,
-        Season::TABLE,
-        "SELECT shows.id, shows.title, \
-         shows.poster_image IS NOT NULL, shows.backdrop_image IS NOT NULL, \
-         seasons.id, seasons.number, seasons.poster_image IS NOT NULL, \
-         COUNT(episodes.id), COUNT(progress.episode_id) \
+    let query = format!(
+        "SELECT {SHOW_NAME}, seasons.id, seasons.number, \
+         COALESCE(seasons.poster_image, details.poster_image), \
+         COUNT(episodes.id), COUNT(progress.episode_id), details.title \
          FROM video_seasons AS seasons JOIN video_shows AS shows ON shows.id = seasons.show_id \
+         {SHOW_KNOWN} LEFT JOIN video_season_metadata AS details ON details.season_id = seasons.id \
          LEFT JOIN video_episodes AS episodes ON episodes.season_id = seasons.id \
          LEFT JOIN video_progress AS progress \
          ON progress.episode_id = episodes.id AND progress.user_id = ?2 AND progress.watched \
-         WHERE shows.id = ?1 GROUP BY seasons.id ORDER BY seasons.number",
-        [show_id, user_id],
-        |row| {
-            Ok(WithId {
-                id: row.get(4)?,
-                data: SeasonEntry {
-                    show: show_name(row)?,
-                    number: row.get(5)?,
-                    has_poster: row.get(6)?,
-                    episode_count: row.get(7)?,
-                    watched_count: row.get(8)?,
-                },
-            })
-        },
-    )
+         WHERE shows.id = ?1 GROUP BY seasons.id ORDER BY seasons.number"
+    );
+    rows(conn, Season::TABLE, &query, [show_id, user_id], |row| {
+        let poster = tag(row.get(6)?);
+        Ok(WithId {
+            id: row.get(4)?,
+            data: SeasonEntry {
+                show: show_name(row)?,
+                number: row.get(5)?,
+                title: row.get(9)?,
+                has_poster: poster.is_some(),
+                poster_tag: poster,
+                episode_count: row.get(7)?,
+                watched_count: row.get(8)?,
+            },
+        })
+    })
 }
 
 /// The episodes of the show `show_id` in order, season by season.
@@ -206,24 +291,30 @@ pub fn episodes(
     ids: &[i64],
 ) -> Result<Vec<WithId<EpisodeEntry>>, DatabaseError> {
     let files = files_of_episodes(conn, ids)?;
-    rows(
-        conn,
-        Episode::TABLE,
-        "SELECT shows.id, shows.title, \
-         shows.poster_image IS NOT NULL, shows.backdrop_image IS NOT NULL, \
+    let rating = rating_of("details");
+    let query = format!(
+        "SELECT {SHOW_NAME}, \
          episodes.id, seasons.id, seasons.number, episodes.number, episodes.aired_on, \
-         episodes.title, episodes.still_image IS NOT NULL, \
-         progress.position_ms, COALESCE(progress.watched, 0) \
+         COALESCE(details.title, episodes.title), \
+         COALESCE(episodes.still_image, details.still_image), \
+         progress.position_ms, COALESCE(progress.watched, 0), {rating} \
          FROM json_each(?1) AS asked \
          JOIN video_episodes AS episodes ON episodes.id = asked.value \
          JOIN video_seasons AS seasons ON seasons.id = episodes.season_id \
-         JOIN video_shows AS shows ON shows.id = seasons.show_id \
+         JOIN video_shows AS shows ON shows.id = seasons.show_id {SHOW_KNOWN} \
+         LEFT JOIN video_episode_metadata AS details ON details.episode_id = episodes.id \
          LEFT JOIN video_progress AS progress \
-         ON progress.episode_id = episodes.id AND progress.user_id = ?2 ORDER BY asked.key",
+         ON progress.episode_id = episodes.id AND progress.user_id = ?2 ORDER BY asked.key"
+    );
+    rows(
+        conn,
+        Episode::TABLE,
+        &query,
         params![listed(ids), user_id],
         |row| {
             let id = row.get(4)?;
             let files = files.get(&id);
+            let still = tag(row.get(10)?);
             Ok(WithId {
                 id,
                 data: EpisodeEntry {
@@ -234,7 +325,9 @@ pub fn episodes(
                     aired_on: row.get(8)?,
                     title: row.get(9)?,
                     duration_ms: length_of(files),
-                    has_still: row.get(10)?,
+                    rating: row.get(13)?,
+                    has_still: still.is_some(),
+                    still_tag: still,
                     file_ids: files
                         .map(|files| files.iter().map(|file| file.id).collect())
                         .unwrap_or_default(),
@@ -245,14 +338,103 @@ pub fn episodes(
     )
 }
 
-/// The show a row names in its first four columns.
+/// The show a row names in its first four columns, [`SHOW_NAME`].
 fn show_name(row: &Row) -> rusqlite::Result<ShowName> {
+    let (poster, backdrop) = (tag(row.get(2)?), tag(row.get(3)?));
     Ok(ShowName {
         id: row.get(0)?,
         title: row.get(1)?,
-        has_poster: row.get(2)?,
-        has_backdrop: row.get(3)?,
+        has_poster: poster.is_some(),
+        has_backdrop: backdrop.is_some(),
+        poster_tag: poster,
+        backdrop_tag: backdrop,
     })
+}
+
+// === What TMDB says ==========================================================
+
+/// What TMDB says of `work` beyond its list entry; `None` while it says nothing.
+pub fn details_of_work(conn: &Connection, work: WorkId) -> Result<Option<Details>, DatabaseError> {
+    let query = format!(
+        "SELECT id, tmdb_id, imdb_id, overview, tagline, content_rating, released_on, ended_on, \
+         status, studios, original_title FROM video_metadata \
+         WHERE {} = ?1 AND fetched_at IS NOT NULL",
+        work.column()
+    );
+    let found = rows(conn, "video_metadata", &query, [work.row()], |row| {
+        let studios: String = row.get(9)?;
+        let details = Details {
+            source: PROVIDER,
+            tmdb_id: row.get(1)?,
+            imdb_id: row.get(2)?,
+            original_title: row.get(10)?,
+            overview: row.get(3)?,
+            tagline: row.get(4)?,
+            content_rating: row.get(5)?,
+            released_on: row.get(6)?,
+            ended_on: row.get(7)?,
+            status: row.get(8)?,
+            studios: serde_json::from_str(&studios).unwrap_or_default(),
+            genres: Vec::new(),
+            people: Vec::new(),
+        };
+        Ok((row.get::<_, i64>(0)?, details))
+    })?;
+    let Some((metadata_id, details)) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    let genres = rows(
+        conn,
+        "video_genres",
+        "SELECT genres.id, genres.name FROM video_metadata_genres AS links \
+         JOIN video_genres AS genres ON genres.id = links.genre_id \
+         WHERE links.metadata_id = ?1 ORDER BY links.position",
+        [metadata_id],
+        read_genre,
+    )?;
+    let people = rows(
+        conn,
+        "video_credits",
+        "SELECT people.id, people.name, credits.kind, credits.role, people.portrait_image \
+         FROM video_credits AS credits JOIN video_people AS people ON people.id = credits.person_id \
+         WHERE credits.metadata_id = ?1 ORDER BY credits.position",
+        [metadata_id],
+        |row| {
+            Ok(Person {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                kind: row.get(2)?,
+                role: row.get(3)?,
+                portrait_tag: tag(row.get(4)?),
+            })
+        },
+    )?;
+    Ok(Some(Details {
+        genres,
+        people,
+        ..details
+    }))
+}
+
+/// As [`details_of_work`], of an episode.
+pub fn details_of_episode(
+    conn: &Connection,
+    episode_id: i64,
+) -> Result<Option<EpisodeDetails>, DatabaseError> {
+    let found = rows(
+        conn,
+        "video_episode_metadata",
+        "SELECT overview, aired_on FROM video_episode_metadata WHERE episode_id = ?1",
+        [episode_id],
+        |row| {
+            Ok(EpisodeDetails {
+                source: PROVIDER,
+                overview: row.get(0)?,
+                released_on: row.get(1)?,
+            })
+        },
+    )?;
+    Ok(found.into_iter().next())
 }
 
 /// The progress a row holds in the two columns from `column` on.

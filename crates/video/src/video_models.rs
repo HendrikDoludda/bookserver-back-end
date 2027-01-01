@@ -293,3 +293,72 @@ pub struct Chapter {
     pub start_ms: i64,
     pub title: Option<String>,
 }
+
+/// Who matched a movie or a show to its TMDB entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MatchedBy {
+    /// An admin; no pass changes it.
+    Admin,
+    /// A pass, which was certain.
+    Auto,
+}
+
+impl MatchedBy {
+    pub const ALL: [MatchedBy; 2] = [MatchedBy::Admin, MatchedBy::Auto];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MatchedBy::Admin => "admin",
+            MatchedBy::Auto => "auto",
+        }
+    }
+}
+
+/// Whether a show still gets new episodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShowStatus {
+    Running,
+    Ended,
+}
+
+impl ShowStatus {
+    pub const ALL: [ShowStatus; 2] = [ShowStatus::Running, ShowStatus::Ended];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ShowStatus::Running => "running",
+            ShowStatus::Ended => "ended",
+        }
+    }
+}
+
+/// What someone did for a movie or a show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CreditKind {
+    Actor,
+    Director,
+    Writer,
+    /// Who thought a show up.
+    Creator,
+}
+
+impl CreditKind {
+    pub const ALL: [CreditKind; 4] = [
+        CreditKind::Actor,
+        CreditKind::Director,
+        CreditKind::Writer,
+        CreditKind::Creator,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CreditKind::Actor => "actor",
+            CreditKind::Director => "director",
+            CreditKind::Writer => "writer",
+            CreditKind::Creator => "creator",
+        }
+    }
+}

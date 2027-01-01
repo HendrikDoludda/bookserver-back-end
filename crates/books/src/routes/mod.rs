@@ -6,7 +6,6 @@ pub mod checkpoints;
 pub mod covers;
 pub mod library_management;
 pub mod metadata_lookup;
-pub mod metadata_providers;
 pub mod pdf_annotations;
 pub mod plan_to_read;
 pub mod reading_goals;

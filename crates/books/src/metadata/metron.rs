@@ -12,10 +12,10 @@ use super::{
     answer::{items, push_new, trimmed, whole_number},
     http::Endpoint,
     plain_text::plain_text,
-    provider_keys::ProviderKey,
     Caller, Candidate,
 };
 use crate::book_errors::MetadataError;
+use bookserver_core::providers::keys::ProviderKey;
 
 pub const URL: &str = "https://metron.cloud/api";
 
@@ -337,11 +337,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        database_related_scripts::db_metadata,
         metadata::{clear_with_provider, ClearedSeries, MetadataProvider, MetadataProviders},
         test_support::{test_provider_keys, ProviderStub},
     };
-    use bookserver_core::test_support::memory_connection;
+    use bookserver_core::{
+        database_related_scripts::db_providers, test_support::memory_connection,
+    };
 
     /// Shaped after the series list in Mokkari's schemas (Metron's own client), 2026-11-30 — not
     /// yet checked against a live answer: a series named after the search late on the page, one
@@ -397,9 +398,12 @@ mod tests {
 
     fn store_key(conn: &Connection, key: &str) {
         let sealed = test_provider_keys()
-            .seal(MetadataProvider::Metron, &ProviderKey::new(key).unwrap())
+            .seal(
+                MetadataProvider::Metron.as_str(),
+                &ProviderKey::new(key).unwrap(),
+            )
             .unwrap();
-        db_metadata::keep_key(conn, MetadataProvider::Metron, &sealed, 1).unwrap();
+        db_providers::keep_key(conn, MetadataProvider::Metron.as_str(), &sealed, 1).unwrap();
     }
 
     fn cleared_in(conn: &Connection) -> ClearedSeries {
@@ -592,13 +596,14 @@ mod tests {
     async fn a_key_that_no_longer_opens_asks_nothing_and_counts_as_missing() {
         let stub = metron().await;
         let conn = memory_connection();
-        let sealed = crate::metadata::provider_keys::ProviderKeyCipher::from_signing_key(&[8; 32])
-            .seal(
-                MetadataProvider::Metron,
-                &ProviderKey::new("m-token").unwrap(),
-            )
-            .unwrap();
-        db_metadata::keep_key(&conn, MetadataProvider::Metron, &sealed, 1).unwrap();
+        let sealed =
+            bookserver_core::providers::keys::ProviderKeyCipher::from_signing_key(&[8; 32])
+                .seal(
+                    MetadataProvider::Metron.as_str(),
+                    &ProviderKey::new("m-token").unwrap(),
+                )
+                .unwrap();
+        db_providers::keep_key(&conn, MetadataProvider::Metron.as_str(), &sealed, 1).unwrap();
         let series = cleared_in(&conn);
 
         let result = providers_at(&stub)

@@ -11,11 +11,13 @@ use crate::{
     data_models::{
         browse_model::{
             EpisodeEntry, FileEntry, MovieEntry, MovieListQuery, MovieOrder, SeasonEntry,
-            ShowEntry, ShowListQuery, ShowOrder, TrackEntry, WithFiles,
+            ShowEntry, ShowListQuery, ShowOrder, TrackEntry, WithDetails, WithFiles,
         },
+        metadata_model::{Details, EpisodeDetails, Genre},
         progress_model::Watchable,
     },
     database_related_scripts::{db_browse, db_video},
+    metadata::WorkId,
     video_models::{Movie, Show, Track, TrackSource, VideoFile},
 };
 use bookserver_core::{
@@ -51,7 +53,7 @@ pub async fn movies_of_library(
     let mut movies = db
         .read(move |conn| {
             require_type(conn, library_id, LibraryType::Movies)?;
-            let ids = db_browse::works_in_library::<Movie>(conn, library_id)?;
+            let ids = db_browse::works_in_library::<Movie>(conn, library_id, query.genre)?;
             Ok(db_browse::movies(conn, user_id, &ids)?)
         })
         .await?;
@@ -64,6 +66,9 @@ pub async fn movies_of_library(
         MovieOrder::Year => by_year(&mut movies, direction, |movie| (movie.year, &movie.title)),
         // Ids run in the order movies were found: AUTOINCREMENT never hands an id out twice.
         MovieOrder::Added => by_newest(&mut movies, direction, |movie| movie.id),
+        MovieOrder::Rating => {
+            by_rating(&mut movies, direction, |movie| (movie.rating, &movie.title));
+        }
     }
     Ok(page.cut(movies))
 }
@@ -79,7 +84,7 @@ pub async fn shows_of_library(
     let (mut shows, newest) = db
         .read(move |conn| {
             require_type(conn, library_id, LibraryType::Shows)?;
-            let ids = db_browse::works_in_library::<Show>(conn, library_id)?;
+            let ids = db_browse::works_in_library::<Show>(conn, library_id, query.genre)?;
             let shows = db_browse::shows(conn, user_id, &ids)?;
             Ok((shows, db_browse::newest_episodes(conn, library_id)?))
         })
@@ -95,6 +100,7 @@ pub async fn shows_of_library(
         ShowOrder::LatestEpisode => {
             by_newest(&mut shows, direction, |show| newest.get(&show.id).copied());
         }
+        ShowOrder::Rating => by_rating(&mut shows, direction, |show| (show.rating, &show.title)),
     }
     Ok(page.cut(shows))
 }
@@ -133,6 +139,50 @@ fn by_year<T: Serialize>(
     });
 }
 
+/// By rating, the best first unless `direction` says otherwise, those without one last either way,
+/// equal ones by title.
+fn by_rating<T: Serialize>(
+    items: &mut [WithId<T>],
+    direction: Option<SortDirection>,
+    rating_and_title: impl Fn(&T) -> (Option<f64>, &str),
+) {
+    let direction = direction.unwrap_or(SortDirection::Desc);
+    items.sort_by_cached_key(|item| {
+        let (rating, title) = rating_and_title(&item.data);
+        (
+            rating.is_none(),
+            Directed {
+                // A float has no total order; TMDB's ratings have three decimals at most.
+                key: rating.map(|rating| (rating * 1000.0).round() as i64),
+                direction,
+            },
+            name_order(title, item.id),
+        )
+    });
+}
+
+/// The genres of the library `library_id`'s movies or shows by name; 404 `not_found` for a library
+/// of another type.
+pub async fn genres_of_library(
+    db: Arc<Database>,
+    library_id: i64,
+) -> Result<Vec<Genre>, AppErrors> {
+    let mut genres = db
+        .read(move |conn| {
+            let library = Database::get_entry_with_connection::<LibraryMetadata>(conn, library_id)?;
+            if !matches!(
+                library.library_type,
+                LibraryType::Movies | LibraryType::Shows
+            ) {
+                return Err(DatabaseError::EntryNotFound.into());
+            }
+            Ok(db_browse::genres_in_library(conn, library_id)?)
+        })
+        .await?;
+    genres.sort_by_cached_key(|genre| name_order(&genre.name, genre.id));
+    Ok(genres)
+}
+
 /// By the id `newest` answers, the newest first unless `direction` says otherwise.
 fn by_newest<T: Serialize, K: Ord>(
     items: &mut [WithId<T>],
@@ -151,24 +201,26 @@ pub async fn movie(
     db: Arc<Database>,
     user_id: i64,
     movie_id: i64,
-) -> Result<WithFiles<MovieEntry>, AppErrors> {
+) -> Result<WithFiles<MovieEntry, Details>, AppErrors> {
     db.read(move |conn| {
         let found = db_browse::movies(conn, user_id, &[movie_id])?;
         Ok(WithFiles {
             entry: only(found)?,
+            details: db_browse::details_of_work(conn, WorkId::Movie(movie_id))?,
             files: files_of(conn, Watchable::Movie(movie_id))?,
         })
     })
     .await
 }
 
-pub async fn show(
-    db: Arc<Database>,
-    user_id: i64,
-    show_id: i64,
-) -> Result<WithId<ShowEntry>, AppErrors> {
-    db.read(move |conn| Ok(only(db_browse::shows(conn, user_id, &[show_id])?)?))
-        .await
+pub async fn show(db: Arc<Database>, user_id: i64, show_id: i64) -> Result<WithDetails, AppErrors> {
+    db.read(move |conn| {
+        Ok(WithDetails {
+            entry: only(db_browse::shows(conn, user_id, &[show_id])?)?,
+            details: db_browse::details_of_work(conn, WorkId::Show(show_id))?,
+        })
+    })
+    .await
 }
 
 /// The episode `episode_id` with its files.
@@ -176,11 +228,12 @@ pub async fn episode(
     db: Arc<Database>,
     user_id: i64,
     episode_id: i64,
-) -> Result<WithFiles<EpisodeEntry>, AppErrors> {
+) -> Result<WithFiles<EpisodeEntry, EpisodeDetails>, AppErrors> {
     db.read(move |conn| {
         let found = db_browse::episodes(conn, user_id, &[episode_id])?;
         Ok(WithFiles {
             entry: only(found)?,
+            details: db_browse::details_of_episode(conn, episode_id)?,
             files: files_of(conn, Watchable::Episode(episode_id))?,
         })
     })

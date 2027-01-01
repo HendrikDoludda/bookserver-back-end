@@ -9,8 +9,8 @@ use rusqlite::{
 use serde::Serialize;
 
 use crate::video_models::{
-    Container, Episode, EpisodeColumns, Hdr, Movie, Season, SeasonColumns, Show, TrackKind,
-    VideoFile, VideoFileColumns, Work, WorkColumns,
+    Container, CreditKind, Episode, EpisodeColumns, Hdr, MatchedBy, Movie, Season, SeasonColumns,
+    Show, ShowStatus, TrackKind, VideoFile, VideoFileColumns, Work, WorkColumns,
 };
 use bookserver_core::{
     database_related_scripts::{
@@ -41,41 +41,24 @@ fn stored_as<T: Copy>(
         .ok_or(FromSqlError::InvalidType)
 }
 
-impl ToSql for Container {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
-    }
+/// Stores each enum as its `as_str`, and reads it back.
+macro_rules! stored_as_text {
+    ($($name:ident),+) => {$(
+        impl ToSql for $name {
+            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+                Ok(self.as_str().into())
+            }
+        }
+
+        impl FromSql for $name {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                stored_as(value, &$name::ALL, $name::as_str)
+            }
+        }
+    )+};
 }
 
-impl FromSql for Container {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        stored_as(value, &Container::ALL, Container::as_str)
-    }
-}
-
-impl ToSql for TrackKind {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
-    }
-}
-
-impl FromSql for TrackKind {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        stored_as(value, &TrackKind::ALL, TrackKind::as_str)
-    }
-}
-
-impl ToSql for Hdr {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
-    }
-}
-
-impl FromSql for Hdr {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        stored_as(value, &Hdr::ALL, Hdr::as_str)
-    }
-}
+stored_as_text!(Container, TrackKind, Hdr, MatchedBy, ShowStatus, CreditKind);
 
 // === Movies and shows ========================================================
 
@@ -90,6 +73,8 @@ pub trait WorkRow:
     + From<Work>
     + Into<Work>
 {
+    /// The column of `video_metadata` that names one.
+    const IN_METADATA: &'static str;
 }
 
 const WORK_COLUMNS: &str = "id, directory_id, title, year, match_key, tmdb_id, tvdb_id, imdb_id, \
@@ -138,7 +123,9 @@ fn insert_work(conn: &Connection, table: &'static str, work: &Work) -> Result<i6
     Ok(conn.last_insert_rowid())
 }
 
-impl WorkRow for Movie {}
+impl WorkRow for Movie {
+    const IN_METADATA: &'static str = "movie_id";
+}
 
 impl From<Work> for Movie {
     fn from(work: Work) -> Self {
@@ -188,7 +175,9 @@ impl Delete for Movie {
     type Column = WorkColumns;
 }
 
-impl WorkRow for Show {}
+impl WorkRow for Show {
+    const IN_METADATA: &'static str = "show_id";
+}
 
 impl From<Work> for Show {
     fn from(work: Work) -> Self {

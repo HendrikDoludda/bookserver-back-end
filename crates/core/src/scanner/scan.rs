@@ -142,13 +142,7 @@ fn remove_unnamed_covers(
     heartbeat: &Heartbeat,
 ) -> Result<usize, Box<dyn std::error::Error>> {
     let _deleting = covers.hold_deleting();
-    let named = db.read_now(|conn| {
-        let mut named = HashSet::new();
-        for module in modules.iter() {
-            named.extend(module.cover_names(conn)?);
-        }
-        Ok(named)
-    })?;
+    let named = db.read_now(|conn| named_covers(conn, modules))?;
     let mut removed = 0;
     for entry in fs::read_dir(&covers.folder)? {
         let entry = entry?;
@@ -163,6 +157,37 @@ fn remove_unnamed_covers(
         }
     }
     Ok(removed)
+}
+
+/// Every cover file a row of `modules` names.
+fn named_covers(conn: &Connection, modules: &Modules) -> Result<HashSet<String>, AppErrors> {
+    let mut named = HashSet::new();
+    for module in modules.iter() {
+        named.extend(module.cover_names(conn)?);
+    }
+    Ok(named)
+}
+
+/// Deletes the files in the cover folder that `choose` picks, told every one a row of `modules`
+/// names, and answers their names; a file that is gone already counts as deleted. Blocks the
+/// thread, and waits for every cover written outside a scan to be named.
+pub fn remove_covers(
+    db: &Database,
+    covers: &Covers,
+    modules: &Modules,
+    choose: impl FnOnce(&Connection, &HashSet<String>) -> Result<Vec<String>, AppErrors>,
+) -> Result<Vec<String>, AppErrors> {
+    let _deleting = covers.hold_deleting();
+    let mut chosen = db.read_now(|conn| choose(conn, &named_covers(conn, modules)?))?;
+    chosen.retain(|name| match fs::remove_file(covers.folder.join(name)) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            tracing::warn!("A cover can't be deleted: {error}");
+            false
+        }
+    });
+    Ok(chosen)
 }
 
 /// The module whose scanner reads `directory`: the one its library's type belongs to, if any.
@@ -944,6 +969,36 @@ mod tests {
 
         assert_eq!(tidying.await.unwrap(), 0);
         assert!(covers.path_of("fetched.png").exists());
+    }
+
+    #[test]
+    fn chosen_covers_are_deleted_and_answered_also_those_gone_already() {
+        let temp = TempDatabase::open();
+        let calls = Calls::default();
+        let books = naming(
+            stub(ModuleId::Books, &[LibraryType::Books], &calls),
+            &["named.png"],
+        );
+        let music = stub(ModuleId::Music, &[LibraryType::Comics], &calls);
+        let covers = cover_folder(&temp, &["named.png", "old.png", "other.png"]);
+
+        let removed = remove_covers(
+            &temp.db,
+            &covers,
+            &registered(books, music, &calls),
+            |_, named| {
+                Ok(["named.png", "old.png", "gone.png"]
+                    .map(String::from)
+                    .into_iter()
+                    .filter(|name| !named.contains(name))
+                    .collect())
+            },
+        );
+
+        assert_eq!(removed.unwrap(), ["old.png", "gone.png"]);
+        assert!(covers.path_of("named.png").exists());
+        assert!(covers.path_of("other.png").exists(), "it wasn't chosen");
+        assert!(!covers.path_of("old.png").exists());
     }
 
     #[test]

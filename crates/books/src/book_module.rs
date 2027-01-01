@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::scanner::pdf_helpers::PdfHelpers;
 use crate::{
     database_related_scripts::db_books,
-    metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
+    metadata::{metadata_jobs::MetadataJobs, provider_list, MetadataProviders},
     routes::{
         api_caller::{
             library::{
@@ -36,9 +36,8 @@ use crate::{
                 update_series,
             },
             metadata::{
-                choose_metadata_source, get_metadata_candidates, list_metadata_providers,
-                metadata_scan_status, rematch_library_metadata, remove_provider_key,
-                scan_all_metadata, scan_library_metadata, set_provider_key,
+                choose_metadata_source, get_metadata_candidates, metadata_scan_status,
+                rematch_library_metadata, scan_all_metadata, scan_library_metadata,
             },
             uploads::{list_folders, preview_uploads, upload_file},
         },
@@ -53,6 +52,7 @@ use bookserver_core::{
     error_types::AppErrors,
     models::{LibraryMetadata, LibraryType, WithId},
     modules::{Module, ModuleId},
+    providers::OfferedProvider,
     scanner::{
         cover_image_retriever::Covers,
         folder_watch::FolderWatch,
@@ -66,7 +66,6 @@ use bookserver_core::{
 #[derive(Clone)]
 pub struct BooksState {
     pub core: CoreState,
-    pub provider_keys: ProviderKeyCipher,
     pub metadata: MetadataProviders,
     pub metadata_jobs: MetadataJobs,
 }
@@ -92,12 +91,6 @@ impl FromRef<BooksState> for ScanJobs {
 impl FromRef<BooksState> for FolderWatch {
     fn from_ref(state: &BooksState) -> Self {
         state.core.watch.clone()
-    }
-}
-
-impl FromRef<BooksState> for ProviderKeyCipher {
-    fn from_ref(state: &BooksState) -> Self {
-        state.provider_keys.clone()
     }
 }
 
@@ -216,16 +209,10 @@ fn books_routes() -> Router<BooksState> {
         .route("/directories/{id}/files/{*path}", put(upload_file))
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
-        .route("/metadata/providers", get(list_metadata_providers))
-        .route(
-            "/metadata/providers/{name}/key",
-            put(set_provider_key).delete(remove_provider_key),
-        )
         .route("/search", get(search_catalog))
 }
 
 pub struct BooksModule {
-    provider_keys: ProviderKeyCipher,
     metadata: MetadataProviders,
     metadata_jobs: MetadataJobs,
     /// What renders a PDF's cover and counts its pages; without helpers a PDF gets neither, but
@@ -236,13 +223,8 @@ pub struct BooksModule {
 }
 
 impl BooksModule {
-    pub fn new(
-        provider_keys: ProviderKeyCipher,
-        metadata: MetadataProviders,
-        metadata_jobs: MetadataJobs,
-    ) -> Self {
+    pub fn new(metadata: MetadataProviders, metadata_jobs: MetadataJobs) -> Self {
         BooksModule {
-            provider_keys,
             metadata,
             metadata_jobs,
             pdf_helpers: PdfHelpers::none(),
@@ -279,7 +261,6 @@ impl Module for BooksModule {
     fn router(&self, core: &CoreState) -> Router {
         books_routes().with_state(BooksState {
             core: core.clone(),
-            provider_keys: self.provider_keys.clone(),
             metadata: self.metadata.clone(),
             metadata_jobs: self.metadata_jobs.clone(),
         })
@@ -310,6 +291,10 @@ impl Module for BooksModule {
 
     fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
         Ok(db_books::cover_names(conn)?)
+    }
+
+    fn metadata_providers(&self) -> Vec<OfferedProvider> {
+        provider_list()
     }
 
     fn removing_directory(&self, conn: &Connection, directory_id: i64) -> Result<(), AppErrors> {
@@ -348,7 +333,7 @@ mod tests {
 
     use crate::{
         metadata::MetadataProviders,
-        test_support::{test_provider_keys, BookFiles, BooksDatabase},
+        test_support::{BookFiles, BooksDatabase},
     };
     use bookserver_core::{
         routes::email_helper::Mailer,
@@ -369,7 +354,7 @@ mod tests {
             &format!("http://127.0.0.1:{}", unused_port()),
             Duration::from_secs(5),
         );
-        let books = BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new());
+        let books = BooksModule::new(metadata, MetadataJobs::new());
         let modules = Modules::new(vec![Arc::new(books)]).unwrap();
         for library_type in LibraryType::ALL {
             let owner = modules.owner_of(library_type).map(|module| module.id());

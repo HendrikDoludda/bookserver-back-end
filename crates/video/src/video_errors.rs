@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use thiserror::Error;
 
-use bookserver_core::error_types::ModuleError;
+use bookserver_core::{error_types::ModuleError, providers::ProviderError};
 
 /// Starting, joining and steering a watch room.
 #[derive(Error, Debug)]
@@ -35,6 +35,45 @@ impl ModuleError for WatchRoomError {
     }
 }
 
+/// Looking a movie or a show up on TMDB.
+#[derive(Error, Debug)]
+pub enum VideoMetadataError {
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+    #[error("The library is sensitive, so nothing of it is ever looked up online")]
+    SensitiveLibrary,
+    #[error("TMDB answers only with a key, and none is set")]
+    KeyMissing,
+    #[error("A search needs 1 to 200 characters")]
+    InvalidQuery,
+    #[error("TMDB has no such entry")]
+    NotFound,
+    #[error("A bulk pass runs already")]
+    PassInProgress,
+}
+
+impl ModuleError for VideoMetadataError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            VideoMetadataError::Provider(err) => err.status_and_key(),
+            VideoMetadataError::SensitiveLibrary => (StatusCode::CONFLICT, "sensitive_library"),
+            VideoMetadataError::KeyMissing => (StatusCode::CONFLICT, "provider_key_missing"),
+            VideoMetadataError::InvalidQuery => (StatusCode::BAD_REQUEST, "invalid_query"),
+            VideoMetadataError::NotFound => (StatusCode::NOT_FOUND, "candidate_not_found"),
+            VideoMetadataError::PassInProgress => {
+                (StatusCode::CONFLICT, "metadata_scan_in_progress")
+            }
+        }
+    }
+
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            VideoMetadataError::Provider(err) => err.retry_after(),
+            _ => None,
+        }
+    }
+}
+
 /// Every error a client can get besides a 500, with its status and key.
 #[cfg(any(test, feature = "test-support"))]
 pub fn client_error_cases() -> Vec<(
@@ -60,6 +99,49 @@ pub fn client_error_cases() -> Vec<(
             .into(),
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_room_codes",
+        ),
+        (
+            VideoMetadataError::Provider(ProviderError::RateLimited {
+                retry_after: Duration::from_secs(6),
+            })
+            .into(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_rate_limited",
+        ),
+        (
+            VideoMetadataError::Provider(ProviderError::Unavailable).into(),
+            StatusCode::BAD_GATEWAY,
+            "provider_unavailable",
+        ),
+        (
+            VideoMetadataError::Provider(ProviderError::KeyRefused).into(),
+            StatusCode::BAD_GATEWAY,
+            "provider_key_refused",
+        ),
+        (
+            VideoMetadataError::SensitiveLibrary.into(),
+            StatusCode::CONFLICT,
+            "sensitive_library",
+        ),
+        (
+            VideoMetadataError::KeyMissing.into(),
+            StatusCode::CONFLICT,
+            "provider_key_missing",
+        ),
+        (
+            VideoMetadataError::InvalidQuery.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+        ),
+        (
+            VideoMetadataError::NotFound.into(),
+            StatusCode::NOT_FOUND,
+            "candidate_not_found",
+        ),
+        (
+            VideoMetadataError::PassInProgress.into(),
+            StatusCode::CONFLICT,
+            "metadata_scan_in_progress",
         ),
     ]
 }

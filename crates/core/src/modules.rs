@@ -19,7 +19,8 @@ use crate::{
     db::Database,
     error_types::AppErrors,
     models::{LibraryMetadata, LibraryType, WithId},
-    scanner::{lock, scan::Scanner},
+    providers::OfferedProvider,
+    scanner::{cover_image_retriever::Covers, lock, scan::Scanner},
 };
 
 /// Which module a module is.
@@ -128,6 +129,15 @@ pub trait Module: Send + Sync {
         &[]
     }
 
+    /// The online providers this module looks its items up through, the most specialised first.
+    fn metadata_providers(&self) -> Vec<OfferedProvider> {
+        Vec::new()
+    }
+
+    /// A scan ended, or a provider got a key: there may be items to look up online. The module
+    /// starts doing so in the background and returns at once; called only while it is on.
+    fn may_look_up(&self, _db: &Arc<Database>, _covers: &Covers, _modules: &Modules) {}
+
     /// An admin switched this module off, its directories no longer watched: it ends what it holds
     /// open.
     fn switched_off(&self) {}
@@ -223,6 +233,13 @@ impl Modules {
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
         self.modules.iter()
+    }
+
+    /// Tells every module that is on that there may be items to look up online.
+    pub fn may_look_up(&self, switches: &ModuleSwitches, db: &Arc<Database>, covers: &Covers) {
+        for module in self.iter().filter(|module| switches.is_on(module.id())) {
+            module.may_look_up(db, covers, self);
+        }
     }
 
     /// Tells every module the server is stopping.

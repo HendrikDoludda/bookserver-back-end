@@ -1,6 +1,7 @@
 pub mod data_models;
 pub mod database_related_scripts;
 pub mod languages;
+pub mod metadata;
 pub mod routes;
 pub mod scanner;
 pub mod video_errors;

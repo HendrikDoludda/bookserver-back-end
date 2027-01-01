@@ -1,11 +1,13 @@
 //! What every module's online lookups share: the HTTP client's rules and each provider's pace
-//! (`http`, `rate_limit`), the contact the providers that ask for one are told (`contact`), their
-//! answers kept for 30 days (`cache`), and the covers they point to (`cover`).
+//! (`http`, `rate_limit`), the contact the providers that ask for one are told (`contact`), the
+//! keys of those that answer only with one (`keys`), their answers kept for 30 days (`cache`), and
+//! the covers they point to (`cover`).
 
 pub mod cache;
 pub mod contact;
 pub mod cover;
 pub mod http;
+pub mod keys;
 pub mod rate_limit;
 
 use std::time::Duration;
@@ -13,7 +15,16 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use thiserror::Error;
 
-use crate::error_types::ModuleError;
+use crate::{error_types::ModuleError, models::LibraryType};
+
+/// A provider as its module offers it to the core: the name it is stored, sent and given a key
+/// under, the library types it may describe, and whether it answers only with the admin's own key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfferedProvider {
+    pub name: &'static str,
+    pub library_types: Vec<LibraryType>,
+    pub needs_key: bool,
+}
 
 /// What asking a provider can end in besides its answer.
 #[derive(Error, Debug)]

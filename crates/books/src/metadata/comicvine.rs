@@ -13,10 +13,10 @@ use super::{
     answer::{push_new, trimmed, whole_number},
     http::Endpoint,
     plain_text::plain_text,
-    provider_keys::ProviderKey,
     Caller, Candidate,
 };
 use crate::book_errors::MetadataError;
+use bookserver_core::providers::keys::ProviderKey;
 
 pub const URL: &str = "https://comicvine.gamespot.com/api";
 
@@ -367,11 +367,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        database_related_scripts::db_metadata,
         metadata::{clear_with_provider, ClearedSeries, MetadataProvider, MetadataProviders},
         test_support::{test_provider_keys, ProviderStub},
     };
-    use bookserver_core::test_support::{capture_logs_of, memory_connection};
+    use bookserver_core::{
+        database_related_scripts::db_providers,
+        test_support::{capture_logs_of, memory_connection},
+    };
 
     /// Shaped after Comic Vine's API documentation, 2026-11-30 — not yet checked against a live
     /// answer: a volume called the search late on the page, one without a year, one without an id.
@@ -451,11 +453,11 @@ mod tests {
     fn store_key(conn: &Connection) {
         let sealed = test_provider_keys()
             .seal(
-                MetadataProvider::ComicVine,
+                MetadataProvider::ComicVine.as_str(),
                 &ProviderKey::new("cv-key").unwrap(),
             )
             .unwrap();
-        db_metadata::keep_key(conn, MetadataProvider::ComicVine, &sealed, 1).unwrap();
+        db_providers::keep_key(conn, MetadataProvider::ComicVine.as_str(), &sealed, 1).unwrap();
     }
 
     fn providers_at(stub: &ProviderStub) -> MetadataProviders {

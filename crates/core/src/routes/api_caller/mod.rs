@@ -11,6 +11,7 @@ pub mod invites;
 pub mod libraries;
 pub mod locales;
 pub mod metadata_contact;
+pub mod metadata_providers;
 pub mod modules;
 pub mod scans;
 pub mod settings;

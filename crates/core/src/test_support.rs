@@ -32,7 +32,7 @@ use crate::{
     error_types::{AppErrors, ModuleError, INTERNAL},
     models::{EmailConfig, LibraryType, SmtpTls},
     modules::{Module, ModuleId, ModuleSwitches, Modules},
-    providers::contact::Contact,
+    providers::{contact::Contact, keys::ProviderKeyCipher},
     routes::{
         api_routes::core_app,
         auth::{hash_secret, hash_token},
@@ -51,6 +51,11 @@ pub const TEST_SETUP_CODE: &str = "SETUP234";
 /// The TOTP cipher of every test router.
 pub fn test_cipher() -> TotpCipher {
     TotpCipher::from_signing_key(&[7; 32])
+}
+
+/// The cipher of every test's provider keys.
+pub fn test_provider_keys() -> ProviderKeyCipher {
+    ProviderKeyCipher::from_signing_key(&[7; 32])
 }
 
 /// The names of the shipped texts in `namespace`.
@@ -539,6 +544,7 @@ impl TempDatabase {
             modules: Modules::default(),
             switches,
             contact: Contact::default(),
+            provider_keys: test_provider_keys(),
         }
     }
 }
@@ -1025,6 +1031,11 @@ impl ProviderStub {
     /// Each request so far, in order.
     pub fn seen(&self) -> Vec<StubRequest> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// As [`ProviderStub::seen`], each request answered once: the next call starts after them.
+    pub fn take_seen(&self) -> Vec<StubRequest> {
+        std::mem::take(&mut *self.requests.lock().unwrap())
     }
 
     async fn start(reply: StubReply) -> Self {

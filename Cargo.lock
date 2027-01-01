@@ -546,6 +546,7 @@ dependencies = [
  "image",
  "jiff",
  "regex",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

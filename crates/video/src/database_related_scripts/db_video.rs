@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rusqlite::{params, Connection, Params, Row};
 
 use crate::{
-    database_related_scripts::video_rows::WorkRow,
+    database_related_scripts::{db_video_metadata, video_rows::WorkRow},
     video_models::{Chapter, Episode, Movie, Season, Show, Track, TrackSource},
 };
 use bookserver_core::{
@@ -16,7 +16,7 @@ use bookserver_core::{
 };
 
 /// The rows `query` answers, each read with `read`; a failure is logged as one of `table`.
-pub(super) fn rows<T>(
+pub(crate) fn rows<T>(
     conn: &Connection,
     table: &'static str,
     query: &str,
@@ -389,7 +389,9 @@ pub fn cover_names(conn: &Connection) -> Result<HashSet<String>, DatabaseError> 
         [],
         |row| row.get(0),
     )?;
-    Ok(names.into_iter().collect())
+    let mut names: HashSet<String> = names.into_iter().collect();
+    names.extend(db_video_metadata::picture_names(conn)?);
+    Ok(names)
 }
 
 #[cfg(test)]

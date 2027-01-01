@@ -5,11 +5,11 @@ use std::{fs, io::Write, path::PathBuf, sync::Arc, time::Duration};
 use axum::Router;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
-pub use bookserver_core::test_support::{ProviderStub, StubRequest};
+pub use bookserver_core::test_support::{test_provider_keys, ProviderStub, StubRequest};
 
 use crate::{
     book_module::{BooksModule, BooksState},
-    metadata::{metadata_jobs::MetadataJobs, provider_keys::ProviderKeyCipher, MetadataProviders},
+    metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
 };
 use bookserver_audio::test_support::{write_audio, Silence, Tagging};
 use bookserver_core::{
@@ -22,10 +22,6 @@ use bookserver_core::{
     scanner::{cover_image_retriever::Covers, heartbeat::Heartbeat},
     test_support::{unused_port, TempDatabase, TempDir},
 };
-
-pub fn test_provider_keys() -> ProviderKeyCipher {
-    ProviderKeyCipher::from_signing_key(&[7; 32])
-}
 
 /// Books' part of [`TempDatabase`].
 pub trait BooksDatabase {
@@ -47,7 +43,6 @@ impl BooksDatabase for TempDatabase {
                 Duration::from_secs(5),
             ),
             core,
-            provider_keys: test_provider_keys(),
             metadata_jobs: MetadataJobs::new(),
         }
     }
@@ -63,10 +58,7 @@ fn books_module_reading_with(scan_threads: usize) -> Arc<dyn Module> {
         &format!("http://127.0.0.1:{}", unused_port()),
         Duration::from_secs(5),
     );
-    Arc::new(
-        BooksModule::new(test_provider_keys(), metadata, MetadataJobs::new())
-            .with_scan_threads(scan_threads),
-    )
+    Arc::new(BooksModule::new(metadata, MetadataJobs::new()).with_scan_threads(scan_threads))
 }
 
 /// Books alone ([`books_module`]), for tests that call the core's library code with books' part.
@@ -110,11 +102,10 @@ pub fn scan_with_threads(
 pub fn books_app(state: BooksState) -> Router {
     let BooksState {
         core,
-        provider_keys,
         metadata,
         metadata_jobs,
     } = state;
-    let books = BooksModule::new(provider_keys, metadata, metadata_jobs);
+    let books = BooksModule::new(metadata, metadata_jobs);
     let modules = Modules::new(vec![Arc::new(books)]).expect("books registers");
     bookserver_core::routes::api_routes::app(CoreState { modules, ..core })
 }
