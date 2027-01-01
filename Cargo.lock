@@ -540,13 +540,19 @@ name = "bookserver_video"
 version = "0.1.15"
 dependencies = [
  "axum",
+ "blake3",
  "bookserver_core",
  "futures",
+ "image",
+ "jiff",
+ "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "tower",
+ "tracing",
  "uuid",
 ]
 

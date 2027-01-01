@@ -693,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn the_servers_modules_come_in_order_and_music_and_photos_alone_read_their_libraries() {
+    fn the_servers_modules_come_in_order_and_each_reads_its_own_libraries_alone() {
         use bookserver_core::{models::LibraryType, modules::ModuleId};
         let modules = the_servers_modules();
         let ids: Vec<ModuleId> = modules.iter().map(|module| module.id()).collect();
@@ -713,6 +713,7 @@ mod tests {
                 LibraryType::Music => ModuleId::Music,
                 LibraryType::Photos => ModuleId::Photos,
                 LibraryType::Reports => ModuleId::Reports,
+                LibraryType::Movies | LibraryType::Shows => ModuleId::Video,
                 _ => ModuleId::Books,
             };
             assert_eq!(owner, Some(expected), "{library_type:?}");

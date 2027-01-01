@@ -3,9 +3,10 @@
 # Bookworm's glibc 2.36 is newer than the 2.35 of the ubuntu-22.04 runner the binary is built on.
 FROM debian:bookworm-slim
 
-# The online sources' HTTPS certificates are checked against the system's store.
+# The online sources' HTTPS certificates are checked against the system's store; ffprobe, of
+# ffmpeg, reads the videos.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates \
+    && apt-get install --yes --no-install-recommends ca-certificates ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # UID 1000 is the first user on most Linux hosts, so a books folder of theirs can take uploads.

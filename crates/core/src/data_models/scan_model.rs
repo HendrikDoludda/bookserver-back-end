@@ -146,6 +146,12 @@ pub enum ScanProblem {
     TextTooLarge,
     /// The file is no Word document, or one with a password, or too large.
     DocumentUnreadable,
+    /// The file opens, but isn't a video ffprobe reads, or ffprobe took too long over it.
+    VideoUnreadable,
+    /// The file's name doesn't say which episode it is.
+    EpisodeNotRecognised,
+    /// No working ffprobe was found, so no video was read and none removed.
+    FfprobeMissing,
     /// The database didn't store the book; nothing of it was kept.
     StoreFailed,
     /// A library reading the book panicked.
@@ -331,6 +337,9 @@ mod tests {
             TextUnreadable,
             TextTooLarge,
             DocumentUnreadable,
+            VideoUnreadable,
+            EpisodeNotRecognised,
+            FfprobeMissing,
             StoreFailed,
             Panicked,
             Stalled,
@@ -340,7 +349,8 @@ mod tests {
             match problem {
                 DirectoryMissing | DirectoryUnreadable | FolderUnreadable | FileUnreadable
                 | PictureUnreadable | PictureTooLarge | ThumbnailFailed | TextUnreadable
-                | TextTooLarge | DocumentUnreadable | StoreFailed | Panicked | Stalled => {}
+                | TextTooLarge | DocumentUnreadable | VideoUnreadable | EpisodeNotRecognised
+                | FfprobeMissing | StoreFailed | Panicked | Stalled => {}
             }
         }
         every

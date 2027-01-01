@@ -877,12 +877,18 @@ mod tests {
         assert_eq!(files_in(&covers), every_file, "without music");
         full_scan(vec![Arc::new(music()), Arc::new(video())]);
         assert_eq!(files_in(&covers), every_file, "without books");
-
         full_scan(vec![Arc::new(books()), Arc::new(music())]);
+        assert_eq!(files_in(&covers), every_file, "without video");
+
+        full_scan(vec![
+            Arc::new(books()),
+            Arc::new(music()),
+            Arc::new(video()),
+        ]);
         assert_eq!(
             files_in(&covers),
             BTreeSet::from(["book.png", DEFAULT_IMAGE, "folder"].map(String::from)),
-            "video names no cover"
+            "photos and reports name no cover"
         );
     }
 

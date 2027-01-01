@@ -2,6 +2,8 @@
   "directory_missing": "Der Ordner ist weg, wie auf einem Laufwerk, das nicht angeschlossen ist.",
   "directory_unreadable": "Der Server darf den Ordner nicht lesen. Auf einem Mac: Systemeinstellungen → Datenschutz & Sicherheit.",
   "document_unreadable": "Dieses Dokument kann der Server nicht lesen. Vielleicht ist es beschädigt, mit einem Passwort geschützt oder größer als 100 MB.",
+  "episode_not_recognised": "Der Dateiname sagt nicht, welche Folge das ist. Benenne sie wie S01E02, dann erscheint sie.",
+  "ffprobe_missing": "Der Server hat kein funktionierendes ffmpeg gefunden, mit dem er Videos liest. Installiere ffmpeg auf dem Server und scanne noch einmal; die Videos in der Bibliothek bleiben.",
   "file_unreadable": "Die Datei lässt sich nicht öffnen oder nicht bis zum Ende lesen.",
   "folder_unreadable": "Dieser Ordner lässt sich nicht lesen. Der Rest wurde gescannt.",
   "panicked": "Beim Lesen ist hier etwas Unerwartetes schiefgegangen.",
@@ -11,5 +13,6 @@
   "store_failed": "Die Datenbank hat dies nicht gespeichert.",
   "text_too_large": "Der Text ist zu groß für einen Bericht: Er fasst 10.000 Zeilen, 10.000 Zeichen pro Zeile und 2 MB. Die Datei blieb, wie sie ist.",
   "text_unreadable": "Diesen Text kann der Server nicht lesen. Speichere die Datei als UTF-8, dann erscheint sie.",
-  "thumbnail_failed": "Das Foto ist in der Bibliothek, aber es ließ sich keine Vorschau davon erstellen. Vielleicht ist die Datei beschädigt."
+  "thumbnail_failed": "Das Foto ist in der Bibliothek, aber es ließ sich keine Vorschau davon erstellen. Vielleicht ist die Datei beschädigt.",
+  "video_unreadable": "Dieses Video kann der Server nicht lesen. Vielleicht ist die Datei beschädigt oder wird noch kopiert."
 }

@@ -45,8 +45,8 @@ impl ModuleId {
     /// matters most when the module isn't compiled in to say so.
     pub fn names_covers(&self) -> bool {
         match self {
-            ModuleId::Books | ModuleId::Music => true,
-            ModuleId::Video | ModuleId::Photos | ModuleId::Reports => false,
+            ModuleId::Books | ModuleId::Music | ModuleId::Video => true,
+            ModuleId::Photos | ModuleId::Reports => false,
         }
     }
 

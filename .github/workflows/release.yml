@@ -35,6 +35,12 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
       - run: cargo test --workspace --locked
+      # The tests that start the real ffprobe; Ubuntu's package is near the one in the Docker image.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          cargo test --locked -p bookserver_video real_ffprobe -- --ignored
       # Every module but books compiled out: code behind their `#[cfg(feature)]` that a default build never compiles.
       - run: cargo build --locked --no-default-features --features books
       - run: cargo test --locked -p bookserver_backend --no-default-features --features books

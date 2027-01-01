@@ -1,4 +1,5 @@
 pub mod app_state;
+pub mod child_process;
 pub mod config;
 pub mod data_models;
 pub mod database_related_scripts;

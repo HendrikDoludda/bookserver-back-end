@@ -15,7 +15,7 @@ pub struct WithId<T: Serialize> {
 // === Library type ============================================================
 /// What a library holds; stored as text in `library.library_type`, and sent as `"books"`,
 /// `"audiobooks"`, `"comics"`, `"manga"`, `"magazines"`, `"documents"`, `"others"`, `"music"`,
-/// `"photos"` or `"reports"`.
+/// `"photos"`, `"reports"`, `"movies"` or `"shows"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryType {
@@ -29,10 +29,12 @@ pub enum LibraryType {
     Music,
     Photos,
     Reports,
+    Movies,
+    Shows,
 }
 
 impl LibraryType {
-    pub const ALL: [LibraryType; 10] = [
+    pub const ALL: [LibraryType; 12] = [
         LibraryType::Books,
         LibraryType::Audiobooks,
         LibraryType::Comics,
@@ -43,6 +45,8 @@ impl LibraryType {
         LibraryType::Music,
         LibraryType::Photos,
         LibraryType::Reports,
+        LibraryType::Movies,
+        LibraryType::Shows,
     ];
 
     /// Whether a library of this type has one folder, given as it is made: a report made in the app
@@ -66,6 +70,8 @@ impl LibraryType {
             "music" => LibraryType::Music,
             "photos" => LibraryType::Photos,
             "reports" => LibraryType::Reports,
+            "movies" => LibraryType::Movies,
+            "shows" => LibraryType::Shows,
             _ => LibraryType::Others,
         }
     }
@@ -81,6 +87,8 @@ impl LibraryType {
             LibraryType::Music => "music",
             LibraryType::Photos => "photos",
             LibraryType::Reports => "reports",
+            LibraryType::Movies => "movies",
+            LibraryType::Shows => "shows",
         }
     }
 }

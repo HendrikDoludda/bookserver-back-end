@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     io::{self, Read, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
@@ -24,6 +24,7 @@ use crate::scanner::{
     pdf_messages::{write_request, Answer},
 };
 use bookserver_core::{
+    child_process::{self, Process},
     data_models::scan_model::ScanProblem,
     scanner::{cover_image_retriever::Picture, heartbeat::Heartbeat, lock, scan_jobs::STALL_LIMIT},
 };
@@ -37,19 +38,6 @@ const _: () = assert!(SILENCE_LIMIT.as_secs() < STALL_LIMIT.as_secs());
 
 /// The most parts of an answer that wait to be read; a helper that says more waits itself.
 const WAITING_ANSWERS: usize = 16;
-
-/// The variables a helper is started with, if set: what a system needs to load a library and find
-/// its fonts. Never the server's own, as `SMTP_PASSWORD`: a helper reads files anyone may have made.
-const KEPT_VARIABLES: [&str; 8] = [
-    "PATH",
-    "LD_LIBRARY_PATH",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FALLBACK_LIBRARY_PATH",
-    "SystemRoot",
-    "windir",
-    "TMPDIR",
-    "TEMP",
-];
 
 type Start = dyn Fn() -> io::Result<Connection> + Send + Sync;
 
@@ -193,7 +181,7 @@ impl Helper {
         let connection =
             start().map_err(|error| format!("a PDF helper can't be started: {error}"))?;
         // Held first: whatever fails below, the process is stopped.
-        let process = Process(connection.process);
+        let process = Process::new(connection.process);
         let mut from = connection.answers;
         let (sender, answers) = mpsc::sync_channel(WAITING_ANSWERS);
         // A read of a pipe can't be given a time limit; waiting for this thread's word can.
@@ -284,39 +272,13 @@ fn ended(error: &io::Error) -> String {
     }
 }
 
-/// A helper's process, stopped once this is dropped.
-struct Process(Option<Child>);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let Some(mut child) = self.0.take() else {
-            return;
-        };
-        let _ = child.kill();
-        // On a thread of its own: one stuck on a dead share can't even be killed, and would hold up
-        // the scan. Unwaited for, an ended process stays in the system's list.
-        let _ = thread::Builder::new()
-            .name("pdf-helper-end".to_string())
-            .spawn(move || child.wait());
-    }
-}
-
 /// The server's binary, started as a helper.
 fn started(binary: &OsString) -> io::Result<Connection> {
-    let mut command = Command::new(binary);
-    command
+    let mut child = child_process::command(binary)
         .arg(pdf_helper::ARGUMENT)
-        .env_clear()
-        .envs(kept(env::vars_os()))
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a server without a console would open one for each helper.
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn()?;
+        .stdout(Stdio::piped())
+        .spawn()?;
     let (Some(requests), Some(answers)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("it has no stdin or stdout"));
     };
@@ -324,18 +286,6 @@ fn started(binary: &OsString) -> io::Result<Connection> {
         requests: Box::new(requests),
         answers: Box::new(answers),
         process: Some(child),
-    })
-}
-
-/// Of the server's `variables`, those a helper gets.
-fn kept(
-    variables: impl Iterator<Item = (OsString, OsString)>,
-) -> impl Iterator<Item = (OsString, OsString)> {
-    variables.filter(|(name, _)| {
-        KEPT_VARIABLES
-            .iter()
-            // Windows' names are the same in any case.
-            .any(|kept| name.eq_ignore_ascii_case(kept))
     })
 }
 
@@ -554,7 +504,10 @@ mod tests {
         });
         let readers = helpers.for_scan();
         assert!(read(&readers, "/1.pdf").is_ok());
-        while !lock(&readers.idle)[0].ended() {
+        // Not through `ended`: it takes the one message that says so, which the scan would then miss
+        // until the channel closes.
+        let closed = || lock(&readers.idle)[0].answers.try_recv();
+        while !matches!(closed(), Err(mpsc::TryRecvError::Disconnected)) {
             thread::yield_now();
         }
 
@@ -638,15 +591,5 @@ mod tests {
             logs.contains("PDFs get no cover: PDFium is nowhere"),
             "{logs}"
         );
-    }
-
-    #[test]
-    fn a_helper_gets_none_of_the_servers_settings() {
-        let variables = ["SMTP_PASSWORD", "DATA_DIR", "PATH", "SYSTEMROOT", "HOME"]
-            .map(|name| (OsString::from(name), OsString::from("value")));
-
-        let names: Vec<OsString> = kept(variables.into_iter()).map(|(name, _)| name).collect();
-
-        assert_eq!(names, ["PATH", "SYSTEMROOT"]);
     }
 }

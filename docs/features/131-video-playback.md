@@ -33,7 +33,7 @@ flowchart TD
 - [ ] ? h · They name the new builds for Android and Windows [FE]
 - [x] ? h · Audiobooks and music still play on the new libmpv builds for macOS and iOS [FE]
 - [ ] ? h · The same on Android and Windows [FE]
-- [ ] ? h · Check by hand: "Desktop builds" on GitHub is green once the app is pushed, so Linux and Windows still build with the changed packages [FE]
+- [x] ? h · Check by hand: "Desktop builds" on GitHub is green once the app is pushed, so Linux and Windows still build with the changed packages [FE]
 - [x] ? h · macOS and iOS: image subtitles — PGS, VobSub, DVB — drawn by libmpv: `libass: true` in media_kit's `PlayerConfiguration` [FE]
 - [ ] ? h · Android, Windows and Linux: the same, with a font for Android; on mpv 0.36 it draws the first text subtitle twice, so check that on Android [FE]
 - [x] ? h · macOS and iOS: interlaced video deinterlaced: libmpv's `deinterlace` is off by default [FE]

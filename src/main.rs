@@ -39,6 +39,7 @@ use bookserver_reports::reports_module::ReportsModule;
 #[cfg(feature = "video")]
 use bookserver_video::{
     routes::watch_rooms::{self, WatchRooms},
+    scanner::ffprobe::Ffprobe,
     video_module::VideoModule,
 };
 use std::sync::Arc;
@@ -94,7 +95,7 @@ async fn serve() -> anyhow::Result<()> {
 
     let email = config::get_email_config().context("The SMTP_* settings are incomplete")?;
 
-    #[cfg(any(feature = "books", feature = "photos"))]
+    #[cfg(any(feature = "books", feature = "video", feature = "photos"))]
     let scan_threads = config::get_scan_threads().context("The SCAN_THREADS setting is invalid")?;
     // The modules are built before the database opens, which runs their migrations too; the
     // contact set in the app is read into the providers' contact once it is open.
@@ -123,7 +124,14 @@ async fn serve() -> anyhow::Result<()> {
     let video = {
         let watch_rooms = WatchRooms::new();
         tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
+        let folder =
+            config::get_ffmpeg_folder().context("The FFMPEG_PATH setting names no ffmpeg")?;
+        let ffprobe = Ffprobe::of(folder);
+        let on_trial = ffprobe.clone();
+        std::thread::spawn(move || on_trial.try_out());
         VideoModule::new(watch_rooms)
+            .with_ffprobe(ffprobe)
+            .with_scan_threads(scan_threads)
     };
     let modules = server_modules(BuiltModules {
         #[cfg(feature = "books")]

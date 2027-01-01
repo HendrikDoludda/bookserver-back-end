@@ -1,25 +1,41 @@
-//! Video as a module of the core: the watch rooms, their state and their routes.
+//! Video as a module of the core: the libraries of movies and of shows, and the watch rooms with
+//! their state and routes.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use axum::{
     extract::FromRef,
     routing::{delete, get, post},
     Router,
 };
+use rusqlite::Connection;
+use serde_json::{Map, Value};
 
-use crate::routes::{
-    api_caller::watch_rooms::{
-        get_watch_room, join_watch_room, leave_watch_room, send_room_command, start_watch_room,
-        watch_room_events,
+use crate::{
+    database_related_scripts::db_video,
+    routes::{
+        api_caller::watch_rooms::{
+            get_watch_room, join_watch_room, leave_watch_room, send_room_command, start_watch_room,
+            watch_room_events,
+        },
+        watch_rooms::WatchRooms,
     },
-    watch_rooms::WatchRooms,
+    scanner::{ffprobe::Ffprobe, video_scanner},
+    video_models::{Movie, Show},
 };
 use bookserver_core::{
     app_state::CoreState,
+    data_models::scan_model::{ScanProgress, ScanReport},
+    database_related_scripts::migrations::Migration,
     db::Database,
+    error_types::{AppErrors, LibraryError},
     models::LibraryType,
     modules::{Module, ModuleId},
+    scanner::{
+        cover_image_retriever::Covers,
+        heartbeat::Heartbeat,
+        scan::{ScanTarget, Scanner},
+    },
 };
 
 /// The state of video's routes: the core's parts and the rooms.
@@ -51,13 +67,41 @@ fn video_routes() -> Router<VideoState> {
         .route("/watch_room_memberships", post(join_watch_room))
 }
 
+/// Video's migrations, numbered from 1; an applied one is never edited.
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "library",
+    sql: include_str!("../migrations/0001_library.sql"),
+    step: None,
+}];
+
 pub struct VideoModule {
     rooms: WatchRooms,
+    ffprobe: Ffprobe,
+    scan_threads: usize,
 }
 
 impl VideoModule {
+    /// Video with the ffprobe this computer has, a scan reading one video at a time.
     pub fn new(rooms: WatchRooms) -> Self {
-        VideoModule { rooms }
+        VideoModule {
+            rooms,
+            ffprobe: Ffprobe::of(None),
+            scan_threads: 1,
+        }
+    }
+
+    /// The same module, its scans reading videos through `ffprobe`.
+    pub fn with_ffprobe(self, ffprobe: Ffprobe) -> Self {
+        VideoModule { ffprobe, ..self }
+    }
+
+    /// The same module, a scan reading up to `scan_threads` videos at once.
+    pub fn with_scan_threads(self, scan_threads: usize) -> Self {
+        VideoModule {
+            scan_threads,
+            ..self
+        }
     }
 }
 
@@ -66,9 +110,8 @@ impl Module for VideoModule {
         ModuleId::Video
     }
 
-    // A watch room plays an item from an outside media server, so video reads no folder.
     fn library_types(&self) -> &'static [LibraryType] {
-        &[]
+        &[LibraryType::Movies, LibraryType::Shows]
     }
 
     fn router(&self, core: &CoreState) -> Router {
@@ -76,6 +119,38 @@ impl Module for VideoModule {
             core: core.clone(),
             rooms: self.rooms.clone(),
         })
+    }
+
+    // The core lets a library go from one of video's types to the other, as both are read here; its
+    // rows would stay those of the old type, which no scan of the new one would touch.
+    fn change_library(
+        &self,
+        conn: &Connection,
+        library_id: i64,
+        library_type: LibraryType,
+        _body: &Map<String, Value>,
+    ) -> Result<bool, AppErrors> {
+        let holds_others = match library_type {
+            LibraryType::Movies => db_video::library_holds::<Show>(conn, library_id)?,
+            LibraryType::Shows => db_video::library_holds::<Movie>(conn, library_id)?,
+            _ => false,
+        };
+        if holds_others {
+            return Err(LibraryError::HasDirectories.into());
+        }
+        Ok(false)
+    }
+
+    fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
+        Ok(db_video::cover_names(conn)?)
+    }
+
+    fn scanner(&self) -> Option<&dyn Scanner> {
+        Some(self)
+    }
+
+    fn migrations(&self) -> &'static [Migration] {
+        MIGRATIONS
     }
 
     // An open event stream would hold its connection, and so the stop, for the whole grace.
@@ -86,6 +161,30 @@ impl Module for VideoModule {
     // Its routes answer 404 from now on, so no member could reach a room left open.
     fn switched_off(&self) {
         self.rooms.close_all();
+    }
+}
+
+impl Scanner for VideoModule {
+    fn scan(
+        &self,
+        db: &Database,
+        covers: &Covers,
+        targets: &[ScanTarget],
+        // Every video lies in a directory, so a full scan finds none outside them to delete.
+        _full: bool,
+        heartbeat: &Heartbeat,
+        progress: &mut dyn FnMut(ScanProgress),
+    ) -> Result<ScanReport, AppErrors> {
+        let threads = self.scan_threads;
+        video_scanner::scan(
+            db,
+            covers,
+            &self.ffprobe,
+            targets,
+            threads,
+            heartbeat,
+            progress,
+        )
     }
 }
 
@@ -104,13 +203,65 @@ mod tests {
     };
 
     #[test]
-    fn video_owns_no_library_type() {
+    fn video_owns_movie_and_show_libraries_alone() {
         let modules = Modules::new(vec![Arc::new(VideoModule::new(WatchRooms::new()))]).unwrap();
         for library_type in LibraryType::ALL {
-            assert!(modules.owner_of(library_type).is_none(), "{library_type:?}");
+            let owner = modules.owner_of(library_type).map(|module| module.id());
+            let expected = matches!(library_type, LibraryType::Movies | LibraryType::Shows)
+                .then_some(ModuleId::Video);
+            assert_eq!(owner, expected, "{library_type:?}");
         }
-        let video = modules.get(ModuleId::Video).map(|module| module.id());
-        assert_eq!(video, Some(ModuleId::Video));
+    }
+
+    #[tokio::test]
+    async fn a_library_takes_videos_other_type_only_while_it_holds_nothing_of_its_own() {
+        use crate::{
+            test_support::{video_modules, work},
+            video_models::Movie,
+        };
+        use bookserver_core::{
+            modules::ModuleSwitches, routes::libraries, test_support::json_object,
+        };
+        let temp = TempDatabase::open_with(&video_modules());
+        let (user, library, directory) = temp
+            .db
+            .setup_new_transaction(|conn| {
+                let user = insert_user(conn, "alice");
+                conn.execute_batch(
+                    "INSERT INTO library (id, library_name, library_type) \
+                     VALUES (7, 'Films', 'movies'); \
+                     INSERT INTO directories (id, path, library_id) VALUES (3, '/films', 7);",
+                )
+                .unwrap();
+                Ok((user, 7, 3))
+            })
+            .unwrap();
+        let retype = |to: &str| {
+            libraries::change_library(
+                Arc::clone(&temp.db),
+                video_modules(),
+                ModuleSwitches::default(),
+                user,
+                library,
+                json_object(serde_json::json!({ "library_type": to })),
+            )
+        };
+
+        retype("shows").await.expect("an empty one changes");
+        retype("movies").await.expect("and back");
+        temp.db.insert(&Movie(work(directory, "Heat"))).unwrap();
+        let refused = retype("shows").await.expect_err("it holds a movie");
+
+        assert!(matches!(
+            refused,
+            AppErrors::Library(LibraryError::HasDirectories)
+        ));
+        let stored: LibraryType = temp
+            .db
+            .get_entry::<bookserver_core::models::LibraryMetadata>(library)
+            .unwrap()
+            .library_type;
+        assert_eq!(stored, LibraryType::Movies, "the change was undone");
     }
 
     /// Video's routes alone, mounted under `/api/v1` as the server mounts them.

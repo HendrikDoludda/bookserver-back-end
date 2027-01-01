@@ -3881,8 +3881,14 @@ mod tests {
             "a directory scan tidies nothing"
         );
 
-        // Music as well: a full scan deletes no cover while a module that names covers is missing.
-        let modules = Modules::new(vec![books_module(), reader(ModuleId::Music, &[])]).unwrap();
+        // The others as well: a full scan deletes no cover while a module that names covers is
+        // missing.
+        let modules = Modules::new(vec![
+            books_module(),
+            reader(ModuleId::Music, &[]),
+            reader(ModuleId::Video, &[]),
+        ])
+        .unwrap();
         bookserver_core::scanner::scan::scan(
             &temp.db,
             &covers,

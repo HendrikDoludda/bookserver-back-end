@@ -216,6 +216,35 @@ fn scan_threads_from(
     }
 }
 
+/// The folder of ffmpeg's programs: `FFMPEG_PATH` names `ffmpeg` in it, and `ffprobe` lies beside
+/// it. `Ok(None)` when it isn't set; a setting that doesn't lead to both programs is an error.
+pub fn get_ffmpeg_folder() -> Result<Option<PathBuf>, ApplicationSetUpErrors> {
+    ffmpeg_folder_from(|name| env::var(name).ok())
+}
+
+/// Reads through `lookup` for the same reason `email_config_from` does: tests pass their own.
+fn ffmpeg_folder_from(
+    lookup: impl Fn(&'static str) -> Option<String>,
+) -> Result<Option<PathBuf>, ApplicationSetUpErrors> {
+    let Some(value) = lookup("FFMPEG_PATH").filter(|value| !value.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let ffmpeg = std::path::absolute(value.trim())
+        .ok()
+        .filter(|ffmpeg| ffmpeg.is_file());
+    ffmpeg
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|folder| folder.join(program_name("ffprobe")).is_file())
+        .map(|folder| Some(folder.to_path_buf()))
+        .ok_or(ApplicationSetUpErrors::InvalidSetting("FFMPEG_PATH"))
+}
+
+/// The file the program `name` is on this system: `ffprobe.exe` on Windows.
+pub fn program_name(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+
 /// The certificate the server answers HTTPS with, and its private key, as PEM files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TlsFiles {
@@ -961,5 +990,35 @@ mod tests {
             None
         );
         assert_eq!(admin_page(&[], &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn ffmpeg_is_looked_for_where_the_setting_says_with_ffprobe_beside_it() {
+        let dir = crate::test_support::TempDir::new();
+        let ffmpeg = dir.write(&format!("tools/{}", program_name("ffmpeg")), b"");
+        dir.write(&format!("tools/{}", program_name("ffprobe")), b"");
+        let alone = dir.write(&format!("alone/{}", program_name("ffmpeg")), b"");
+        let folder_of = |value: Option<String>| ffmpeg_folder_from(|_| value.clone());
+        let text = |path: &Path| Some(path.to_string_lossy().into_owned());
+
+        assert!(matches!(folder_of(None), Ok(None)));
+        assert!(matches!(folder_of(Some("  ".to_string())), Ok(None)));
+        assert_eq!(
+            folder_of(text(&ffmpeg)).unwrap(),
+            Some(dir.path().join("tools"))
+        );
+        for wrong in [
+            alone.as_path(),
+            &dir.path().join("tools"),
+            &dir.path().join("nowhere"),
+        ] {
+            assert!(
+                matches!(
+                    folder_of(text(wrong)),
+                    Err(ApplicationSetUpErrors::InvalidSetting("FFMPEG_PATH"))
+                ),
+                "{wrong:?}"
+            );
+        }
     }
 }
