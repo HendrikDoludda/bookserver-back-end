@@ -48,6 +48,7 @@ use crate::{
             disable_totp, finalize_totp_set_up, renew_totp_recovery_codes, sign_in_totp,
             sign_in_totp_with_recovery_code, totp_start_set_up, totp_status,
         },
+        uploads::{list_folders, preview_uploads, upload_file},
         users::{
             create_reset_code, disable_user, enable_user, get_library_access, list_users,
             remove_user, set_library_access, turn_off_two_factor, update_user,
@@ -165,6 +166,9 @@ fn core_routes() -> Router<CoreState> {
         .route("/directories", get(list_directories).post(add_directory))
         .route("/directories/{id}", delete(remove_directory))
         .route("/directories/{id}/scan", post(scan_directory))
+        .route("/directories/{id}/folders", get(list_folders))
+        .route("/directories/{id}/upload_previews", post(preview_uploads))
+        .route("/directories/{id}/files/{*path}", put(upload_file))
         .route("/modules", get(list_modules))
         .route("/modules/{name}", patch(switch_module))
         .route(

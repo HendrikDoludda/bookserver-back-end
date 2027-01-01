@@ -462,6 +462,80 @@ impl DirectoryError {
     }
 }
 
+/// What an admin uploads into an added directory, and where it goes; a module adds its own rules
+/// in an error of its own.
+#[derive(Error, Debug)]
+pub enum UploadError {
+    #[error("A folder's name breaks the name rules, or the folders go too deep")]
+    InvalidFolderName,
+    #[error("The file's name breaks the name rules")]
+    InvalidFileName,
+    #[error("The file is of a kind the scan doesn't read")]
+    UnsupportedFileType,
+    #[error("The file is no media file, in a directory the server doesn't scan")]
+    NotAMediaFile,
+    #[error("The file's whole path would be longer than every system takes")]
+    PathTooLong,
+    #[error("The file is empty")]
+    EmptyFile,
+    #[error("The file arrived shorter or longer than announced, or stopped arriving")]
+    Incomplete,
+    #[error("The folder the path names doesn't exist")]
+    FolderNotFound,
+    #[error("A name on the path is a file, not a folder")]
+    NotAFolder,
+    #[error("Several folders match a name once case and accents are folded")]
+    FolderAmbiguous,
+    #[error("A file of that name, case and accents folded, is there already")]
+    FileTaken,
+    #[error("The server may not write into the folder")]
+    FolderNotWritable,
+    #[error("The upload didn't announce its length")]
+    LengthRequired,
+    #[error("The file is larger than the drive's file system takes")]
+    FileTooLarge,
+    #[error(
+        "The directory's folder is missing, a symlink, or empty while the catalog holds its books"
+    )]
+    DirectoryUnavailable,
+    #[error("The drive has no room left for the file")]
+    InsufficientStorage,
+    #[error("The work on the directory's folders didn't finish")]
+    TaskFailed,
+    #[error("The directory's library is of a type whose module takes no uploads")]
+    NotSupported,
+}
+
+impl ModuleError for UploadError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            UploadError::InvalidFolderName => (StatusCode::BAD_REQUEST, "invalid_folder_name"),
+            UploadError::InvalidFileName => (StatusCode::BAD_REQUEST, "invalid_file_name"),
+            UploadError::UnsupportedFileType => (StatusCode::BAD_REQUEST, "unsupported_file_type"),
+            UploadError::NotAMediaFile => (StatusCode::BAD_REQUEST, "not_a_media_file"),
+            UploadError::PathTooLong => (StatusCode::BAD_REQUEST, "path_too_long"),
+            UploadError::EmptyFile => (StatusCode::BAD_REQUEST, "empty_file"),
+            UploadError::Incomplete => (StatusCode::BAD_REQUEST, "upload_incomplete"),
+            UploadError::FolderNotFound => (StatusCode::NOT_FOUND, "not_found"),
+            UploadError::NotAFolder => (StatusCode::CONFLICT, "not_a_folder"),
+            UploadError::FolderAmbiguous => (StatusCode::CONFLICT, "folder_ambiguous"),
+            UploadError::FileTaken => (StatusCode::CONFLICT, "file_taken"),
+            // Not 403, which the app reads as a role it lacks.
+            UploadError::FolderNotWritable => (StatusCode::CONFLICT, "folder_not_writable"),
+            UploadError::LengthRequired => (StatusCode::LENGTH_REQUIRED, "length_required"),
+            UploadError::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
+            UploadError::DirectoryUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
+            }
+            UploadError::InsufficientStorage => {
+                (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
+            }
+            UploadError::TaskFailed => INTERNAL,
+            UploadError::NotSupported => (StatusCode::CONFLICT, "uploads_not_supported"),
+        }
+    }
+}
+
 /// A shipped translation file that breaks a rule: the server doesn't start with one. `file` is
 /// the path under `translations/`, `key` the dotted name inside the file.
 #[derive(Debug, Error, PartialEq)]
@@ -592,6 +666,11 @@ impl AppErrors {
             }
             _ => None,
         }
+    }
+
+    /// The key the API answers this with: what an upload's preview names as a file's problem.
+    pub fn key(&self) -> &'static str {
+        self.status_and_key().1
     }
 
     fn status_and_key(&self) -> (StatusCode, &'static str) {
@@ -952,6 +1031,91 @@ pub fn client_error_cases() -> Vec<(AppErrors, StatusCode, &'static str)> {
             "directory_not_scanned",
         ),
         (
+            UploadError::InvalidFolderName.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_folder_name",
+        ),
+        (
+            UploadError::InvalidFileName.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_file_name",
+        ),
+        (
+            UploadError::UnsupportedFileType.into(),
+            StatusCode::BAD_REQUEST,
+            "unsupported_file_type",
+        ),
+        (
+            UploadError::NotAMediaFile.into(),
+            StatusCode::BAD_REQUEST,
+            "not_a_media_file",
+        ),
+        (
+            UploadError::EmptyFile.into(),
+            StatusCode::BAD_REQUEST,
+            "empty_file",
+        ),
+        (
+            UploadError::Incomplete.into(),
+            StatusCode::BAD_REQUEST,
+            "upload_incomplete",
+        ),
+        (
+            UploadError::FolderNotFound.into(),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            UploadError::NotAFolder.into(),
+            StatusCode::CONFLICT,
+            "not_a_folder",
+        ),
+        (
+            UploadError::FolderAmbiguous.into(),
+            StatusCode::CONFLICT,
+            "folder_ambiguous",
+        ),
+        (
+            UploadError::FileTaken.into(),
+            StatusCode::CONFLICT,
+            "file_taken",
+        ),
+        (
+            UploadError::FolderNotWritable.into(),
+            StatusCode::CONFLICT,
+            "folder_not_writable",
+        ),
+        (
+            UploadError::LengthRequired.into(),
+            StatusCode::LENGTH_REQUIRED,
+            "length_required",
+        ),
+        (
+            UploadError::FileTooLarge.into(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file_too_large",
+        ),
+        (
+            UploadError::DirectoryUnavailable.into(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "directory_unavailable",
+        ),
+        (
+            UploadError::NotSupported.into(),
+            StatusCode::CONFLICT,
+            "uploads_not_supported",
+        ),
+        (
+            UploadError::InsufficientStorage.into(),
+            StatusCode::INSUFFICIENT_STORAGE,
+            "insufficient_storage",
+        ),
+        (
+            UploadError::PathTooLong.into(),
+            StatusCode::BAD_REQUEST,
+            "path_too_long",
+        ),
+        (
             ScanError::InProgress.into(),
             StatusCode::CONFLICT,
             "scan_in_progress",
@@ -1056,6 +1220,7 @@ mod tests {
             DatabaseError::OperationCommitFailure.into(),
             DatabaseError::InvalidParameters.into(),
             DirectoryError::TaskFailed.into(),
+            UploadError::TaskFailed.into(),
             ScanError::GivenUp.into(),
             TranslationError::MissingText {
                 key: "email.verify_email.body".to_string(),

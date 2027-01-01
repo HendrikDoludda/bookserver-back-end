@@ -4,7 +4,7 @@
 
 use rusqlite::{params, Connection};
 
-use bookserver_core::{database_related_scripts::db::logged, error_types::DatabaseError};
+use crate::{database_related_scripts::db::logged, error_types::DatabaseError};
 
 /// Notes the staging file at `path`, made at `now`.
 pub fn add(conn: &Connection, path: &str, now: i64) -> Result<(), DatabaseError> {
@@ -46,7 +46,7 @@ pub fn noted_before(conn: &Connection, time: i64) -> Result<Vec<String>, Databas
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookserver_core::test_support::migrated_connection;
+    use crate::test_support::migrated_connection;
 
     #[test]
     fn a_staging_file_is_noted_once_until_forgotten_and_listed_by_when() {

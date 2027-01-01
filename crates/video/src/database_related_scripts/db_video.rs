@@ -313,6 +313,51 @@ pub fn library_holds<W: WorkRow>(
     Ok(!rows(conn, table, &query, [library_id], |_| Ok(()))?.is_empty())
 }
 
+/// The movie or show of the directory `directory_id` stored by `match_key`: its id, and the title
+/// the lists show.
+pub fn named<W: WorkRow>(
+    conn: &Connection,
+    directory_id: i64,
+    match_key: &str,
+) -> Result<Option<(i64, String)>, DatabaseError> {
+    let (table, in_metadata) = (W::TABLE, W::IN_METADATA);
+    let query = format!(
+        "SELECT works.id, COALESCE(known.title, works.title) FROM {table} AS works \
+         LEFT JOIN video_metadata AS known ON known.{in_metadata} = works.id \
+         WHERE works.directory_id = ?1 AND works.match_key = ?2"
+    );
+    let found = rows(
+        conn,
+        table,
+        &query,
+        params![directory_id, match_key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(found.into_iter().next())
+}
+
+/// Whether the show `show_id` has the episode `number`, or the one of the day `aired_on`, in its
+/// season `season`.
+pub fn has_episode(
+    conn: &Connection,
+    show_id: i64,
+    season: i64,
+    number: Option<i64>,
+    aired_on: Option<&str>,
+) -> Result<bool, DatabaseError> {
+    let found = rows(
+        conn,
+        Episode::TABLE,
+        "SELECT 1 FROM video_episodes AS episodes \
+         JOIN video_seasons AS seasons ON seasons.id = episodes.season_id \
+         WHERE seasons.show_id = ?1 AND seasons.number = ?2 \
+         AND (episodes.number = ?3 OR episodes.aired_on = ?4)",
+        params![show_id, season, number, aired_on],
+        |_| Ok(()),
+    )?;
+    Ok(!found.is_empty())
+}
+
 /// A file of a movie, as its pictures are looked for.
 pub struct MoviePlace {
     pub movie_id: i64,

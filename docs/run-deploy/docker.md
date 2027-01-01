@@ -13,7 +13,7 @@
 | `build` | `docker build --platform linux/amd64 -f packaging/Dockerfile -t bookserver:local PASTE_UNPACKED_FOLDER` |
 
 ## Run
-1. Install Docker. The image is for `amd64` computers: Intel or AMD; on Apple silicon Docker Desktop runs it emulated.
+1. Install Docker. The image is for `amd64` computers: Intel or AMD; on Apple silicon Docker Desktop runs it emulated. On a Mac, Docker can't reach the graphics chip either, so to convert films run the server without it — [local.md](local.md). For a Synology, see [synology.md](synology.md).
 2. Start the server — [`run`](#commands), with `PASTE_BOOKS_FOLDER` the full path of your books folder; repeat `-v <folder>:/books/<name>` for more folders. The database, covers and backups stay in the `bookserver-data` volume, so a new container keeps them.
 3. Read the setup code in the log — [`logs`](#commands) — and sign up the first account in the app at `http://localhost:8080`. Every later account needs an invite from an admin, unless an admin opens sign-up to everyone.
 4. Add each books folder in the app under Manage → Folders by its path in the container: `/books`, or `/books/<name>`.

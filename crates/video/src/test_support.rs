@@ -112,7 +112,7 @@ pub struct ScannedFolder {
     pub covers: Covers,
     pub directory: i64,
     asked: Arc<AtomicUsize>,
-    modules: Modules,
+    pub modules: Modules,
 }
 
 impl ScannedFolder {

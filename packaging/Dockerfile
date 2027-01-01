@@ -1,12 +1,15 @@
 # Made from the release's linux-x64 download, unpacked, as the build context:
 # docker build --platform linux/amd64 -f packaging/Dockerfile <unpacked folder>
-# Bookworm's glibc 2.36 is newer than the 2.35 of the ubuntu-22.04 runner the binary is built on.
-FROM debian:bookworm-slim
+# Trixie's glibc 2.41 is newer than the 2.35 of the ubuntu-22.04 runner the binary is built on.
+FROM debian:trixie-slim
 
-# The online sources' HTTPS certificates are checked against the system's store; ffprobe, of
-# ffmpeg, reads the videos.
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates ffmpeg \
+# The online sources' HTTPS certificates are checked against the system's store; ffmpeg and its
+# ffprobe convert and read the videos. Intel's free driver encodes on a Gemini Lake chip only with
+# firmware its host may not load, so the non-free one, under the MIT licence, is installed.
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        ca-certificates ffmpeg intel-media-va-driver-non-free \
     && rm -rf /var/lib/apt/lists/*
 
 # UID 1000 is the first user on most Linux hosts, so a books folder of theirs can take uploads.

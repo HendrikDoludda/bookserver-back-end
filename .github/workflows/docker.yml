@@ -51,6 +51,20 @@ jobs:
           curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/health
           timeout 9 docker stop check
           docker logs check 2>&1 | grep -q "Server stopped"
+      # No runner has an Intel graphics chip, so its driver is only looked for, never used.
+      - name: The image converts a film, and has what Intel's chips need
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE:$VERSION" -ec '
+            cd /tmp
+            ffmpeg -v error -f lavfi -i testsrc2=d=2 -f lavfi -i sine=d=2 -c:v mpeg4 -c:a ac3 film.mkv
+            ffmpeg -v error -i film.mkv -c:v libx264 -c:a aac converted.mp4
+            ffprobe -v error -show_entries stream=codec_name -of csv=p=0 converted.mp4 > codecs
+            grep -qx h264 codecs
+            grep -qx aac codecs
+            ffmpeg -hide_banner -encoders > encoders
+            grep -qw h264_vaapi encoders
+            test -s /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so
+          '
       - name: Push it
         run: |
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"

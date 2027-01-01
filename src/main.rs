@@ -4,12 +4,10 @@ use bookserver_backend::server::{server_modules, BuiltModules};
 use bookserver_books::{
     book_module::BooksModule,
     metadata::{metadata_jobs::MetadataJobs, MetadataProviders},
-    routes::uploads,
     scanner::{pdf_helper, pdf_helpers::PdfHelpers},
 };
 use bookserver_core::app_state::CoreState;
 use bookserver_core::config;
-#[cfg(feature = "books")]
 use bookserver_core::database_related_scripts::db::checked_unix_time;
 use bookserver_core::database_related_scripts::db_email_settings;
 use bookserver_core::database_related_scripts::db_providers;
@@ -28,6 +26,7 @@ use bookserver_core::routes::module_switches::watched_directories;
 use bookserver_core::routes::rate_limit::{AuthLimits, AUTH_PACE, SWEEP_INTERVAL};
 use bookserver_core::routes::registration::SetupCode;
 use bookserver_core::routes::totp_cipher::TotpCipher;
+use bookserver_core::routes::uploads;
 use bookserver_core::scanner::cover_image_retriever::Covers;
 use bookserver_core::scanner::folder_watch::FolderWatch;
 use bookserver_core::scanner::scan_jobs::ScanJobs;
@@ -172,11 +171,8 @@ async fn serve() -> anyhow::Result<()> {
     let db = Arc::new(
         Database::in_folder(&data, &modules).context("Failed to initialize the database")?,
     );
-    #[cfg(feature = "books")]
-    {
-        let started = checked_unix_time(std::time::SystemTime::now()).unwrap_or_default();
-        tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
-    }
+    let started = checked_unix_time(std::time::SystemTime::now()).unwrap_or_default();
+    tokio::spawn(uploads::sweep_staging(Arc::clone(&db), started));
     if email
         .as_ref()
         .is_some_and(|email| email.tls == SmtpTls::Off)

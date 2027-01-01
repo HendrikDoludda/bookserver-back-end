@@ -28,7 +28,7 @@ flowchart TD
 - [x] ? h · Names read as Plex and Jellyfin read them; samples, extras and a disc's own folders skipped [BE]
 - [x] ? h · The scan takes `.mkv`, `.mp4`, `.m4v`, `.mov`, `.avi`, `.webm`, `.ts` and `.m2ts`; a moved or renamed one keeps its row [BE]
 - [x] ? h · Subtitle files and pictures beside a video taken in [BE]
-- [ ] ? h · ffmpeg in the Docker image as Debian's package, and in the run guides; the image built and a scan run in it [BE]
+- [ ] ? h · ffmpeg in the Docker image as Debian 13's package, with Intel's graphics driver, and in the run guides; the image built and a scan run in it — open: building it, for which this Mac has no Docker [BE]
 - [x] ? h · A server started on an empty data folder scans a generated library of each type, and again after files were renamed, replaced and deleted [BE]
 
 ### 2 Browse and play
@@ -72,9 +72,10 @@ flowchart TD
 - [x] ? h · A real server on an empty data folder played through the app's own player library: sound alone, a lower quality, 4K, seeks both ways, the end, a stop; no ffmpeg and no files left [BE] [FE]
 
 ### 5 Uploads, Synology and last checks
-- [ ] ? h · Uploads into a scanned Movies or Shows folder take video, subtitle and artwork files, previewed as the scan will read them [BE] [FE]
+- [x] ? h · Uploads into a scanned Movies or Shows folder take video, subtitle and artwork files, previewed as the scan will read them [BE] [FE]
 - [x] ? h · Texts for the library, matching, conversions and their errors, English and German [BE]
-- [ ] ? h · `run-deploy/`: on a Mac the server runs outside Docker, which reaches no VideoToolbox; a page for Synology, with its Intel GPU passed to Docker and the setting for conversions [BE]
+- [x] ? h · `docker.md`: on a Mac the server runs outside Docker, which reaches no VideoToolbox [BE]
+- [ ] ? h · `synology.md` for a DS220+ with 2 GB, its Intel GPU passed to Docker and the setting for conversions — open: following it once on the NAS, `tailscale serve` there included [BE]
 - [ ] ? h · Check by hand on the Mac mini: a movie and a show scanned and matched; a file played as it is with the server's CPU flat; the same at a lower quality, with seeks, on a phone away from home; stopped and resumed on another device; no ffmpeg process and no segments left afterwards
 - [ ] ? h · Check by hand on the Synology: a scan ends, and a 4K film plays as it is on every device while the server's CPU stays flat
 
@@ -82,5 +83,4 @@ flowchart TD
 - [ ] TVDB as a second provider? Its API needs a paid subscription ($12 a year) of each user, or a negotiated licence — blocks: nothing yet; a yes adds a task. Suggested: once a show turns up that TMDB numbers unlike your files.
 
 ## Missing information
-- [ ] The Synology's exact model and memory: a DS220+ has an Intel Celeron J4025, so the `amd64` image fits it, but only 2 GB from the factory — answered by: you, in DSM under Control Panel → Info Center
-- [ ] What a DS220+ converts at full speed on its GPU, and whether 2 GB are enough for a scan — answered by: trying it there
+- [ ] What a DS220+ converts at full speed on its GPU, and whether its 2 GB are enough for a scan — answered by: trying it there

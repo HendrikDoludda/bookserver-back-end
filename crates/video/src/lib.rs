@@ -6,6 +6,7 @@ pub mod metadata;
 pub mod program;
 pub mod routes;
 pub mod scanner;
+pub mod uploads;
 pub mod video_errors;
 pub mod video_models;
 pub mod video_module;

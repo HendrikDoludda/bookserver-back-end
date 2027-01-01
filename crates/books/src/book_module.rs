@@ -39,9 +39,9 @@ use crate::{
                 choose_metadata_source, get_metadata_candidates, metadata_scan_status,
                 rematch_library_metadata, scan_all_metadata, scan_library_metadata,
             },
-            uploads::{list_folders, preview_uploads, upload_file},
         },
         library_management,
+        uploads::BookUploads,
     },
     scanner::folder_scanner,
 };
@@ -53,6 +53,7 @@ use bookserver_core::{
     models::{LibraryMetadata, LibraryType, WithId},
     modules::{Module, ModuleId},
     providers::OfferedProvider,
+    routes::uploads::Uploads,
     scanner::{
         cover_image_retriever::Covers,
         folder_watch::FolderWatch,
@@ -204,9 +205,6 @@ fn books_routes() -> Router<BooksState> {
             patch(update_annotation).delete(delete_annotation),
         )
         .route("/covers/{kind}/{id}", get(get_cover))
-        .route("/directories/{id}/folders", get(list_folders))
-        .route("/directories/{id}/upload_previews", post(preview_uploads))
-        .route("/directories/{id}/files/{*path}", put(upload_file))
         .route("/metadata/scan", post(scan_all_metadata))
         .route("/metadata/scan/status", get(metadata_scan_status))
         .route("/search", get(search_catalog))
@@ -287,6 +285,10 @@ impl Module for BooksModule {
 
     fn scanner(&self) -> Option<&dyn Scanner> {
         Some(self)
+    }
+
+    fn uploads(&self) -> Option<Arc<dyn Uploads>> {
+        Some(Arc::new(BookUploads))
     }
 
     fn cover_names(&self, conn: &Connection) -> Result<HashSet<String>, AppErrors> {
@@ -466,6 +468,7 @@ mod tests {
             "id": directory,
             "path": canonical(&folder),
             "library_id": library,
+            "library_type": "comics",
             "scanned": true,
             "watching": true,
         }]);

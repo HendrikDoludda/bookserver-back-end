@@ -3,6 +3,7 @@
 //! holds of it.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -95,18 +96,27 @@ pub async fn add_directory(
         .await
 }
 
-/// Every added folder by path, with the library its series join and whether the scans read it.
+/// Every added folder by path, with the library its series join, its type, and whether the scans
+/// read it.
 pub async fn all_directories(
     db: Arc<Database>,
 ) -> Result<Vec<WithId<DirectorySummary>>, AppErrors> {
     db.read(|conn| {
         let mut directories = Database::get_all_entries_with_connection::<Directory>(conn)?;
         directories.sort_by(|one, other| one.data.path.cmp(&other.data.path));
+        let types: HashMap<i64, LibraryType> =
+            Database::get_all_entries_with_connection::<LibraryMetadata>(conn)?
+                .into_iter()
+                .map(|library| (library.id, library.data.library_type))
+                .collect();
         Ok(directories
             .into_iter()
-            .map(|directory| WithId {
-                id: directory.id,
-                data: directory.data.into(),
+            .map(|WithId { id, data }| {
+                let library_type = data.library_id.and_then(|id| types.get(&id).copied());
+                WithId {
+                    id,
+                    data: DirectorySummary::new(data, library_type),
+                }
             })
             .collect())
     })
@@ -185,12 +195,12 @@ fn store(
             return Err(DirectoryError::Overlaps.into());
         }
     }
-    let library_id = match library {
+    let library = match library {
         None => None,
         Some(ItsLibrary::Known(library_id)) => {
             // Again, inside the transaction: another request may have given it a folder meanwhile.
-            without_folder(conn, library_id)?;
-            Some(library_id)
+            let library = without_folder(conn, library_id)?;
+            Some((library_id, library.library_type))
         }
         Some(ItsLibrary::Own { name, library_type }) => {
             let name = match name {
@@ -203,19 +213,22 @@ fn store(
                 description: None,
                 is_sensitive: false,
             };
-            Some(Database::insert_with_connection(conn, &library)?)
+            Some((
+                Database::insert_with_connection(conn, &library)?,
+                library_type,
+            ))
         }
     };
     let directory = Directory {
         path,
-        library_id,
+        library_id: library.map(|(id, _)| id),
         scanned,
         created_at: SystemTime::now(),
     };
     let id = Database::insert_with_connection(conn, &directory)?;
     Ok(WithId {
         id,
-        data: directory.into(),
+        data: DirectorySummary::new(directory, library.map(|(_, library_type)| library_type)),
     })
 }
 
@@ -324,6 +337,7 @@ mod tests {
 
         assert_eq!(added.data.path, real(&dir.path().join("Manga")));
         assert!(added.data.scanned);
+        assert_eq!(added.data.library_type, Some(LibraryType::Comics));
         let library_id = added.data.library_id.expect("a library of its own");
         let library = temp.db.get_entry::<LibraryMetadata>(library_id).unwrap();
         assert_eq!(library.name, "Manga", "named after the folder");
@@ -725,13 +739,14 @@ mod tests {
 
         let listed = all_directories(Arc::clone(&temp.db)).await.unwrap();
 
-        let found: Vec<(i64, &str, Option<i64>, bool)> = listed
+        let found: Vec<_> = listed
             .iter()
             .map(|one| {
                 (
                     one.id,
                     one.data.path.as_str(),
                     one.data.library_id,
+                    one.data.library_type,
                     one.data.scanned,
                 )
             })
@@ -741,6 +756,7 @@ mod tests {
                 one.id,
                 one.data.path.as_str(),
                 one.data.library_id,
+                one.data.library_type,
                 one.data.scanned,
             )
         });

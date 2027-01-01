@@ -48,6 +48,7 @@ use crate::{
         watch_rooms::WatchRooms,
     },
     scanner::{ffprobe::Ffprobe, video_scanner},
+    uploads::VideoUploads,
     video_models::{Movie, Show},
 };
 use bookserver_core::{
@@ -59,6 +60,7 @@ use bookserver_core::{
     models::LibraryType,
     modules::{Module, ModuleId, Modules},
     providers::OfferedProvider,
+    routes::uploads::Uploads,
     scanner::{
         cover_image_retriever::Covers,
         heartbeat::Heartbeat,
@@ -330,6 +332,10 @@ impl Module for VideoModule {
 
     fn scanner(&self) -> Option<&dyn Scanner> {
         Some(self)
+    }
+
+    fn uploads(&self) -> Option<Arc<dyn Uploads>> {
+        Some(Arc::new(VideoUploads))
     }
 
     fn migrations(&self) -> &'static [Migration] {

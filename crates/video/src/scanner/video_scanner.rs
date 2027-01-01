@@ -84,7 +84,7 @@ pub fn scan(
 
     let started = Instant::now();
     let measure = Measure::default();
-    let latest_year = i64::from(jiff::Zoned::now().year()) + 1;
+    let latest_year = names::latest_year();
     let looking_up = Mutex::new(());
     // Every folder is walked before any video is read, so the progress knows how many there are.
     let mut parts = Vec::new();
@@ -244,7 +244,7 @@ fn widened(targets: &[ScanTarget]) -> Vec<ScanTarget> {
 
 /// What a directory's library holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Movies,
     Shows,
 }
@@ -256,11 +256,22 @@ impl Kind {
             Some(id) => Some(db.get_entry::<LibraryMetadata>(id)?.library_type),
             None => None,
         };
-        Ok(match library_type {
+        Ok(Kind::of_library(library_type))
+    }
+
+    pub(crate) fn of_library(library_type: Option<LibraryType>) -> Kind {
+        match library_type {
             Some(LibraryType::Shows) => Kind::Shows,
             _ => Kind::Movies,
-        })
+        }
     }
+}
+
+/// Whether the scan of the directory at `root` reads the file at `path`, by its name alone.
+pub(crate) fn is_read(root: &Path, path: &Path) -> bool {
+    let is_ours =
+        names::is_video(path) || subtitles::is_subtitle(path) || pictures::is_picture(path);
+    is_ours && !names::is_left_out(path.strip_prefix(root).unwrap_or(path))
 }
 
 /// What the walk of a target found.
@@ -275,11 +286,7 @@ struct Part {
 
 impl Part {
     fn walked(target: ScanTarget, kind: Kind, heartbeat: &Heartbeat) -> Part {
-        let wanted = |path: &Path| {
-            let is_ours =
-                names::is_video(path) || subtitles::is_subtitle(path) || pictures::is_picture(path);
-            is_ours && !names::is_left_out(path.strip_prefix(&target.root).unwrap_or(path))
-        };
+        let wanted = |path: &Path| is_read(&target.root, path);
         let walk = walk(&target.root, &target.folder, wanted, heartbeat);
         let (videos, beside): (Vec<_>, Vec<_>) = walk
             .files

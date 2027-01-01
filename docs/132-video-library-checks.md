@@ -1,6 +1,6 @@
 # 132 Own video library: your checks
 
-Update the server first, then the app: this app needs API version 36. Step 5 is still to come: until then the Docker image converts no pictures by itself.
+Update the server first, then the app: this app needs API version 37.
 
 - [ ] Manage → Add folder: add a Movies and a Shows folder. Once the scan is done, both libraries stand on Home and in the sidebar, with the titles, seasons and episode numbers right.
 - [ ] Play a film, jump around in it, stop, and resume on another device: it goes on at the same place, and Continue watching on top of Home shows it.
@@ -37,3 +37,25 @@ Conversion:
 - [ ] A film with TrueHD sound on Android or Windows, if you have both: it has sound, and Info says only the sound is converted.
 - [ ] A film with Blu-ray subtitles (PGS) at a lower quality: the subtitle chosen is drawn into the picture.
 - [ ] After the last film is closed, Activity Monitor shows no `ffmpeg`, and the folder `conversions` in the data folder is empty.
+
+Uploads, as an admin under Manage → Upload:
+
+- [ ] From the computer, upload a film into the Movies folder, with a subtitle and a poster in one go: each line says what the file becomes, and about 15 seconds after the last one the film is in the library with both.
+- [ ] From the phone, upload an episode: its show, season and number are right in the list and later in the library.
+- [ ] Give an episode a name without a number: it is refused with the reason, and renaming it in the list fixes it.
+- [ ] Add a subtitle whose film isn't there: the line says it belongs to no video yet, and it can still be uploaded.
+- [ ] Stop an upload of a large film halfway: the folder holds nothing of it, and the same film uploads again from the start.
+- [ ] Upload a book as before: its line still names its series and volume.
+
+Docker image, on the work Mac, before or after the next release:
+
+- [ ] Build it as in `docs/run-deploy/docker.md`, step 9: it starts, scans a film, and converts one on the processor.
+
+On the DS220+, after a release with the new image:
+
+- [ ] Follow `docs/run-deploy/synology.md`; say where a step doesn't match what you see, above all whether `tailscale serve` works there.
+- [ ] The container's log names VAAPI as what converts pictures.
+- [ ] A scan of your films ends without the container being stopped for lack of memory.
+- [ ] A 4K film plays as it is, and the processor stays nearly idle in DSM's Resource Monitor.
+- [ ] A 1080p film at a lower quality runs smoothly.
+- [ ] An upload arrives in the folder on the NAS.

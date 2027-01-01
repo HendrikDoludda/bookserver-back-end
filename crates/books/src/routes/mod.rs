@@ -15,4 +15,6 @@ pub mod reading_progress;
 pub mod search;
 pub mod series_scores;
 pub mod served_files;
+#[cfg(test)]
+mod upload_tests;
 pub mod uploads;

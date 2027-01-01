@@ -20,6 +20,7 @@ use crate::{
     error_types::AppErrors,
     models::{LibraryMetadata, LibraryType, WithId},
     providers::OfferedProvider,
+    routes::uploads::Uploads,
     scanner::{cover_image_retriever::Covers, lock, scan::Scanner},
 };
 
@@ -115,6 +116,12 @@ pub trait Module: Send + Sync {
 
     /// This module's scanner, if it reads files of its directories.
     fn scanner(&self) -> Option<&dyn Scanner> {
+        None
+    }
+
+    /// What this module says about files uploaded into the directories it reads; `None` while it
+    /// takes none.
+    fn uploads(&self) -> Option<Arc<dyn Uploads>> {
         None
     }
 

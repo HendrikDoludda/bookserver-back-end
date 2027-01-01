@@ -3,7 +3,6 @@
 //! so a book's cover is always its page 1.
 
 use std::{
-    cmp::Ordering,
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
@@ -13,6 +12,7 @@ use imagesize::{ImageError, ImageResult, ImageSize};
 use zip::ZipArchive;
 
 use crate::{book_errors::PageError, book_models::BookFormat};
+use bookserver_core::file_names::natural_order;
 
 /// The largest page read out of an archive. Far above a real comic page (a 600-dpi colour scan is
 /// about 30 MB), yet small enough that a few pages at once can't exhaust a home server's memory.
@@ -153,11 +153,6 @@ pub(crate) fn page_media_type(file_name: &str) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         _ => None,
     }
-}
-
-// `2.jpg` before `10.jpg`, and case only decides between names that differ in nothing else.
-pub(crate) fn natural_order(a: &str, b: &str) -> Ordering {
-    natord::compare_ignore_case(a, b).then_with(|| a.cmp(b))
 }
 
 fn file_name(path: &Path) -> &str {

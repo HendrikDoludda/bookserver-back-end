@@ -106,6 +106,26 @@ impl ModuleError for ConversionError {
     }
 }
 
+/// What an admin uploads into a folder of movies or shows: see `UploadError` for the rest.
+#[derive(Error, Debug)]
+pub enum VideoUploadError {
+    #[error("A scan leaves the file out: a sample, a trailer, another extra or a disc's part")]
+    LeftOutOfScan,
+    #[error("The video's name doesn't say which episode it is")]
+    EpisodeNotRecognised,
+}
+
+impl ModuleError for VideoUploadError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            VideoUploadError::LeftOutOfScan => (StatusCode::BAD_REQUEST, "left_out_of_scan"),
+            VideoUploadError::EpisodeNotRecognised => {
+                (StatusCode::BAD_REQUEST, "episode_not_recognised")
+            }
+        }
+    }
+}
+
 /// Every error a client can get besides a 500, with its status and key.
 #[cfg(any(test, feature = "test-support"))]
 pub fn client_error_cases() -> Vec<(
@@ -174,6 +194,16 @@ pub fn client_error_cases() -> Vec<(
             VideoMetadataError::PassInProgress.into(),
             StatusCode::CONFLICT,
             "metadata_scan_in_progress",
+        ),
+        (
+            VideoUploadError::LeftOutOfScan.into(),
+            StatusCode::BAD_REQUEST,
+            "left_out_of_scan",
+        ),
+        (
+            VideoUploadError::EpisodeNotRecognised.into(),
+            StatusCode::BAD_REQUEST,
+            "episode_not_recognised",
         ),
         (
             ConversionError::NotFound.into(),

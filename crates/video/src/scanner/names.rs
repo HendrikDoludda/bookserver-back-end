@@ -120,6 +120,11 @@ pub fn is_left_out(relative: &Path) -> bool {
         || (!folders.is_empty() && ALONE.is_match(&stem))
 }
 
+/// The latest year a name can give: films are announced for the next one.
+pub fn latest_year() -> i64 {
+    i64::from(jiff::Zoned::now().year()) + 1
+}
+
 // === Movies ==================================================================
 
 /// The movie the file at `relative` is, a path below the directory: as its folder names it, when

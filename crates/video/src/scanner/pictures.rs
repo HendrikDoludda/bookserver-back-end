@@ -85,12 +85,12 @@ pub fn refresh(
 // === Finding them ============================================================
 
 /// A row's poster or still, and its backdrop.
-type Wanted<'a> = [Option<&'a Path>; 2];
+pub(crate) type Wanted<'a> = [Option<&'a Path>; 2];
 
 /// The pictures of rows, by their ids.
-type ById<'a> = BTreeMap<i64, Wanted<'a>>;
+pub(crate) type ById<'a> = BTreeMap<i64, Wanted<'a>>;
 
-struct Finder<'a> {
+pub(crate) struct Finder<'a> {
     root: &'a Path,
     /// The pictures by folder and lowercase name without its ending.
     pictures: HashMap<(&'a Path, String), &'a Path>,
@@ -98,14 +98,14 @@ struct Finder<'a> {
 }
 
 #[derive(Default)]
-struct OfShows<'a> {
-    shows: ById<'a>,
-    seasons: ById<'a>,
-    episodes: ById<'a>,
+pub(crate) struct OfShows<'a> {
+    pub shows: ById<'a>,
+    pub seasons: ById<'a>,
+    pub episodes: ById<'a>,
 }
 
 impl<'a> Finder<'a> {
-    fn of(root: &'a Path, beside: &Beside<'a>) -> Self {
+    pub(crate) fn of(root: &'a Path, beside: &Beside<'a>) -> Self {
         let mut pictures = HashMap::new();
         for path in beside.pictures {
             if let Some(folder) = path.parent() {
@@ -161,7 +161,7 @@ impl<'a> Finder<'a> {
         below
     }
 
-    fn of_movies(&self, places: &'a [MoviePlace]) -> ById<'a> {
+    pub(crate) fn of_movies(&self, places: &'a [MoviePlace]) -> ById<'a> {
         let below = self.held_below(places, |place| (place.movie_id, &place.file_path));
         let mut wanted = ById::new();
         for place in places {
@@ -192,7 +192,7 @@ impl<'a> Finder<'a> {
         wanted
     }
 
-    fn of_shows(&self, places: &'a [EpisodePlace]) -> OfShows<'a> {
+    pub(crate) fn of_shows(&self, places: &'a [EpisodePlace]) -> OfShows<'a> {
         let below = self.held_below(places, |place| (place.season_id, &place.file_path));
         let mut wanted = OfShows::default();
         for place in places {

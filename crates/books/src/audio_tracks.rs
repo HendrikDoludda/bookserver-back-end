@@ -7,9 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::book_pages::natural_order;
 use bookserver_audio::{is_cover_image, is_disc_name};
-use bookserver_core::scanner::scan::is_hidden;
+use bookserver_core::{file_names::natural_order, scanner::scan::is_hidden};
 
 /// The extensions of a track, in any case. An `.m4b` is never a track: it is a book of its own.
 const TRACK_EXTENSIONS: [&str; 10] = [

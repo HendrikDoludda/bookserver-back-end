@@ -298,6 +298,12 @@ mod tests {
         ("POST", "/api/v1/directories"),
         ("DELETE", "/api/v1/directories/1"),
         ("POST", "/api/v1/directories/1/scan"),
+        ("GET", "/api/v1/directories/1/folders"),
+        ("POST", "/api/v1/directories/1/upload_previews"),
+        (
+            "PUT",
+            "/api/v1/directories/1/files/Berserk/Berserk%20v01.cbz",
+        ),
         ("GET", "/api/v1/modules"),
         ("PATCH", "/api/v1/modules/books"),
         ("GET", "/api/v1/email/settings"),
@@ -398,12 +404,6 @@ mod tests {
         ("PATCH", "/api/v1/annotations/1"),
         ("DELETE", "/api/v1/annotations/1"),
         ("GET", "/api/v1/covers/book/1"),
-        ("GET", "/api/v1/directories/1/folders"),
-        ("POST", "/api/v1/directories/1/upload_previews"),
-        (
-            "PUT",
-            "/api/v1/directories/1/files/Berserk/Berserk%20v01.cbz",
-        ),
         ("POST", "/api/v1/metadata/scan"),
         ("GET", "/api/v1/metadata/scan/status"),
         ("GET", "/api/v1/search"),
@@ -668,6 +668,61 @@ mod tests {
         let (status, created) = send("POST", "/api/v1/libraries", photo_library()).await;
         assert!(status.is_success(), "{status} {created}");
         assert_eq!(created["library_type"], "photos");
+    }
+
+    #[tokio::test]
+    async fn with_books_off_only_a_directory_the_server_does_not_scan_takes_uploads() {
+        use bookserver_core::test_support::{canonical, TempDir};
+        let temp = TempDatabase::open();
+        let admin = logged_in(&temp, "alice", "admin");
+        let app = test_app(temp.state(Mailer::Disabled));
+        let files = TempDir::new();
+        files.write("Books/Berserk/Berserk v01.cbz", b"cbz");
+        files.write("Movies/Other.mkv", b"mkv");
+        let [books, movies] = [("Books", true), ("Movies", false)].map(|(folder, scanned)| {
+            temp.db
+                .setup_new_transaction(|conn| {
+                    conn.execute(
+                        "INSERT INTO directories (path, scanned) VALUES (?1, ?2)",
+                        (canonical(&files.path().join(folder)), scanned),
+                    )
+                    .unwrap();
+                    Ok(conn.last_insert_rowid())
+                })
+                .unwrap()
+        });
+        let send = async |method: &str, uri: String, body: Option<serde_json::Value>| {
+            let (status, _, body) = call(&app, authorized(method, &uri, &admin, body)).await;
+            (status, json(&body))
+        };
+        let folders = |id: i64| format!("/api/v1/directories/{id}/folders");
+        let previews = |id: i64| format!("/api/v1/directories/{id}/upload_previews");
+        let heat = || Some(serde_json::json!({ "names": ["Heat.mkv"] }));
+        let switched = |on: bool| Some(serde_json::json!({ "enabled": on }));
+        let switch = || "/api/v1/modules/books".to_string();
+
+        let (status, _) = send("PATCH", switch(), switched(false)).await;
+        assert_eq!(status, StatusCode::OK);
+        for refused in [
+            send("GET", folders(books), None).await,
+            send("POST", previews(books), heat()).await,
+        ] {
+            let module_off = serde_json::json!({ "error": "module_off" });
+            assert_eq!(refused, (StatusCode::CONFLICT, module_off));
+        }
+        let (status, _) = send("GET", folders(movies), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, shown) = send("POST", previews(movies), heat()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shown["files"][0]["kind"], "media");
+
+        let (status, _) = send("PATCH", switch(), switched(true)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, listed) = send("GET", folders(books), None).await;
+        assert_eq!(
+            (status, listed),
+            (StatusCode::OK, serde_json::json!(["Berserk"]))
+        );
     }
 
     #[test]

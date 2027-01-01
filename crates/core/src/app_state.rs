@@ -14,7 +14,7 @@ use crate::{
     providers::{contact::Contact, keys::ProviderKeyCipher},
     routes::{
         email_helper::Mailer, email_settings::MailSettings, rate_limit::AuthLimits,
-        registration::SetupCode, totp_cipher::TotpCipher,
+        registration::SetupCode, totp_cipher::TotpCipher, uploads::Readers,
     },
     scanner::{cover_image_retriever::Covers, folder_watch::FolderWatch, scan_jobs::ScanJobs},
 };
@@ -54,6 +54,15 @@ impl FromRef<CoreState> for Contact {
 impl FromRef<CoreState> for ModuleSwitches {
     fn from_ref(state: &CoreState) -> Self {
         state.switches.clone()
+    }
+}
+
+impl FromRef<CoreState> for Readers {
+    fn from_ref(state: &CoreState) -> Self {
+        Readers {
+            modules: state.modules.clone(),
+            switches: state.switches.clone(),
+        }
     }
 }
 

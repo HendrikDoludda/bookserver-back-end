@@ -207,6 +207,7 @@ mod tests {
                 "id": directory,
                 "path": canonical(&folder),
                 "library_id": null,
+                "library_type": null,
                 "scanned": false,
                 "watching": false,
             })

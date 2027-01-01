@@ -2,6 +2,7 @@
 //! there: the rules every module that writes shares.
 
 use std::{
+    cmp::Ordering,
     ffi::OsStr,
     fs, io,
     path::{Component, Path},
@@ -19,6 +20,12 @@ pub const MAX_NAME_BYTES: usize = 255;
 // macOS opens no longer path — its limit of 1024 counts the zero byte that ends one — and the limit
 // holds on every system, so a library can move to a Mac.
 pub const MAX_PATH_BYTES: usize = 1023;
+
+/// How two names sort: `2.jpg` before `10.jpg`, and case only decides between names that differ in
+/// nothing else.
+pub fn natural_order(a: &str, b: &str) -> Ordering {
+    natord::compare_ignore_case(a, b).then_with(|| a.cmp(b))
+}
 
 /// Whether `name` may name a folder the server makes or a file it stores: 1 to
 /// [`MAX_NAME_BYTES`] bytes; not hidden — no leading `.`, not `@eaDir` in any case — so the scan

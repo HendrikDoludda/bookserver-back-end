@@ -196,99 +196,31 @@ impl ModuleError for CatalogError {
     }
 }
 
-/// What an admin uploads into an added directory, and where it goes.
+/// Books' own rules for what an admin uploads into a folder: see `UploadError` for the rest.
 #[derive(Error, Debug)]
-pub enum UploadError {
-    #[error("A folder's name breaks the name rules, or the folders go too deep")]
-    InvalidFolderName,
-    #[error("The file's name breaks the name rules")]
-    InvalidFileName,
-    #[error("The file is of a kind the scan doesn't read")]
-    UnsupportedFileType,
-    #[error("The file is no media file, in a directory the server doesn't scan")]
-    NotAMediaFile,
-    #[error("The file's whole path would be longer than every system takes")]
-    PathTooLong,
+pub enum BookFolderError {
     #[error(
         "A page image or ComicInfo.xml would go into the directory's root, where it makes no book"
     )]
     PagesInRoot,
     #[error("A track would go into the directory's root, where it makes no book")]
     TracksInRoot,
-    #[error("The file is empty")]
-    EmptyFile,
-    #[error("The file arrived shorter or longer than announced, or stopped arriving")]
-    Incomplete,
-    #[error("The folder the path names doesn't exist")]
-    FolderNotFound,
-    #[error("A name on the path is a file, not a folder")]
-    NotAFolder,
-    #[error("Several folders match a name once case and accents are folded")]
-    FolderAmbiguous,
-    #[error("A file of that name, case and accents folded, is there already")]
-    FileTaken,
     #[error("The folder holds book files, so it takes no page images or tracks")]
     FolderHoldsBooks,
     #[error("The folder holds page images, so it takes no book files or tracks")]
     FolderHoldsPages,
     #[error("The folder holds tracks, so it takes no book files or page images but their cover")]
     FolderHoldsTracks,
-    #[error("The server may not write into the folder")]
-    FolderNotWritable,
-    #[error("The upload didn't announce its length")]
-    LengthRequired,
-    #[error("The file is larger than the drive's file system takes")]
-    FileTooLarge,
-    #[error(
-        "The directory's folder is missing, a symlink, or empty while the catalog holds its books"
-    )]
-    DirectoryUnavailable,
-    #[error("The drive has no room left for the file")]
-    InsufficientStorage,
-    #[error("The work on the directory's folders didn't finish")]
-    TaskFailed,
-    #[error("The directory's library is of a type another module reads, which takes no uploads")]
-    NotSupported,
 }
 
-impl UploadError {
-    /// The key the API answers this with: what an upload's preview names as a file's problem.
-    pub(crate) fn key(&self) -> &'static str {
-        self.status_and_key().1
-    }
-}
-
-impl ModuleError for UploadError {
+impl ModuleError for BookFolderError {
     fn status_and_key(&self) -> (StatusCode, &'static str) {
         match self {
-            UploadError::InvalidFolderName => (StatusCode::BAD_REQUEST, "invalid_folder_name"),
-            UploadError::InvalidFileName => (StatusCode::BAD_REQUEST, "invalid_file_name"),
-            UploadError::UnsupportedFileType => (StatusCode::BAD_REQUEST, "unsupported_file_type"),
-            UploadError::NotAMediaFile => (StatusCode::BAD_REQUEST, "not_a_media_file"),
-            UploadError::PathTooLong => (StatusCode::BAD_REQUEST, "path_too_long"),
-            UploadError::PagesInRoot => (StatusCode::BAD_REQUEST, "pages_in_root"),
-            UploadError::TracksInRoot => (StatusCode::BAD_REQUEST, "tracks_in_root"),
-            UploadError::EmptyFile => (StatusCode::BAD_REQUEST, "empty_file"),
-            UploadError::Incomplete => (StatusCode::BAD_REQUEST, "upload_incomplete"),
-            UploadError::FolderNotFound => (StatusCode::NOT_FOUND, "not_found"),
-            UploadError::NotAFolder => (StatusCode::CONFLICT, "not_a_folder"),
-            UploadError::FolderAmbiguous => (StatusCode::CONFLICT, "folder_ambiguous"),
-            UploadError::FileTaken => (StatusCode::CONFLICT, "file_taken"),
-            UploadError::FolderHoldsBooks => (StatusCode::CONFLICT, "folder_holds_books"),
-            UploadError::FolderHoldsPages => (StatusCode::CONFLICT, "folder_holds_pages"),
-            UploadError::FolderHoldsTracks => (StatusCode::CONFLICT, "folder_holds_tracks"),
-            // Not 403, which the app reads as a role it lacks.
-            UploadError::FolderNotWritable => (StatusCode::CONFLICT, "folder_not_writable"),
-            UploadError::LengthRequired => (StatusCode::LENGTH_REQUIRED, "length_required"),
-            UploadError::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
-            UploadError::DirectoryUnavailable => {
-                (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
-            }
-            UploadError::InsufficientStorage => {
-                (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
-            }
-            UploadError::TaskFailed => INTERNAL,
-            UploadError::NotSupported => (StatusCode::CONFLICT, "uploads_not_supported"),
+            BookFolderError::PagesInRoot => (StatusCode::BAD_REQUEST, "pages_in_root"),
+            BookFolderError::TracksInRoot => (StatusCode::BAD_REQUEST, "tracks_in_root"),
+            BookFolderError::FolderHoldsBooks => (StatusCode::CONFLICT, "folder_holds_books"),
+            BookFolderError::FolderHoldsPages => (StatusCode::CONFLICT, "folder_holds_pages"),
+            BookFolderError::FolderHoldsTracks => (StatusCode::CONFLICT, "folder_holds_tracks"),
         }
     }
 }
@@ -447,114 +379,29 @@ pub fn client_error_cases() -> Vec<(
             "annotation_too_long",
         ),
         (
-            UploadError::InvalidFolderName.into(),
-            StatusCode::BAD_REQUEST,
-            "invalid_folder_name",
-        ),
-        (
-            UploadError::InvalidFileName.into(),
-            StatusCode::BAD_REQUEST,
-            "invalid_file_name",
-        ),
-        (
-            UploadError::UnsupportedFileType.into(),
-            StatusCode::BAD_REQUEST,
-            "unsupported_file_type",
-        ),
-        (
-            UploadError::NotAMediaFile.into(),
-            StatusCode::BAD_REQUEST,
-            "not_a_media_file",
-        ),
-        (
-            UploadError::PagesInRoot.into(),
+            BookFolderError::PagesInRoot.into(),
             StatusCode::BAD_REQUEST,
             "pages_in_root",
         ),
         (
-            UploadError::TracksInRoot.into(),
+            BookFolderError::TracksInRoot.into(),
             StatusCode::BAD_REQUEST,
             "tracks_in_root",
         ),
         (
-            UploadError::EmptyFile.into(),
-            StatusCode::BAD_REQUEST,
-            "empty_file",
-        ),
-        (
-            UploadError::Incomplete.into(),
-            StatusCode::BAD_REQUEST,
-            "upload_incomplete",
-        ),
-        (
-            UploadError::FolderNotFound.into(),
-            StatusCode::NOT_FOUND,
-            "not_found",
-        ),
-        (
-            UploadError::NotAFolder.into(),
-            StatusCode::CONFLICT,
-            "not_a_folder",
-        ),
-        (
-            UploadError::FolderAmbiguous.into(),
-            StatusCode::CONFLICT,
-            "folder_ambiguous",
-        ),
-        (
-            UploadError::FileTaken.into(),
-            StatusCode::CONFLICT,
-            "file_taken",
-        ),
-        (
-            UploadError::FolderHoldsBooks.into(),
+            BookFolderError::FolderHoldsBooks.into(),
             StatusCode::CONFLICT,
             "folder_holds_books",
         ),
         (
-            UploadError::FolderHoldsPages.into(),
+            BookFolderError::FolderHoldsPages.into(),
             StatusCode::CONFLICT,
             "folder_holds_pages",
         ),
         (
-            UploadError::FolderHoldsTracks.into(),
+            BookFolderError::FolderHoldsTracks.into(),
             StatusCode::CONFLICT,
             "folder_holds_tracks",
-        ),
-        (
-            UploadError::FolderNotWritable.into(),
-            StatusCode::CONFLICT,
-            "folder_not_writable",
-        ),
-        (
-            UploadError::LengthRequired.into(),
-            StatusCode::LENGTH_REQUIRED,
-            "length_required",
-        ),
-        (
-            UploadError::FileTooLarge.into(),
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "file_too_large",
-        ),
-        (
-            UploadError::DirectoryUnavailable.into(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "directory_unavailable",
-        ),
-        (
-            UploadError::NotSupported.into(),
-            StatusCode::CONFLICT,
-            "uploads_not_supported",
-        ),
-        (
-            UploadError::InsufficientStorage.into(),
-            StatusCode::INSUFFICIENT_STORAGE,
-            "insufficient_storage",
-        ),
-        (
-            UploadError::PathTooLong.into(),
-            StatusCode::BAD_REQUEST,
-            "path_too_long",
         ),
         (
             MetadataError::SensitiveItem.into(),
@@ -659,7 +506,6 @@ mod tests {
             PageError::TaskFailed.into(),
             TrackError::TaskFailed.into(),
             TrackError::Unreadable(std::io::ErrorKind::PermissionDenied.into()).into(),
-            UploadError::TaskFailed.into(),
         ])
         .await;
     }
