@@ -57,27 +57,29 @@ flowchart TD
 - [ ] ? h · Real answers of TMDB, through your key, compared with the field names the tests were written with; until then nothing above that asks TMDB is ticked [BE]
 
 ### 4 Conversion
-- [ ] ? h · Hardware encoders tried at start and the first that works used: VideoToolbox, NVENC, Quick Sync, VAAPI [BE]
-- [ ] ? h · Playback decision: the app sends what the device plays and a bitrate limit; the server answers the file, repackaging, sound only or full conversion, with the reason; a picture this server doesn't convert is answered as the file, marked so, for the app to try [BE]
-- [ ] ? h · Conversion sessions: ffmpeg as a child process writes HLS in fMP4 into a folder of its own, one per playback; a seek past what is written starts it anew there; it ends on stop, 60 s without a request, sign-out or server stop, and its folder goes, also at the next start [BE]
-- [ ] ? h · ffmpeg started under ffprobe's limits on what a video may open, and stopped with the server [BE]
-- [ ] ? h · The server's buffer: ffmpeg pauses 3 minutes ahead of the player and goes on at 2, segments already watched are deleted, and no session starts while the drive is nearly full [BE]
-- [ ] ? h · An admin's setting for converting pictures: off, up to 1080p sources, or all, and how many at once; it starts at up to 1080p with a hardware encoder and off without one. Repackaging and sound alone cost little and are always on; one conversion too many is refused with its own error [BE]
-- [ ] ? h · HDR and Dolby Vision tone-mapped to SDR when converted for a device that shows neither [BE]
-- [ ] ? h · Text subtitles sent as files of their own beside a converted stream, image ones burned in [BE]
-- [ ] ? h · The player's quality choice offers only what the server converts [FE]
-- [ ] ? h · Manage: the setting for conversions and those running [FE]
+- [x] ? h · Hardware encoders tried at start and the first that works used, else the processor's; the same trial finds how HDR becomes SDR; VideoToolbox tried for real [BE]
+- [ ] ? h · NVENC, Quick Sync and VAAPI tried on a computer that has them: their commands are written and unit-tested, never run [BE]
+- [ ] ? h · Dolby Vision without a normal HDR layer (profile 5) converted where ffmpeg has `libplacebo`, tried on such a computer; elsewhere it is sent as it is [BE]
+- [x] ? h · Playback decision: the app sends what the device plays and a bitrate limit; the server answers the file, repackaging, sound only or full conversion, with the reason; what this server doesn't convert is answered as the file, marked so, for the app to try [BE]
+- [x] ? h · Converted to H.264 and AAC, HDR as SDR; a stream is a whole playlist with parts of 6 s, cut at the picture's own keyframes where only the sound is converted [BE]
+- [x] ? h · Conversion sessions: the server cuts ffmpeg's output into parts in a folder of the playback's own; a seek past what is written starts ffmpeg anew there; it ends on stop, 60 s without a request, or server stop, and its files go, also at the next start [BE]
+- [x] ? h · ffmpeg started under ffprobe's limits on what a video may open, and stopped with the server [BE]
+- [x] ? h · The server's buffer: ffmpeg waits 3 minutes ahead of the player and goes on at 2, parts watched more than a minute ago are deleted, and no session starts with less than 3 GB free [BE]
+- [x] ? h · An admin's setting for converting pictures: off, up to 1080p sources, or all, and how many at once; it starts at up to 1080p with a hardware encoder and off without one. Repackaging and sound alone are always on; one conversion too many is refused with its own error [BE]
+- [x] ? h · Text subtitles inside a converted stream, one that is pictures drawn into it [BE]
+- [x] ? h · The app asks how each film is played, lists the sounds and subtitles only a conversion carries, offers only qualities below the film's own, and says why a conversion broke off [FE]
+- [x] ? h · Manage: the setting for conversions and those running [FE]
+- [x] ? h · A real server on an empty data folder played through the app's own player library: sound alone, a lower quality, 4K, seeks both ways, the end, a stop; no ffmpeg and no files left [BE] [FE]
 
 ### 5 Uploads, Synology and last checks
 - [ ] ? h · Uploads into a scanned Movies or Shows folder take video, subtitle and artwork files, previewed as the scan will read them [BE] [FE]
-- [ ] ? h · Texts for the library, matching, conversions and their errors, English and German [BE]
+- [x] ? h · Texts for the library, matching, conversions and their errors, English and German [BE]
 - [ ] ? h · `run-deploy/`: on a Mac the server runs outside Docker, which reaches no VideoToolbox; a page for Synology, with its Intel GPU passed to Docker and the setting for conversions [BE]
 - [ ] ? h · Check by hand on the Mac mini: a movie and a show scanned and matched; a file played as it is with the server's CPU flat; the same at a lower quality, with seeks, on a phone away from home; stopped and resumed on another device; no ffmpeg process and no segments left afterwards
 - [ ] ? h · Check by hand on the Synology: a scan ends, and a 4K film plays as it is on every device while the server's CPU stays flat
 
 ## Open decisions
 - [ ] TVDB as a second provider? Its API needs a paid subscription ($12 a year) of each user, or a negotiated licence — blocks: nothing yet; a yes adds a task. Suggested: once a show turns up that TMDB numbers unlike your files.
-- [ ] H.264 alone as the format converted to, or HEVC and AV1 too? — blocks: hardware encoders. Suggested: H.264 with AAC — every device plays it; HEVC later, for HDR away from home.
 
 ## Missing information
 - [ ] The Synology's exact model and memory: a DS220+ has an Intel Celeron J4025, so the `amd64` image fits it, but only 2 GB from the factory — answered by: you, in DSM under Control Panel → Info Center

@@ -85,11 +85,13 @@ pub async fn start_server(
     });
     let handle = Handle::new();
     let stopping = handle.clone();
-    tokio::spawn(async move {
+    let told = tokio::spawn(async move {
         stop_on_signal(stopping).await;
         modules.stopping();
     });
     serve(router, listener, tls, handle, CONNECTION_TIME_LIMIT).await?;
+    // Without a request under way that is at once, maybe before the modules have cleaned up.
+    let _ = told.await;
     info!("Server stopped");
     Ok(())
 }

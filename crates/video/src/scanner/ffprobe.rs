@@ -3,15 +3,9 @@
 
 use std::{
     collections::HashMap,
-    env,
     ffi::OsString,
-    fmt,
-    io::{self, Read},
     path::{Path, PathBuf},
-    process::Stdio,
-    sync::{mpsc, Arc},
-    thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -19,14 +13,10 @@ use tracing::{info, warn};
 
 use crate::{
     languages,
+    program::{self, Failure, Program},
     video_models::{Chapter, Container, Hdr, Track, TrackKind, TrackSource},
 };
-use bookserver_core::{
-    child_process::{self, Process},
-    config::program_name,
-    data_models::scan_model::ScanProblem,
-    scanner::scan_jobs::STALL_LIMIT,
-};
+use bookserver_core::{data_models::scan_model::ScanProblem, scanner::scan_jobs::STALL_LIMIT};
 
 /// How long ffprobe may take for a file: it reads the start of it, which takes a slow share
 /// seconds.
@@ -38,30 +28,17 @@ const _: () = assert!(LIMIT.as_secs() < STALL_LIMIT.as_secs());
 /// Far above what a film with every track and chapter answers, some 100 KB.
 const MAX_ANSWER: u64 = 8 * 1024 * 1024;
 
-/// The formats ffprobe may take a file for, by ffmpeg's names. A playlist is none of them,
-/// whatever its file is called: it could name any file or address to open.
-const FORMATS: &str = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpegts";
+/// How many places ffprobe is asked about in one go: Windows takes no longer arguments.
+const PLACES_AT_ONCE: usize = 1_000;
 
 const MOST_TRACKS: usize = 256;
 const MOST_CHAPTERS: usize = 2_000;
 const MOST_TEXT_CHARS: usize = 500;
 
-/// Where a Mac keeps what Homebrew installs, which a server started from the Dock doesn't have on
-/// its `PATH`.
-const USUAL_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
-
-/// A started ffprobe: what it says, and its process.
-struct Answering {
-    answer: Box<dyn Read + Send>,
-    process: Option<std::process::Child>,
-}
-
-type Start = dyn Fn(&[OsString]) -> io::Result<Answering> + Send + Sync;
-
-/// How ffprobe is started. Its clones start the same.
+/// Asks ffprobe about videos. Its clones start the same.
 #[derive(Clone)]
 pub struct Ffprobe {
-    start: Arc<Start>,
+    program: Program,
     limit: Duration,
 }
 
@@ -75,38 +52,11 @@ pub struct Probed {
     pub chapters: Vec<Chapter>,
 }
 
-/// Why ffprobe gave no answer.
-#[derive(Debug)]
-enum Failure {
-    NotStarted(io::Error),
-    Unheard(io::Error),
-    TooSlow(Duration),
-    TooLong,
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Failure::NotStarted(error) => write!(formatter, "can't be started: {error}"),
-            Failure::Unheard(error) => write!(formatter, "can't be heard: {error}"),
-            Failure::TooSlow(limit) => write!(formatter, "took over {limit:?} and was stopped"),
-            Failure::TooLong => write!(formatter, "answered over {MAX_ANSWER} bytes"),
-        }
-    }
-}
-
 impl Ffprobe {
-    /// The ffprobe in `folder`, the one the admin set, else the first on the `PATH` or in
-    /// [`USUAL_FOLDERS`]; looked for each time, so one installed later is found.
+    /// The ffprobe in `folder`, the one the admin set, else the one found ([`Program::of`]).
     pub fn of(folder: Option<PathBuf>) -> Self {
         Ffprobe {
-            start: Arc::new(move |arguments| {
-                let program = match &folder {
-                    Some(folder) => folder.join(program_name("ffprobe")),
-                    None => first_in(&searched_folders()).ok_or(io::ErrorKind::NotFound)?,
-                };
-                started(&program, arguments)
-            }),
+            program: Program::of("ffprobe", folder),
             limit: LIMIT,
         }
     }
@@ -150,60 +100,72 @@ impl Ffprobe {
         })
     }
 
+    /// Keyframes of the picture `stream` of the video at `path`, in ms: for each `every_ms` of its
+    /// `length_ms` the last before it, found through the file's own index instead of a read of it
+    /// all. `None`, logged, when ffprobe can't tell in time.
+    pub fn keyframes(
+        &self,
+        path: &Path,
+        stream: i64,
+        every_ms: i64,
+        length_ms: i64,
+    ) -> Option<Vec<i64>> {
+        let deadline = Instant::now() + self.limit;
+        let asked = |more: &[&str]| {
+            let mut arguments: Vec<OsString> = ["-v", "quiet", "-of", "csv=p=0"]
+                .iter()
+                .chain(more)
+                .map(OsString::from)
+                .collect();
+            arguments.extend(program::input(path));
+            let limit = deadline.saturating_duration_since(Instant::now());
+            let answer = self.program.ask(&arguments, limit, MAX_ANSWER);
+            let answer = answer.inspect_err(|failure| {
+                warn!("ffprobe, asked for the keyframes of {path:?}, {failure}");
+            });
+            Some(String::from_utf8_lossy(&answer.ok()?).into_owned())
+        };
+        // A file's clock needn't start at 0, and the places asked for are its own.
+        let start = asked(&["-show_entries", "format=start_time"])?;
+        let start_ms = start.trim().parse().map_or(0, signed_millis);
+        let places: Vec<i64> = (0..length_ms).step_by(every_ms as usize).collect();
+        let mut keyframes = Vec::new();
+        for places in places.chunks(PLACES_AT_ONCE) {
+            let intervals: Vec<String> = places
+                .iter()
+                // The first keyframe from the start on, wherever that is.
+                .map(|&place| match place {
+                    0 => "%+#1".to_string(),
+                    place => format!("{}%+#1", (start_ms + place) as f64 / 1000.0),
+                })
+                .collect();
+            let answer = asked(&[
+                "-select_streams",
+                &stream.to_string(),
+                "-show_entries",
+                "packet=pts_time,flags",
+                "-read_intervals",
+                &intervals.join(","),
+            ])?;
+            keyframes.extend(answer.lines().filter_map(|line| {
+                let (time, flags) = line.split_once(',')?;
+                let time = time.parse().ok().map(signed_millis)?;
+                flags.starts_with('K').then_some(time - start_ms)
+            }));
+        }
+        if keyframes.is_empty() {
+            warn!("ffprobe found no keyframe in {path:?}");
+            return None;
+        }
+        keyframes.sort_unstable();
+        keyframes.dedup();
+        Some(keyframes)
+    }
+
     /// Everything ffprobe says to `arguments`.
     fn run(&self, arguments: &[OsString]) -> Result<Vec<u8>, Failure> {
-        let Answering { answer, process } = (self.start)(arguments).map_err(Failure::NotStarted)?;
-        // Held to the end: whatever fails below, the process is stopped.
-        let _process = Process::new(process);
-        let (sender, heard) = mpsc::sync_channel(1);
-        // A read of a pipe can't be given a time limit; waiting for this thread's word can.
-        thread::Builder::new()
-            .name("ffprobe".to_string())
-            .spawn(move || {
-                let mut said = Vec::new();
-                let read = answer.take(MAX_ANSWER + 1).read_to_end(&mut said);
-                let _ = sender.send(read.map(|_| said));
-            })
-            .map_err(Failure::Unheard)?;
-        match heard.recv_timeout(self.limit) {
-            Ok(Ok(said)) if said.len() as u64 > MAX_ANSWER => Err(Failure::TooLong),
-            Ok(Ok(said)) => Ok(said),
-            Ok(Err(error)) => Err(Failure::Unheard(error)),
-            Err(_) => Err(Failure::TooSlow(self.limit)),
-        }
+        self.program.ask(arguments, self.limit, MAX_ANSWER)
     }
-}
-
-/// The folders ffprobe is looked for in, in order.
-fn searched_folders() -> Vec<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path)
-        // An empty or relative entry means the working directory, where anyone may have put one.
-        .filter(|folder| folder.is_absolute())
-        .chain(USUAL_FOLDERS.iter().map(PathBuf::from))
-        .collect()
-}
-
-fn first_in(folders: &[PathBuf]) -> Option<PathBuf> {
-    folders
-        .iter()
-        .map(|folder| folder.join(program_name("ffprobe")))
-        .find(|program| program.is_file())
-}
-
-fn started(program: &Path, arguments: &[OsString]) -> io::Result<Answering> {
-    let mut child = child_process::command(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        // Unread, a full pipe would stop it; `-show_error` has it say what failed on its stdout.
-        .stderr(Stdio::null())
-        .spawn()?;
-    let answer = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    Ok(Answering {
-        answer: Box::new(answer),
-        process: Some(child),
-    })
 }
 
 /// What ffprobe is asked about the video at `path`.
@@ -211,10 +173,6 @@ fn arguments(path: &Path) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = [
         "-v",
         "quiet",
-        "-protocol_whitelist",
-        "file",
-        "-format_whitelist",
-        FORMATS,
         // The name every version knows it by.
         "-of",
         "json",
@@ -222,30 +180,11 @@ fn arguments(path: &Path) -> Vec<OsString> {
         "-show_format",
         "-show_streams",
         "-show_chapters",
-        "-i",
     ]
     .map(OsString::from)
     .into();
-    // Behind `file:` no name is taken for an option or an address.
-    let mut input = OsString::from("file:");
-    input.push(plain(path));
-    arguments.push(input);
+    arguments.extend(program::input(path));
     arguments
-}
-
-/// `path` without the `\\?\` a canonical path starts with on Windows, which ffmpeg, putting it
-/// there itself, doesn't read.
-fn plain(path: &Path) -> OsString {
-    if cfg!(windows) {
-        let text = path.to_string_lossy();
-        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{share}").into();
-        }
-        if let Some(local) = text.strip_prefix(r"\\?\") {
-            return local.into();
-        }
-    }
-    path.into()
 }
 
 // === The answer ==============================================================
@@ -439,6 +378,10 @@ fn millis(seconds: &str) -> Option<i64> {
     (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0).round() as i64)
 }
 
+fn signed_millis(seconds: f64) -> i64 {
+    (seconds * 1000.0).round() as i64
+}
+
 /// The value of a ratio such as `24000/1001`; `None` for `0/0`, which stands for unknown.
 fn ratio(ratio: &str) -> Option<f64> {
     let (above, below) = ratio.split_once('/')?;
@@ -449,9 +392,14 @@ fn ratio(ratio: &str) -> Option<f64> {
 /// Stand-ins for ffprobe, for the scanner's tests: threads that answer as its process does.
 #[cfg(test)]
 pub(crate) mod stand_in {
-    use std::io::Write;
+    use std::{
+        io::{self, Write},
+        sync::Arc,
+        thread,
+    };
 
     use super::*;
+    use crate::program::{Complaints, Started};
 
     /// An ffprobe that answers each file with `answer`, given its path, and is stopped after
     /// `limit`.
@@ -461,7 +409,7 @@ pub(crate) mod stand_in {
     ) -> Ffprobe {
         let answer = Arc::new(answer);
         Ffprobe {
-            start: Arc::new(move |arguments| {
+            program: Program::standing_in(move |arguments| {
                 let (said, mut says) = io::pipe()?;
                 let asked = arguments.last().cloned().unwrap_or_default();
                 let answer = Arc::clone(&answer);
@@ -473,8 +421,9 @@ pub(crate) mod stand_in {
                     // The scan may have given up on it.
                     let _ = says.write_all(&answer);
                 });
-                Ok(Answering {
-                    answer: Box::new(said),
+                Ok(Started {
+                    output: Box::new(said),
+                    complaints: Complaints::default(),
                     process: None,
                 })
             }),
@@ -485,7 +434,7 @@ pub(crate) mod stand_in {
     /// No ffprobe at all.
     pub(crate) fn missing() -> Ffprobe {
         Ffprobe {
-            start: Arc::new(|_| Err(io::ErrorKind::NotFound.into())),
+            program: Program::standing_in(|_| Err(io::ErrorKind::NotFound.into())),
             limit: LIMIT,
         }
     }
@@ -493,7 +442,7 @@ pub(crate) mod stand_in {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::thread;
 
     use serde_json::{json, Value};
 
@@ -748,23 +697,10 @@ mod tests {
     }
 
     #[test]
-    fn a_video_is_asked_about_with_limits_before_its_path_and_the_path_as_one_argument() {
-        let path = Path::new("/films/-i http:evil %d.mkv");
+    fn a_video_is_asked_about_within_the_limits_every_program_gets() {
+        let path = Path::new("/films/a.mkv");
 
-        let arguments = arguments(path);
-
-        let at = |name: &str| arguments.iter().position(|one| one == name).unwrap();
-        assert_eq!(arguments[at("-protocol_whitelist") + 1], "file");
-        assert_eq!(arguments[at("-format_whitelist") + 1], FORMATS);
-        assert_eq!(at("-i") + 2, arguments.len(), "its path comes last");
-        assert_eq!(
-            arguments[at("-i") + 1],
-            "file:/films/-i http:evil %d.mkv",
-            "whole, and behind the protocol"
-        );
-        for playlist in ["hls", "concat", "dash", "image2"] {
-            assert!(!FORMATS.split(',').any(|format| format == playlist));
-        }
+        assert!(arguments(path).ends_with(&program::input(path)));
     }
 
     #[test]
@@ -824,6 +760,48 @@ mod tests {
     }
 
     #[test]
+    fn keyframes_are_asked_for_by_the_files_own_clock_and_told_by_the_films() {
+        let ffprobe = Ffprobe {
+            program: Program::standing_in(|arguments| {
+                let asked: Vec<_> = arguments.iter().map(|one| one.to_string_lossy()).collect();
+                let asked = asked.join(" ");
+                let answer: &[u8] = if asked.contains("format=start_time") {
+                    b"1000.5\n"
+                } else {
+                    assert!(asked.contains("-select_streams 2 "), "{asked}");
+                    assert!(
+                        asked.contains("-read_intervals %+#1,1006.5%+#1,1012.5%+#1 "),
+                        "{asked}"
+                    );
+                    b"1000.500000,K__\n1004.504000,K__\n1004.504000,K__\n1010.1,___\nN/A,K__\n"
+                };
+                Ok(crate::program::Started {
+                    output: Box::new(answer),
+                    complaints: Default::default(),
+                    process: None,
+                })
+            }),
+            limit: PATIENT,
+        };
+
+        let keyframes = ffprobe.keyframes(Path::new("/a.ts"), 2, 6_000, 18_000);
+
+        assert_eq!(keyframes, Some(vec![0, 4_004]));
+    }
+
+    #[test]
+    fn without_an_answer_no_keyframes_are_made_up() {
+        for ffprobe in [missing(), answering(PATIENT, |_| b"not,a\ntime".to_vec())] {
+            let mut keyframes = None;
+            let logs = capture_logs(|| {
+                keyframes = Some(ffprobe.keyframes(Path::new("/a.mkv"), 0, 6_000, 18_000));
+            });
+            assert_eq!(keyframes, Some(None));
+            assert!(logs.contains("a.mkv"), "{logs}");
+        }
+    }
+
+    #[test]
     fn a_set_folder_is_the_only_one_ffprobe_is_taken_from() {
         let dir = TempDir::new();
 
@@ -831,18 +809,6 @@ mod tests {
         let read = Ffprobe::of(Some(dir.path().to_path_buf())).read(Path::new("/a.mkv"));
 
         assert_eq!(read, Err(ScanProblem::FfprobeMissing));
-    }
-
-    #[test]
-    fn the_first_folder_that_holds_ffprobe_is_taken_and_never_a_relative_one() {
-        let dir = TempDir::new();
-        let program = dir.write(&format!("b/{}", program_name("ffprobe")), b"");
-        dir.write(&format!("c/{}", program_name("ffprobe")), b"");
-        let folders = ["a", "b", "c"].map(|name| dir.path().join(name));
-
-        assert_eq!(first_in(&folders), Some(program));
-        assert_eq!(first_in(&folders[..1]), None);
-        assert!(searched_folders().iter().all(|folder| folder.is_absolute()));
     }
 
     // Like an ffprobe whose libraries an update removed.
@@ -865,14 +831,15 @@ mod tests {
 /// With the ffmpeg and the ffprobe of this computer, which these tests need: run them by name, as
 /// `docs/commands.md` says.
 #[cfg(test)]
-mod real_ffprobe {
-    use std::{net::TcpListener, process::Command};
+pub(crate) mod real_ffprobe {
+    use std::{io, net::TcpListener, process::Command};
 
     use super::*;
-    use bookserver_core::test_support::TempDir;
+    use crate::program::{first_in, searched_folders};
+    use bookserver_core::{config::program_name, test_support::TempDir};
 
     /// A film of one second with a picture, sound, a subtitle and a chapter, at `name` in `dir`.
-    fn film(dir: &TempDir, name: &str, more: &[&str]) -> PathBuf {
+    pub(crate) fn film(dir: &TempDir, name: &str, more: &[&str]) -> PathBuf {
         let texts = dir.write("texts.srt", b"1\n00:00:00,000 --> 00:00:01,000\nHello\n");
         let chapters = dir.write(
             "chapters.txt",
@@ -881,7 +848,7 @@ mod real_ffprobe {
         let path = dir.path().join(name);
         let mut output = OsString::from("file:");
         output.push(&path);
-        let ffprobe = first_in(&searched_folders()).expect("ffprobe is installed");
+        let ffprobe = first_in(&searched_folders(), "ffprobe").expect("ffprobe is installed");
         let made = Command::new(ffprobe.with_file_name(program_name("ffmpeg")))
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg("testsrc=size=64x48:rate=25:duration=1")

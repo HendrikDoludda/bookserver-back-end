@@ -300,6 +300,7 @@ mod tests {
     use super::*;
     use crate::{
         excel::test_files::workbook,
+        files::Written,
         powerpoint::test_files::deck,
         report_models::ReportColumns,
         test_support::{reports_app, ReportFolder},
@@ -801,7 +802,7 @@ mod tests {
         let expected = "\u{feff}# Größe\r\n\r\nnew";
         assert_eq!(files.read("Trips/Notes.md"), text, "not written yet");
         assert_eq!(download(&files, &token, id).await.2, expected.as_bytes());
-        files.write(id);
+        assert_eq!(files.write(id), Written::Done { heard: false });
         assert_eq!(files.read("Trips/Notes.md"), expected);
     }
 

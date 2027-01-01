@@ -8,6 +8,7 @@ use rusqlite::{
 };
 use serde::Serialize;
 
+use crate::data_models::conversion_model::Pictures;
 use crate::video_models::{
     Container, CreditKind, Episode, EpisodeColumns, Hdr, MatchedBy, Movie, Season, SeasonColumns,
     Show, ShowStatus, TrackKind, VideoFile, VideoFileColumns, Work, WorkColumns,
@@ -58,7 +59,7 @@ macro_rules! stored_as_text {
     )+};
 }
 
-stored_as_text!(Container, TrackKind, Hdr, MatchedBy, ShowStatus, CreditKind);
+stored_as_text!(Container, TrackKind, Hdr, MatchedBy, ShowStatus, CreditKind, Pictures);
 
 // === Movies and shows ========================================================
 

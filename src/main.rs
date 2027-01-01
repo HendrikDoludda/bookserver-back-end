@@ -39,6 +39,7 @@ use bookserver_photos::photos_module::PhotosModule;
 use bookserver_reports::reports_module::ReportsModule;
 #[cfg(feature = "video")]
 use bookserver_video::{
+    conversion::{encoders::Converter, sessions::Conversions},
     metadata::{upkeep, VideoMetadata},
     routes::watch_rooms::{self, WatchRooms},
     scanner::ffprobe::Ffprobe,
@@ -131,11 +132,19 @@ async fn serve() -> anyhow::Result<()> {
         tokio::spawn(watch_rooms.clone().tick_every(watch_rooms::TICK));
         let folder =
             config::get_ffmpeg_folder().context("The FFMPEG_PATH setting names no ffmpeg")?;
-        let ffprobe = Ffprobe::of(folder);
-        let on_trial = ffprobe.clone();
-        std::thread::spawn(move || on_trial.try_out());
+        let ffprobe = Ffprobe::of(folder.clone());
+        let converter = Converter::of(folder);
+        let on_trial = (ffprobe.clone(), converter.clone());
+        std::thread::spawn(move || {
+            on_trial.0.try_out();
+            on_trial.1.try_out();
+        });
+        let conversions = Conversions::in_folder(data.join("conversions"), converter)
+            .context("The data folder's conversions folder can't be emptied")?;
+        tokio::spawn(conversions.clone().keep_up());
         VideoModule::new(watch_rooms, video_metadata.clone())
             .with_ffprobe(ffprobe)
+            .with_conversions(conversions)
             .with_scan_threads(scan_threads)
     };
     let modules = server_modules(BuiltModules {

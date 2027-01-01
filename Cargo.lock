@@ -542,6 +542,7 @@ dependencies = [
  "axum",
  "blake3",
  "bookserver_core",
+ "fs4",
  "futures",
  "image",
  "jiff",

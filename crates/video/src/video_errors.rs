@@ -74,6 +74,38 @@ impl ModuleError for VideoMetadataError {
     }
 }
 
+/// Converting a video while it plays.
+#[derive(Error, Debug)]
+pub enum ConversionError {
+    #[error("The playback is unknown, over or someone else's, or its stream has no such part")]
+    NotFound,
+    #[error("As many videos are converted as the admin allows, or as one user may have")]
+    TooMany,
+    #[error("This server doesn't convert the video's picture")]
+    NotConverted,
+    #[error("ffmpeg couldn't convert the video, or not in time")]
+    Failed,
+    #[error("The drive of the data folder is nearly full")]
+    DriveFull,
+    #[error("One to sixteen videos can be converted at once")]
+    InvalidLimit,
+}
+
+impl ModuleError for ConversionError {
+    fn status_and_key(&self) -> (StatusCode, &'static str) {
+        match self {
+            ConversionError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            ConversionError::TooMany => (StatusCode::CONFLICT, "too_many_conversions"),
+            ConversionError::NotConverted => (StatusCode::CONFLICT, "video_not_converted"),
+            ConversionError::Failed => (StatusCode::BAD_GATEWAY, "conversion_failed"),
+            ConversionError::DriveFull => {
+                (StatusCode::INSUFFICIENT_STORAGE, "conversion_drive_full")
+            }
+            ConversionError::InvalidLimit => (StatusCode::BAD_REQUEST, "invalid_conversion_limit"),
+        }
+    }
+}
+
 /// Every error a client can get besides a 500, with its status and key.
 #[cfg(any(test, feature = "test-support"))]
 pub fn client_error_cases() -> Vec<(
@@ -142,6 +174,36 @@ pub fn client_error_cases() -> Vec<(
             VideoMetadataError::PassInProgress.into(),
             StatusCode::CONFLICT,
             "metadata_scan_in_progress",
+        ),
+        (
+            ConversionError::NotFound.into(),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            ConversionError::TooMany.into(),
+            StatusCode::CONFLICT,
+            "too_many_conversions",
+        ),
+        (
+            ConversionError::NotConverted.into(),
+            StatusCode::CONFLICT,
+            "video_not_converted",
+        ),
+        (
+            ConversionError::Failed.into(),
+            StatusCode::BAD_GATEWAY,
+            "conversion_failed",
+        ),
+        (
+            ConversionError::DriveFull.into(),
+            StatusCode::INSUFFICIENT_STORAGE,
+            "conversion_drive_full",
+        ),
+        (
+            ConversionError::InvalidLimit.into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_conversion_limit",
         ),
     ]
 }

@@ -5,6 +5,8 @@
   "@annotation_too_long": "On a comment a reader attached to a place they marked in a PDF.",
   "candidate_not_found": "The online source has no such entry.",
   "@candidate_not_found": "The chosen entry is gone from the source, or it is adult and the series' libraries don't search adult entries.",
+  "conversion_drive_full": "The server's drive is nearly full, so it can't convert this video.",
+  "conversion_failed": "The server couldn't convert this video.",
   "default_language_disabled": "The default language has to be turned on.",
   "@default_language_disabled": "An admin turned the default language off, or made a language that is off the default. Make another language the default first, or turn this one on.",
   "directory_not_found": "There's no folder at this path on the server.",
@@ -60,6 +62,7 @@
   "invalid_checkpoint_parent": "A sub-arc falls under an arc of the same series, and an arc with sub-arcs can't fall under another one.",
   "@invalid_checkpoint_parent": "A checkpoint marks where an arc of a series starts; a sub-arc is one that falls under an arc.",
   "invalid_checkpoint_position": "A checkpoint lies on a page of its volume, from 1 to its last. An audiobook has no pages for checkpoints.",
+  "invalid_conversion_limit": "Between 1 and 16 videos can be converted at once.",
   "invalid_description": "A description can be up to 10,000 characters long.",
   "@invalid_description": "When an admin saves a library's or a series' description.",
   "invalid_email": "This doesn't look like an email address.",
@@ -198,6 +201,7 @@
   "@test_mail_too_soon": "Three test mails at once, then one a minute, for the whole server. The app may show how long to wait next to it.",
   "too_many_attempts": "Too many attempts. Wait a moment, then try again.",
   "@too_many_attempts": "The app may show how long to wait next to it.",
+  "too_many_conversions": "The server is already converting as many videos as it may. Stop one, or try again later.",
   "too_many_reports": "This library has 10,000 reports, the most the server keeps in one. Delete one first.",
   "@too_many_reports": "Creating a report.",
   "too_many_room_codes": "Too many wrong room codes. Wait a moment, then try again.",
@@ -215,5 +219,7 @@
   "@upload_incomplete": "Less or more arrived than the app announced, or nothing arrived for 2 minutes, as when a phone goes to sleep.",
   "uploads_not_supported": "Files can't be uploaded into this folder.",
   "@uploads_not_supported": "Uploads take books, comics, manga and audiobooks; this folder's library is of another kind, such as music.",
-  "username_taken": "This username is already taken."
+  "username_taken": "This username is already taken.",
+  "video_not_converted": "This server doesn't convert this video's picture.",
+  "@video_not_converted": "An admin chose not to have such videos converted, or the server's computer can't. Converting: the server makes a smaller or simpler stream of the video while it plays."
 }

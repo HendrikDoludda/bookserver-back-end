@@ -1,6 +1,6 @@
 # 132 Own video library: your checks
 
-Update the server first, then the app: this app needs API version 35. Steps 4 and 5 are still to come, so nothing is converted yet.
+Update the server first, then the app: this app needs API version 36. Step 5 is still to come: until then the Docker image converts no pictures by itself.
 
 - [ ] Manage → Add folder: add a Movies and a Shows folder. Once the scan is done, both libraries stand on Home and in the sidebar, with the titles, seasons and episode numbers right.
 - [ ] Play a film, jump around in it, stop, and resume on another device: it goes on at the same place, and Continue watching on top of Home shows it.
@@ -24,3 +24,16 @@ Details from TMDB:
 - [ ] TMDB's logo and notice stand under the details, and Page on IMDb opens the right title.
 - [ ] An account that is no admin has neither Find details nor Forget details.
 - [ ] Mark a Movies library as sensitive, then put a new film into it: it gets no details, and isn't in the list of titles without any.
+
+Conversion:
+
+- [ ] Manage → Conversion names VideoToolbox. Choose All videos, 4K too for the next checks.
+- [ ] Play a real 4K film on the phone, if possible away from home, and choose 4 Mbit/s under ⋮ → Quality: it goes on at the same place, and Info says why it is converted.
+- [ ] The same with an HDR film: bright and dark scenes look natural, neither washed out nor too dark.
+- [ ] Jump far ahead, back, and close to the end: it goes on within a few seconds each time.
+- [ ] Resume a converted film in the middle: the picture is there after a few seconds.
+- [ ] Pause a converted film for more than an hour, then play on.
+- [ ] Two films converted at once on two devices: both run smoothly; Manage → Conversion lists both, and Stop ends one.
+- [ ] A film with TrueHD sound on Android or Windows, if you have both: it has sound, and Info says only the sound is converted.
+- [ ] A film with Blu-ray subtitles (PGS) at a lower quality: the subtitle chosen is drawn into the picture.
+- [ ] After the last film is closed, Activity Monitor shows no `ffmpeg`, and the folder `conversions` in the data folder is empty.

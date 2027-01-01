@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::{
+    conversion::sessions::Conversions,
     database_related_scripts::db_video,
     metadata::{bulk_pass, tmdb, VideoMetadata},
     routes::{
@@ -19,6 +20,10 @@ use crate::{
             browse::{
                 get_episode, get_library_genres, get_library_movies, get_library_shows, get_movie,
                 get_season_episodes, get_show, get_show_episodes, get_show_seasons, search_video,
+            },
+            conversion::{
+                get_conversion_settings, get_conversions, get_part, get_playlist, get_stream_head,
+                set_conversion_settings, start_playback, stop_conversion, stop_playback,
             },
             files::{
                 get_episode_still, get_movie_backdrop, get_movie_poster, get_portrait,
@@ -39,6 +44,7 @@ use crate::{
                 start_watch_room, watch_room_events,
             },
         },
+        conversion::Playbacks,
         watch_rooms::WatchRooms,
     },
     scanner::{ffprobe::Ffprobe, video_scanner},
@@ -60,12 +66,13 @@ use bookserver_core::{
     },
 };
 
-/// The state of video's routes: the core's parts and the rooms.
+/// The state of video's routes: the core's parts, the rooms, and what playbacks need.
 #[derive(Clone)]
 pub struct VideoState {
     pub core: CoreState,
     pub rooms: WatchRooms,
     pub metadata: VideoMetadata,
+    pub playbacks: Playbacks,
 }
 
 impl FromRef<VideoState> for Arc<Database> {
@@ -89,6 +96,12 @@ impl FromRef<VideoState> for WatchRooms {
 impl FromRef<VideoState> for VideoMetadata {
     fn from_ref(state: &VideoState) -> Self {
         state.metadata.clone()
+    }
+}
+
+impl FromRef<VideoState> for Playbacks {
+    fn from_ref(state: &VideoState) -> Self {
+        state.playbacks.clone()
     }
 }
 
@@ -151,6 +164,17 @@ fn video_routes() -> Router<VideoState> {
             get(get_metadata_settings).put(set_metadata_settings),
         )
         .route("/video/files/{id}/file", get(get_video_file))
+        .route("/video/files/{id}/playbacks", post(start_playback))
+        .route("/video/playbacks/{id}", delete(stop_playback))
+        .route("/video/playbacks/{id}/playlist.m3u8", get(get_playlist))
+        .route("/video/playbacks/{id}/init.mp4", get(get_stream_head))
+        .route("/video/playbacks/{id}/parts/{name}", get(get_part))
+        .route(
+            "/video/conversion_settings",
+            get(get_conversion_settings).put(set_conversion_settings),
+        )
+        .route("/video/conversions", get(get_conversions))
+        .route("/video/conversions/{id}", delete(stop_conversion))
         .route("/video/subtitles/{id}/file", get(get_subtitle_file))
         .route("/video/continue_watching", get(get_continue_watching))
         .route("/video/search", get(search_video))
@@ -176,6 +200,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0003_metadata.sql"),
         step: None,
     },
+    Migration {
+        version: 4,
+        name: "conversion",
+        sql: include_str!("../migrations/0004_conversion.sql"),
+        step: None,
+    },
 ];
 
 /// Those of a database from before video knew TMDB.
@@ -188,6 +218,7 @@ pub struct VideoModule {
     rooms: WatchRooms,
     metadata: VideoMetadata,
     ffprobe: Ffprobe,
+    conversions: Option<Conversions>,
     scan_threads: usize,
 }
 
@@ -199,6 +230,7 @@ impl VideoModule {
             rooms,
             metadata,
             ffprobe: Ffprobe::of(None),
+            conversions: None,
             scan_threads: 1,
         }
     }
@@ -208,11 +240,28 @@ impl VideoModule {
         VideoModule { ffprobe, ..self }
     }
 
+    /// The same module, converting what a device can't play; without, it converts nothing.
+    pub fn with_conversions(self, conversions: Conversions) -> Self {
+        VideoModule {
+            conversions: Some(conversions),
+            ..self
+        }
+    }
+
     /// The same module, a scan reading up to `scan_threads` videos at once.
     pub fn with_scan_threads(self, scan_threads: usize) -> Self {
         VideoModule {
             scan_threads,
             ..self
+        }
+    }
+}
+
+impl VideoModule {
+    fn end_all(&self) {
+        self.rooms.close_all();
+        if let Some(conversions) = &self.conversions {
+            conversions.end_all();
         }
     }
 }
@@ -231,6 +280,11 @@ impl Module for VideoModule {
             core: core.clone(),
             rooms: self.rooms.clone(),
             metadata: self.metadata.clone(),
+            playbacks: Playbacks {
+                db: Arc::clone(&core.db),
+                ffprobe: self.ffprobe.clone(),
+                conversions: self.conversions.clone(),
+            },
         })
     }
 
@@ -282,14 +336,15 @@ impl Module for VideoModule {
         MIGRATIONS
     }
 
-    // An open event stream would hold its connection, and so the stop, for the whole grace.
+    // An open event stream would hold its connection, and so the stop, for the whole grace; an
+    // ffmpeg left running would outlive the server.
     fn stopping(&self) {
-        self.rooms.close_all();
+        self.end_all();
     }
 
-    // Its routes answer 404 from now on, so no member could reach a room left open.
+    // Its routes answer 404 from now on, so no member could reach a room or a stream left open.
     fn switched_off(&self) {
-        self.rooms.close_all();
+        self.end_all();
     }
 }
 

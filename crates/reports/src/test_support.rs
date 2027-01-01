@@ -51,9 +51,13 @@ pub fn insert_reports_library(conn: &Connection, name: &str) -> i64 {
     conn.last_insert_rowid()
 }
 
-/// Reports' routes alone, mounted as the server mounts them.
+/// Reports' routes alone, mounted as the server mounts them; a test that needs the task writing
+/// reports' files takes [`reports_app_of`].
 pub fn reports_app(temp: &TempDatabase) -> Router {
-    reports_app_of(temp, &ReportsModule::default())
+    let module = ReportsModule::default();
+    // That task writes what waits as it starts, and would compete with the test for the file.
+    module.stopping();
+    reports_app_of(temp, &module)
 }
 
 /// [`reports_app`] of `module`, for a test that also steers it.

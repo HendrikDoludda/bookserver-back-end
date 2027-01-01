@@ -8,7 +8,7 @@ The database paths are the macOS default data folder; with `DATA_DIR` set, use t
 | `cargo build` | Build the server | no |
 | `cargo build --no-default-features --features books` | Build the server with only the modules named — any of `books`, `music`, `video`, `photos` and `reports`, comma-separated; a plain `cargo build` has all five | no |
 | `cargo test --workspace` | Run the automated tests of every crate | no |
-| `cargo test -p bookserver_video real_ffprobe -- --ignored` | Run the tests that read films they make with this computer's ffmpeg; needs a working [`ffmpeg`](run-deploy/local.md#commands) | no |
+| `cargo test -p bookserver_video real_ -- --ignored --test-threads 5` | Run the tests that read and convert films they make with this computer's ffmpeg; needs a working [`ffmpeg`](run-deploy/local.md#commands) | no |
 | `cargo clippy --workspace --all-targets` | Lint every crate, its tests included | no |
 | `cargo fmt` | Format the code | no |
 | `cd crates/audio/tests/fixtures/audio && sh -c 'S="-n -f lavfi -i anullsrc=r=8000:cl=mono -t 1 -map_metadata -1 -fflags +bitexact -flags +bitexact"; ffmpeg $S silence.flac && ffmpeg $S -c:a libmp3lame -b:a 8k silence.mp3 && ffmpeg $S -c:a aac -b:a 8k -f ipod silence.m4b'` | Make the audio tests' silent one-second fixtures, untagged; `-n` keeps a file that is already there. Needs ffmpeg with `libmp3lame` | no |
